@@ -172,7 +172,7 @@ No blur, no translucency, no inner glows, no stacked shadows.
 
 - **Canvas** fills everything not taken by a panel. It is the only region with color. A 1px dot grid in `--rule` appears from 400% zoom; rulers are optional and off by default.
 - **Top bar** (40px): file name and page switcher at the left; at the right, the actor row (avatars of everyone in the file, the agent included), share, and the zoom level in mono.
-- **Left panel** (240px, resizable 200–400): *Layers* above, *History* below, split by a draggable hairline. The upper region has two modes, *Layers* and *Assets*: both names sit in its title row, the current one in `--text`, the other in `--text-3` (hover `--text-2`); click a name to switch. No tabs, no underline.
+- **Left panel** (240px, resizable 200–400): *Layers* above, *History* below, split by a draggable hairline. The upper region has two modes, *Layers* and *Assets*: both names sit in its title row, the current one in `--text`, the other in `--text-2` (hover `--text`); click a name to switch. No tabs, no underline.
 - **Right panel** (264px, fixed): *Inspector* for the current selection above, *Thread* below.
 - **Toolbar**: floating, bottom center, 40px tall, one row of tools. It is the only floating element present at rest.
 - **Command bar** (`⌘K`): floating, top center, 560px wide. Runs any command by name and takes a plain-language request for the agent in the same field.

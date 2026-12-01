@@ -237,7 +237,7 @@ impl AssetsPanel {
         let page = self.session.read(cx).editor().document().page_of(component);
         let menu = Menu::build(window, cx, move |menu| {
             menu.item("Insert instance", move |window, cx| {
-                dispatch(insert_instance(component, None), window, cx)
+                dispatch(insert_instance(component), window, cx)
             })
             .item("Go to main component", move |window, cx| {
                 if let Some(page) = page {
@@ -281,7 +281,7 @@ impl AssetsPanel {
             .gap(metrics::SPACE_1)
             .min_w_0()
             .cursor_pointer()
-            .on_click(move |_, window, cx| dispatch(insert_instance(id, None), window, cx))
+            .on_click(move |_, window, cx| dispatch(insert_instance(id), window, cx))
             .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
             .on_mouse_down(
                 MouseButton::Right,
@@ -422,14 +422,9 @@ impl Render for AssetsPanel {
     }
 }
 
-/// `instance.create` for `component`, at `position` in page coordinates or
-/// in the middle of the view.
-pub fn insert_instance(component: NodeId, position: Option<(f64, f64)>) -> RunCommand {
-    let arguments = match position {
-        Some((x, y)) => json!({ "component": component, "x": x, "y": y }),
-        None => json!({ "component": component }),
-    };
-    RunCommand::with_arguments("instance.create", arguments)
+/// `instance.create` for `component`, in the middle of the view.
+fn insert_instance(component: NodeId) -> RunCommand {
+    RunCommand::with_arguments("instance.create", json!({ "component": component }))
 }
 
 fn dispatch(command: RunCommand, window: &mut Window, cx: &mut App) {

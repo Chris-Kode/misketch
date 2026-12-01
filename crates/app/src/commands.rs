@@ -184,6 +184,16 @@ const NAMED_VARIANTS: &[(&str, &str, &str)] = &[
         r#"{"auto_resize":"fixed"}"#,
         "Fixed size",
     ),
+    ("opacity.set", r#"{"opacity":0.1}"#, "Opacity 10%"),
+    ("opacity.set", r#"{"opacity":0.2}"#, "Opacity 20%"),
+    ("opacity.set", r#"{"opacity":0.3}"#, "Opacity 30%"),
+    ("opacity.set", r#"{"opacity":0.4}"#, "Opacity 40%"),
+    ("opacity.set", r#"{"opacity":0.5}"#, "Opacity 50%"),
+    ("opacity.set", r#"{"opacity":0.6}"#, "Opacity 60%"),
+    ("opacity.set", r#"{"opacity":0.7}"#, "Opacity 70%"),
+    ("opacity.set", r#"{"opacity":0.8}"#, "Opacity 80%"),
+    ("opacity.set", r#"{"opacity":0.9}"#, "Opacity 90%"),
+    ("opacity.set", r#"{"opacity":1}"#, "Opacity 100%"),
     ("view.set_option", r#"{"option":"rulers"}"#, "Rulers"),
     (
         "view.set_option",
@@ -276,7 +286,7 @@ pub fn catalog(editor: &Editor) -> Vec<CommandInfo> {
                 .map(|shortcut| SharedString::from(shortcut.keys));
             entries.push(CommandInfo {
                 id: command.id.into(),
-                label: (*label).into(),
+                label: view_aid_label(editor, arguments).unwrap_or_else(|| (*label).into()),
                 arguments: (*arguments).into(),
                 shortcut,
                 enabled,
@@ -286,6 +296,24 @@ pub fn catalog(editor: &Editor) -> Vec<CommandInfo> {
     entries.extend(page_entries(editor));
     entries.extend(shell_commands());
     entries
+}
+
+/// "Show rulers" or "Hide rulers" for a `view.set_option` toggle, from your
+/// current view; `None` for other arguments.
+fn view_aid_label(editor: &Editor, arguments: &str) -> Option<SharedString> {
+    let option = serde_json::from_str::<Value>(arguments).ok()?["option"]
+        .as_str()?
+        .to_string();
+    let view = editor.actor(editor.you())?.view;
+    let (shown, noun) = match option.as_str() {
+        "rulers" => (view.rulers, "rulers"),
+        "layout_grids" => (view.layout_grids, "layout grids"),
+        "pixel_grid" => (view.pixel_grid, "pixel grid"),
+        "outlines" => (view.outlines, "outlines"),
+        "resolved_comments" => (view.resolved_comments, "resolved comments"),
+        _ => return None,
+    };
+    Some(format!("{} {noun}", if shown { "Hide" } else { "Show" }).into())
 }
 
 /// "Go to page" for each page other than yours, so the command bar reaches

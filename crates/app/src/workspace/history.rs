@@ -350,7 +350,7 @@ impl Render for HistoryPanel {
             .map(|this| {
                 if self.rows.is_empty() {
                     this.child(crate::components::EmptyState::new(
-                        "Every change appears here, yours and Claude's.",
+                        "Changes since this file was opened appear here, yours and Claude's.",
                     ))
                 } else {
                     this.child(VirtualList::new(
