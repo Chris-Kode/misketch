@@ -432,7 +432,11 @@ impl<T: Clone + PartialEq + 'static> Choice<T> {
 
 enum ToggleLook {
     Checkbox(SharedString),
-    Icon {
+    Pressed {
+        icon: Icon,
+        name: SharedString,
+    },
+    Swapping {
         on: Icon,
         off: Icon,
         name: SharedString,
@@ -457,8 +461,21 @@ impl Toggle {
         Self::with_look(ToggleLook::Checkbox(label.into()), property, edits)
     }
 
-    /// An icon button bound to `property`: `on` while true, `off` otherwise.
-    pub fn icon(
+    /// An icon button bound to `property`, drawn pressed while true (an
+    /// option that is on, such as space between).
+    pub fn pressed(
+        icon: Icon,
+        name: impl Into<SharedString>,
+        property: Property<bool>,
+        edits: &Edits,
+    ) -> Self {
+        let name = name.into();
+        Self::with_look(ToggleLook::Pressed { icon, name }, property, edits)
+    }
+
+    /// An icon button bound to `property` whose icon tells the state: `on`
+    /// while true, `off` otherwise (show/hide).
+    pub fn swapping(
         on: Icon,
         off: Icon,
         name: impl Into<SharedString>,
@@ -466,7 +483,7 @@ impl Toggle {
         edits: &Edits,
     ) -> Self {
         let name = name.into();
-        Self::with_look(ToggleLook::Icon { on, off, name }, property, edits)
+        Self::with_look(ToggleLook::Swapping { on, off, name }, property, edits)
     }
 
     fn with_look(look: ToggleLook, property: Property<bool>, edits: &Edits) -> Self {
@@ -511,9 +528,13 @@ impl Toggle {
                     })
                     .into_any_element()
             }
-            ToggleLook::Icon { on, off, name } => {
+            ToggleLook::Pressed { icon, name } => IconButton::new(id, *icon, name.clone())
+                .active(self.is_on())
+                .disabled(held)
+                .on_click(move |_, _, cx| edits.commit(property.set(target), cx))
+                .into_any_element(),
+            ToggleLook::Swapping { on, off, name } => {
                 IconButton::new(id, if self.is_on() { *on } else { *off }, name.clone())
-                    .active(self.is_on())
                     .disabled(held)
                     .on_click(move |_, _, cx| edits.commit(property.set(target), cx))
                     .into_any_element()

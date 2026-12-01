@@ -361,8 +361,8 @@ impl StrokeSection {
 }
 
 impl Render for StrokeSection {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let paints = self.paints.render(cx);
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let paints = self.paints.render(window, cx);
         let settings = self.paints.has_paints().then(|| self.render_settings(cx));
         PanelSection::new("Stroke")
             .action(self.paints.add_button())

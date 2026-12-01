@@ -33,9 +33,9 @@ impl Section for FillSection {
 }
 
 impl Render for FillSection {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         PanelSection::new("Fill")
             .action(self.paints.add_button())
-            .child(self.paints.render(cx))
+            .child(self.paints.render(window, cx))
     }
 }

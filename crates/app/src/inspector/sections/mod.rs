@@ -2,21 +2,28 @@
 //! them, plus the few layout helpers they share.
 
 mod alignment;
+mod auto_layout;
+mod constraints;
+mod effects;
 mod fill;
 mod layer;
 mod paint_popover;
 mod paints;
 mod stroke;
+mod text;
 mod transform;
 
-use gpui::{AnyElement, App, Context, Div, IntoElement, SharedString, Window, div, prelude::*};
+use gpui::{
+    Anchor, AnyElement, App, Context, Div, ElementId, IntoElement, MouseButton, MouseDownEvent,
+    SharedString, Window, anchored, deferred, div, point, prelude::*, px,
+};
 
 use super::{
     Edits, SectionSlot,
     bind::{Choice, NumberControl, Opt, Property, TextControl},
 };
 use crate::{
-    components::{Field, field::FieldLabel},
+    components::{Field, field::FieldLabel, popover::Popover},
     theme::metrics,
 };
 
@@ -25,9 +32,13 @@ pub fn all(edits: &Edits, window: &mut Window, cx: &mut App) -> Vec<SectionSlot>
     vec![
         SectionSlot::new::<alignment::AlignmentSection>(edits, window, cx),
         SectionSlot::new::<transform::TransformSection>(edits, window, cx),
+        SectionSlot::new::<constraints::ConstraintsSection>(edits, window, cx),
+        SectionSlot::new::<auto_layout::AutoLayoutSection>(edits, window, cx),
         SectionSlot::new::<layer::LayerSection>(edits, window, cx),
         SectionSlot::new::<fill::FillSection>(edits, window, cx),
         SectionSlot::new::<stroke::StrokeSection>(edits, window, cx),
+        SectionSlot::new::<effects::EffectsSection>(edits, window, cx),
+        SectionSlot::new::<text::TextSection>(edits, window, cx),
     ]
 }
 
@@ -115,4 +126,33 @@ pub(crate) fn held_row(row: Div, held: bool) -> Div {
 /// Shorthand for placing a field entity in a row.
 pub(crate) fn cell(element: impl IntoElement) -> AnyElement {
     element.into_any_element()
+}
+
+/// A popover opened from a row of the inspector: it floats to the left of
+/// the panel level with the row, follows the row while the panel scrolls,
+/// and `on_dismiss` runs on a press anywhere outside it. Place the result
+/// as a child of the (relatively positioned) row.
+pub(crate) fn side_popover(
+    id: impl Into<ElementId>,
+    content: impl IntoElement,
+    on_dismiss: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    window: &Window,
+) -> Div {
+    // A press outside lands on this backdrop, drawn under the popover and
+    // over everything else, so it closes the popover without reaching what
+    // is underneath.
+    let viewport = window.viewport_size();
+    let backdrop = div()
+        .w(viewport.width)
+        .h(viewport.height)
+        .occlude()
+        .on_mouse_down(MouseButton::Left, on_dismiss);
+    div()
+        .absolute()
+        .top_0()
+        .left(-metrics::PANEL_PADDING - metrics::SPACE_2)
+        .child(deferred(
+            anchored().position(point(px(0.), px(0.))).child(backdrop),
+        ))
+        .child(Popover::new(id).anchor(Anchor::TopRight).child(content))
 }
