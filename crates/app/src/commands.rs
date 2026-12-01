@@ -38,6 +38,30 @@ const SHELL: &[(&str, &str, &str, Option<&str>)] = &[
     ("app.show_all", "Show all", NO_ARGUMENTS, None),
     ("window.close", "Close window", NO_ARGUMENTS, Some("cmd-w")),
     ("window.minimize", "Minimize", NO_ARGUMENTS, Some("cmd-m")),
+    (
+        "window.next_tab",
+        "Show next tab",
+        NO_ARGUMENTS,
+        Some("ctrl-tab"),
+    ),
+    (
+        "window.previous_tab",
+        "Show previous tab",
+        NO_ARGUMENTS,
+        Some("ctrl-shift-tab"),
+    ),
+    (
+        "window.move_tab_to_new_window",
+        "Move tab to new window",
+        NO_ARGUMENTS,
+        None,
+    ),
+    (
+        "window.merge_all_windows",
+        "Merge all windows",
+        NO_ARGUMENTS,
+        None,
+    ),
     ("window.zoom", "Zoom window", NO_ARGUMENTS, None),
     (
         "view.full_screen",
@@ -455,9 +479,18 @@ pub fn is_app_command(id: &str) -> bool {
 
 /// Runs a window command on `window`: close, minimize, zoom, full screen.
 /// Returns whether `id` was one.
-pub fn run_window_command(id: &str, window: &mut Window, _cx: &mut App) -> bool {
+pub fn run_window_command(id: &str, window: &mut Window, cx: &mut App) -> bool {
+    let window_id = window.window_handle().window_id();
     match id {
         "window.close" => window.remove_window(),
+        // Tabs (macOS); elsewhere a window is never part of a tab group, so
+        // these do nothing.
+        "window.next_tab" => gpui::SystemWindowTabController::select_next_tab(cx, window_id),
+        "window.previous_tab" => {
+            gpui::SystemWindowTabController::select_previous_tab(cx, window_id)
+        }
+        "window.move_tab_to_new_window" => window.move_tab_to_new_window(),
+        "window.merge_all_windows" => window.merge_all_windows(),
         "window.minimize" => window.minimize_window(),
         "window.zoom" => window.zoom_window(),
         "view.full_screen" => window.toggle_fullscreen(),
