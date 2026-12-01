@@ -35,9 +35,7 @@ use crate::{
     app::{self, FocusNext, FocusPrevious},
     command_bar::{CommandBar, CommandBarEvent},
     commands,
-    components::{
-        ButtonKind, Dialog, Menu, MenuSlot, PanelSection, Splitter, field::format_number,
-    },
+    components::{ButtonKind, Dialog, Menu, MenuSlot, PanelSection, Splitter},
     keymap::{self, RunCommand},
     menu_bar,
     placeholder::{self, PlaceholderCanvas, PlaceholderCommands},
