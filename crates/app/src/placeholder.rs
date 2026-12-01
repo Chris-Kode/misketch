@@ -12,8 +12,7 @@ use crate::{
     icons::Icon,
     seams::{
         CommandInfo, CommandSource, HistoryEntry, HistoryItem, InspectorField, InspectorPaint,
-        InspectorSection, InspectorValue, Layer, Presence, RecentProject, SectionAction,
-        ThreadMessage,
+        InspectorSection, InspectorValue, Layer, Presence, SectionAction, ThreadMessage,
     },
     toolbar::Tool,
 };
@@ -352,22 +351,6 @@ pub fn inspector() -> Vec<InspectorSection> {
             }],
         },
     ]
-}
-
-/// Projects for the start screen.
-pub fn recent_projects() -> Vec<RecentProject> {
-    [
-        ("Acme website", "~/Design/acme-website"),
-        ("Mobile onboarding", "~/Design/onboarding"),
-        ("Icon explorations", "~/Sketches/icons"),
-        ("Pitch deck", "~/Documents/pitch"),
-    ]
-    .into_iter()
-    .map(|(name, path)| RecentProject {
-        name: name.into(),
-        path: path.into(),
-    })
-    .collect()
 }
 
 /// Other actors on the canvas: Claude editing the hero image, Ben idle.

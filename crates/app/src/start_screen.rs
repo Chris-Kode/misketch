@@ -2,18 +2,19 @@
 //! quiet buttons for a new or existing project, and the recent projects
 //! (DESIGN.md §8 empty-state rules: no illustration).
 
-use std::rc::Rc;
+use std::path::PathBuf;
 
 use gpui::{
-    App, Context, FocusHandle, Focusable, IntoElement, SharedString, Window, div, prelude::*,
+    AnyWindowHandle, App, Context, DismissEvent, Entity, FocusHandle, Focusable, IntoElement,
+    Subscription, Window, WindowHandle, div, prelude::*,
 };
 
 use crate::{
     app::{self, FocusNext, FocusPrevious},
     commands,
-    components::{Button, ButtonKind, Handler, Row},
+    components::{Button, ButtonKind, Dialog, Row},
     icons::Icon,
-    keymap,
+    keymap, recent_projects,
     seams::RecentProject,
     theme::{Theme, ThemeStyled, TypeStyle, metrics},
     window_state,
@@ -21,20 +22,20 @@ use crate::{
 
 /// What the start screen asks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum StartChoice {
-    /// Create a project (the host asks where).
+enum StartChoice {
+    /// Create a project (the folder panel asks where).
     New,
-    /// Open a project folder (the host asks which).
+    /// Open a project folder (the folder panel asks which).
     Open,
     /// Open this recent project.
-    Recent(SharedString),
+    Recent(PathBuf),
 }
 
 /// The start screen view.
 pub struct StartScreen {
     focus_handle: FocusHandle,
     recent: Vec<RecentProject>,
-    on_choose: Handler<StartChoice>,
+    dialog: Option<(Entity<Dialog>, Subscription)>,
 }
 
 impl Focusable for StartScreen {
@@ -44,79 +45,104 @@ impl Focusable for StartScreen {
 }
 
 impl StartScreen {
-    /// A start screen listing `recent`, reporting choices to `on_choose`.
-    pub fn new(
-        recent: Vec<RecentProject>,
-        on_choose: impl Fn(&StartChoice, &mut Window, &mut App) + 'static,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    fn new(cx: &mut Context<Self>) -> Self {
         Self {
             focus_handle: cx.focus_handle(),
-            recent,
-            on_choose: Rc::new(on_choose),
+            recent: recent_projects::load(),
+            dialog: None,
         }
+    }
+
+    fn choose(&mut self, choice: &StartChoice, window: &mut Window, cx: &mut Context<Self>) {
+        let screen = window.window_handle();
+        let open = move |folder: PathBuf, cx: &mut App| match crate::workspace::open(&folder, cx) {
+            // The project window takes over; the start window is done.
+            Ok(()) => {
+                screen
+                    .update(cx, |_, window, _| window.remove_window())
+                    .ok();
+            }
+            Err(error) => {
+                screen
+                    .update(cx, |root, window, cx| {
+                        if let Ok(start) = root.downcast::<StartScreen>() {
+                            start.update(cx, |start, cx| {
+                                start.show_error(error.to_string(), window, cx)
+                            });
+                        }
+                    })
+                    .ok();
+            }
+        };
+        match choice {
+            StartChoice::Recent(folder) => open(folder.clone(), cx),
+            StartChoice::New => commands::prompt_for_project("Create", open, cx),
+            StartChoice::Open => commands::prompt_for_project("Open", open, cx),
+        }
+    }
+
+    /// Shows `message` in a dialog over the start screen.
+    pub fn show_error(&mut self, message: String, window: &mut Window, cx: &mut Context<Self>) {
+        let dialog = cx.new(|cx| {
+            Dialog::new("Something went wrong", cx)
+                .body(message)
+                .action("OK", ButtonKind::Primary, |_, _| {}, cx)
+        });
+        let subscription =
+            cx.subscribe_in(&dialog, window, |this, _, _: &DismissEvent, window, cx| {
+                this.dialog = None;
+                window.focus(&this.focus_handle, cx);
+                cx.notify();
+            });
+        dialog.update(cx, |dialog, cx| dialog.focus(window, cx));
+        self.dialog = Some((dialog, subscription));
+        cx.notify();
     }
 }
 
-/// Opens a window with the start screen. Choosing a project replaces it with
-/// the project's workspace.
-pub fn open(recent: Vec<RecentProject>, cx: &mut App) {
+/// Opens a window with the start screen.
+pub fn open(cx: &mut App) -> WindowHandle<StartScreen> {
     let bounds = window_state::centered(
         gpui::size(metrics::WINDOW_MIN_WIDTH, metrics::WINDOW_MIN_HEIGHT),
         cx,
     );
     let options = app::window_options("misketch", bounds);
-    cx.open_window(options, move |window, cx| {
+    cx.open_window(options, |window, cx| {
         Theme::follow_system(window, cx);
-        let screen = cx.new(|cx| {
-            StartScreen::new(
-                recent,
-                |choice, window, cx| {
-                    let handle = window.window_handle();
-                    let show_project = move |project: SharedString, cx: &mut App| {
-                        handle
-                            .update(cx, |_, window, cx| {
-                                window.set_window_title(&project);
-                                window.replace_root(cx, |window, cx| {
-                                    crate::workspace::Workspace::new(project, window, cx)
-                                });
-                            })
-                            .ok();
-                    };
-                    match choice {
-                        StartChoice::Recent(name) => show_project(name.clone(), cx),
-                        StartChoice::New => {
-                            commands::prompt_for_project("Create", show_project, cx)
-                        }
-                        StartChoice::Open => commands::prompt_for_project("Open", show_project, cx),
-                    }
-                },
-                cx,
-            )
-        });
+        let screen = cx.new(StartScreen::new);
         let focus = screen.read(cx).focus_handle.clone();
         window.focus(&focus, cx);
         screen
     })
-    .expect("the start window should open");
+    .expect("the start window should open")
+}
+
+/// Shows `message` on the start screen in `window`, or in a new start
+/// screen when `window` is not one.
+pub fn show_error(window: Option<AnyWindowHandle>, message: String, cx: &mut App) {
+    let screen = window
+        .and_then(|window| window.downcast::<StartScreen>())
+        .unwrap_or_else(|| open(cx));
+    screen
+        .update(cx, |screen, window, cx| {
+            screen.show_error(message, window, cx)
+        })
+        .ok();
 }
 
 impl Render for StartScreen {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = *Theme::of(cx).colors();
-        let choose = |choice: StartChoice, on_choose: Handler<StartChoice>| {
-            move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
-                on_choose(&choice, window, cx)
-            }
+        let choose = |choice: StartChoice| {
+            cx.listener(move |this, _: &gpui::ClickEvent, window, cx| {
+                this.choose(&choice, window, cx)
+            })
         };
         let recent = self.recent.iter().enumerate().map(|(index, project)| {
             Row::new(("recent", index), project.name.clone())
                 .icon(Icon::Page)
-                .trailing(project.path.clone())
-                .on_click(choose(
-                    StartChoice::Recent(project.name.clone()),
-                    self.on_choose.clone(),
-                ))
+                .trailing(project.display_path())
+                .on_click(choose(StartChoice::Recent(project.folder.clone())))
         });
         div()
             .id("start")
@@ -131,6 +157,7 @@ impl Render for StartScreen {
                 }),
             )
             .on_action(cx.listener(|_, _: &FocusPrevious, window, cx| window.focus_prev(cx)))
+            .relative()
             .size_full()
             .flex()
             .items_center()
@@ -161,18 +188,12 @@ impl Render for StartScreen {
                                     .child(
                                         Button::new("new-project", "New project")
                                             .kind(ButtonKind::Quiet)
-                                            .on_click(choose(
-                                                StartChoice::New,
-                                                self.on_choose.clone(),
-                                            )),
+                                            .on_click(choose(StartChoice::New)),
                                     )
                                     .child(
                                         Button::new("open-project", "Open project")
                                             .kind(ButtonKind::Quiet)
-                                            .on_click(choose(
-                                                StartChoice::Open,
-                                                self.on_choose.clone(),
-                                            )),
+                                            .on_click(choose(StartChoice::Open)),
                                     ),
                             ),
                     )
@@ -200,5 +221,6 @@ impl Render for StartScreen {
                         )
                     }),
             )
+            .children(self.dialog.as_ref().map(|(dialog, _)| dialog.clone()))
     }
 }

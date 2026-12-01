@@ -1,7 +1,7 @@
 //! Window state restoration: a project window reopens where it was, at the
 //! size it had, maximized or full screen as it was left.
 //!
-//! The state is one line in the user's application-support folder
+//! The state is one line in the app's config folder
 //! (`~/Library/Application Support/misketch/window` on macOS), not in the
 //! project, since it belongs to this machine's screens.
 
@@ -70,14 +70,5 @@ fn saved() -> Option<WindowBounds> {
 }
 
 fn state_file() -> Option<PathBuf> {
-    let home = PathBuf::from(std::env::var_os("HOME")?);
-    let folder = if cfg!(target_os = "macos") {
-        home.join("Library/Application Support/misketch")
-    } else {
-        std::env::var_os("XDG_STATE_HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.join(".local/state"))
-            .join("misketch")
-    };
-    Some(folder.join("window"))
+    Some(crate::app::config_folder()?.join("window"))
 }
