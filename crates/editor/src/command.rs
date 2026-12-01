@@ -95,6 +95,8 @@ pub enum Category {
     Export,
     /// Prototype interactions, flows and presenting them.
     Prototype,
+    /// Developer handoff: code, measurements, annotations and dev status.
+    Handoff,
     /// Pages.
     Page,
     /// Undo, redo and reverting runs.

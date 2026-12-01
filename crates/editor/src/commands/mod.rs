@@ -19,6 +19,7 @@ mod effect;
 mod export;
 mod grid;
 mod guide;
+mod handoff;
 mod history;
 mod import;
 mod layer;
@@ -53,6 +54,7 @@ pub use effect::*;
 pub use export::*;
 pub use grid::*;
 pub use guide::*;
+pub use handoff::*;
 pub use history::*;
 pub use import::*;
 pub use layer::*;
@@ -106,5 +108,6 @@ pub(crate) fn register(registry: &mut Registry) {
     query::register(registry);
     canvas::register(registry);
     code::register(registry);
+    handoff::register(registry);
     app::register(registry);
 }

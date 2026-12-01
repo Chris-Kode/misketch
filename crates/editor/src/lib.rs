@@ -29,6 +29,7 @@ mod editor;
 mod event;
 mod geometry;
 mod history;
+mod native;
 mod player;
 mod properties;
 mod registry;

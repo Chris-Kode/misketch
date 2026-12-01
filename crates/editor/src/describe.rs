@@ -58,6 +58,12 @@ pub(crate) fn brief(document: &Document, id: NodeId) -> Option<Value> {
     if node.layout.mode != misketch_core::LayoutMode::None {
         object.insert("layout".into(), json!(node.layout.mode));
     }
+    if node.dev_status != misketch_core::DevStatus::None {
+        object.insert("dev_status".into(), json!(node.dev_status));
+    }
+    if !node.annotations.is_empty() {
+        object.insert("annotations".into(), json!(node.annotations.len()));
+    }
     Some(rounded(Value::Object(object)))
 }
 
