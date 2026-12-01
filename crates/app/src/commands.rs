@@ -83,6 +83,7 @@ const SHELL: &[(&str, &str, &str, Option<&str>)] = &[
     ),
     ("view.share", "Share…", NO_ARGUMENTS, None),
     ("file.import", "Import…", NO_ARGUMENTS, None),
+    ("library.manage", "Libraries…", NO_ARGUMENTS, None),
     ("version.save_named", "Save version…", NO_ARGUMENTS, None),
     ("version.history", "Version history…", NO_ARGUMENTS, None),
     ("find.open", "Find…", NO_ARGUMENTS, Some("cmd-f")),
@@ -360,11 +361,11 @@ fn page_entries(editor: &Editor) -> impl Iterator<Item = CommandInfo> + '_ {
     let document = editor.document();
     let current = editor.actor(editor.you()).map(|you| you.page);
     document
-        .pages()
-        .iter()
-        .filter(move |page| Some(**page) != current)
+        .canvas_pages()
+        .into_iter()
+        .filter(move |page| Some(*page) != current)
         .filter_map(move |page| {
-            let name = &document.node(*page)?.name;
+            let name = &document.node(page)?.name;
             Some(CommandInfo {
                 id: "page.switch".into(),
                 label: format!("Go to page: {name}").into(),

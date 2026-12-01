@@ -62,6 +62,14 @@ The first launch of an unsigned build: right-click the app and choose Open, or a
 - [ ] An "open link" interaction opens the address in the default browser.
 - [ ] Esc or closing the window ends the presentation; with Reduce Motion on, transitions jump to their end.
 
+## Libraries
+
+- [ ] File › Libraries… › Link a library… opens the native folder picker (folders only); choosing another misketch project lists it with its components, styles and variables.
+- [ ] The Assets tab shows the library's components under its name with thumbnails; search finds them; clicking one places an instance in view, and dragging one drops it where released.
+- [ ] Editing that component in the library project's own window, then switching back to this window, shows the accent mark on Assets and "1 library update · Review" within a second, without a beachball.
+- [ ] Review lists the change; Update selected and Update all apply it in one undoable step.
+- [ ] Moving or deleting the library folder shows "Folder not found" in the dialog; Unlink removes it.
+
 ## Claude
 
 - [ ] With Claude Code installed and signed in, launched from Finder or the Dock (not a terminal): asking from ⌘K or the thread starts a run; Claude's cursor, name tag and selection show on the canvas; History groups the run with Follow, Stop and Revert run; Esc twice stops it.
