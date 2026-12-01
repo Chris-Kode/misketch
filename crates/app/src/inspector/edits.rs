@@ -6,10 +6,10 @@
 use std::{cell::RefCell, rc::Rc};
 
 use gpui::{AnyElement, App, Context, Entity, Window};
-use misketch_core::{BoundProperty, Node};
+use misketch_core::{BoundProperty, Node, NodeId};
 use misketch_editor::{Command, Properties, Targets, commands::LayerSet};
 
-use super::{selection::Selection, variable_picker::VariablePicker};
+use super::{TextRange, selection::Selection, variable_picker::VariablePicker};
 use crate::session::Session;
 
 type WriteFn = dyn Fn(&Selection, &mut Session, &mut Context<Session>);
@@ -21,6 +21,17 @@ type WriteFn = dyn Fn(&Selection, &mut Session, &mut Context<Session>);
 pub struct Write(Rc<WriteFn>);
 
 impl Write {
+    /// Carries the change out now, inside whatever gesture is running
+    /// (for writes made of other writes).
+    pub(crate) fn apply(
+        &self,
+        start: &Selection,
+        session: &mut Session,
+        cx: &mut Context<Session>,
+    ) {
+        (self.0)(start, session, cx)
+    }
+
     /// Sets properties on each selected layer: `change` gets the layer as it
     /// was when the gesture began and answers what to set on it (`None`
     /// leaves the layer alone). Layers that get equal properties share one
@@ -91,6 +102,8 @@ pub struct Edits {
     state: Rc<RefCell<State>>,
     variables: VariablePicker,
     variables_dialog: Rc<std::cell::Cell<bool>>,
+    text_range: Rc<std::cell::Cell<Option<TextRange>>>,
+    editing_paint: Rc<std::cell::Cell<Option<(NodeId, usize)>>>,
 }
 
 impl Edits {
@@ -101,6 +114,8 @@ impl Edits {
             state: Rc::default(),
             variables: VariablePicker::default(),
             variables_dialog: Rc::default(),
+            text_range: Rc::default(),
+            editing_paint: Rc::default(),
         }
     }
 
@@ -118,6 +133,27 @@ impl Edits {
     /// The variable picker, while it is open. The panel draws it.
     pub fn variable_picker(&self, window: &Window) -> Option<AnyElement> {
         self.variables.render(window)
+    }
+
+    /// The fill whose popover is open (layer, fill index), if any: the
+    /// canvas shows that paint's gradient handles.
+    pub fn editing_paint(&self) -> Option<(NodeId, usize)> {
+        self.editing_paint.get()
+    }
+
+    /// Records which fill's popover is open; the panel announces it.
+    pub fn set_editing_paint(&self, paint: Option<(NodeId, usize)>) {
+        self.editing_paint.set(paint);
+    }
+
+    /// The text being edited in place, if any (see [`TextRange`]).
+    pub fn text_range(&self) -> Option<TextRange> {
+        self.text_range.get()
+    }
+
+    /// Records the text being edited in place; `None` when editing ends.
+    pub fn set_text_range(&self, range: Option<TextRange>) {
+        self.text_range.set(range);
     }
 
     /// Asks the panel to show the variables dialog (or to close it).

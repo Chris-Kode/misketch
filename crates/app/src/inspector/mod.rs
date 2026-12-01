@@ -26,6 +26,32 @@ pub use edits::{Edits, Write};
 pub use presence::Holders;
 pub use selection::{Selection, Shared};
 
+/// The text selected while a text layer is edited in place, in character
+/// indices (as `text.set_style` takes them). While there is one, the Text
+/// section shows and styles that range instead of the whole layer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextRange {
+    /// The text layer being edited.
+    pub layer: misketch_core::NodeId,
+    /// First selected character.
+    pub start: usize,
+    /// One past the last selected character; equal to `start` at a caret.
+    pub end: usize,
+}
+
+impl TextRange {
+    /// The range as byte offsets into `characters` (clamped to its end).
+    pub fn bytes(&self, characters: &str) -> std::ops::Range<usize> {
+        let offset = |index: usize| {
+            characters
+                .char_indices()
+                .nth(index)
+                .map_or(characters.len(), |(byte, _)| byte)
+        };
+        offset(self.start)..offset(self.end.max(self.start))
+    }
+}
+
 /// What the inspector is showing right now.
 #[derive(Clone)]
 pub struct Inspection {

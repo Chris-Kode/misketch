@@ -23,15 +23,15 @@ mod transfer;
 
 use std::{path::Path, time::Instant};
 
-use misketch_core::{NodeId, ProjectError};
+use misketch_core::ProjectError;
 
 use gpui::{
-    App, Bounds, Context, DismissEvent, Entity, ExternalPaths, FocusHandle, Focusable, IntoElement,
-    Pixels, Point, SharedString, Subscription, Window, WindowHandle, div, prelude::*, px, relative,
+    App, Context, DismissEvent, Entity, FocusHandle, Focusable, IntoElement, Pixels, SharedString,
+    Subscription, Window, WindowHandle, div, prelude::*, px, relative,
 };
 
 use self::{
-    assets::{AssetsPanel, DraggedComponent},
+    assets::AssetsPanel,
     canvas::{CanvasEvent, CanvasView},
     comments::{CommentsEvent, CommentsList},
     find::{FindBar, FindEvent},
@@ -173,7 +173,6 @@ pub struct Workspace {
     layers: Entity<LayersPanel>,
     assets: Entity<AssetsPanel>,
     showing_assets: bool,
-    canvas_bounds: Option<Bounds<Pixels>>,
     history: Entity<HistoryPanel>,
     inspector: Entity<InspectorPanel>,
     thread: Entity<ThreadPanel>,
@@ -182,6 +181,8 @@ pub struct Workspace {
     dialog: Option<(Entity<Dialog>, Subscription)>,
     find: Option<(Entity<FindBar>, Subscription)>,
     comments: Option<(Entity<CommentsList>, Subscription)>,
+    /// Your view aids when the menu bar was last built (its Show/Hide labels).
+    menu_view: Option<misketch_editor::ViewOptions>,
     page_menu: MenuSlot,
     zoom_menu: MenuSlot,
     tool_menu: MenuSlot,
@@ -230,6 +231,18 @@ impl Workspace {
             CanvasEvent::ToolFinished => this.select_tool(Tool::Move, cx),
         })
         .detach();
+        // The inspector styles the text selected while editing in place.
+        let text_inspector = inspector.clone();
+        cx.subscribe_in(
+            &canvas,
+            window,
+            move |_, _, event: &canvas::TextSelectionChanged, window, cx| {
+                text_inspector.update(cx, |panel, cx| {
+                    panel.set_text_selection(event.0, window, cx)
+                })
+            },
+        )
+        .detach();
 
         let session_events = cx.subscribe_in(&session, window, Self::on_session_event);
         cx.observe(&crate::updates::Updates::entity(cx), |_, _, cx| cx.notify())
@@ -252,7 +265,6 @@ impl Workspace {
             layers,
             assets,
             showing_assets: false,
-            canvas_bounds: None,
             history,
             inspector,
             thread,
@@ -261,6 +273,7 @@ impl Workspace {
             dialog: None,
             find: None,
             comments: None,
+            menu_view: None,
             page_menu: MenuSlot::default(),
             zoom_menu: MenuSlot::default(),
             tool_menu: MenuSlot::default(),
@@ -396,7 +409,16 @@ impl Workspace {
                 menu_bar::install(&commands::catalog(self.session.read(cx).editor()), cx);
                 cx.notify();
             }
-            SessionEvent::Actor(_) | SessionEvent::Saved => cx.notify(),
+            SessionEvent::Actor(_) => {
+                let editor = self.session.read(cx).editor();
+                let view = editor.actor(editor.you()).map(|you| you.view);
+                if view != self.menu_view {
+                    self.menu_view = view;
+                    menu_bar::install(&commands::catalog(editor), cx);
+                }
+                cx.notify();
+            }
+            SessionEvent::Saved => cx.notify(),
             SessionEvent::Document
             | SessionEvent::Pixels
             | SessionEvent::Hovered
@@ -658,37 +680,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The page point under `position` (window coordinates) on the canvas,
-    /// through your viewport.
-    fn page_point(&self, position: Point<Pixels>, cx: &App) -> Option<Point<f64>> {
-        let bounds = self.canvas_bounds?;
-        let editor = self.session.read(cx).editor();
-        let viewport = editor.actor(editor.you())?.viewport;
-        let offset = position - bounds.center();
-        Some(Point::new(
-            viewport.center.x + f64::from(offset.x) / viewport.zoom,
-            viewport.center.y + f64::from(offset.y) / viewport.zoom,
-        ))
-    }
-
-    /// Places an instance of `component` centered on the pointer, which is
-    /// over the canvas.
-    fn drop_component(&mut self, component: NodeId, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(at) = self.page_point(window.mouse_position(), cx) else {
-            return;
-        };
-        let size = self
-            .session
-            .read(cx)
-            .editor()
-            .document()
-            .world_bounds(component);
-        let x = (at.x - size.width() / 2.).round();
-        let y = (at.y - size.height() / 2.).round();
-        let place = assets::insert_instance(component, Some((x, y)));
-        self.run(&place, window, cx);
-    }
-
     fn open_share_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let people = cx.new(|cx| top_bar::ShareList::new(self.session.clone(), window, cx));
         let dialog = cx.new(|cx| {
@@ -948,28 +939,6 @@ impl Render for Workspace {
                 this.open_tool_variants(*tool, window, cx)
             }));
         let canvas_region = div()
-            .id("canvas-region")
-            .relative()
-            .on_drop(cx.listener(|this, dragged: &DraggedComponent, window, cx| {
-                this.drop_component(dragged.component, window, cx)
-            }))
-            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
-                let at = this.page_point(window.mouse_position(), cx);
-                this.import_files(paths.paths(), at, cx)
-            }))
-            .child({
-                // Measures the canvas region, to turn drop points into page
-                // coordinates.
-                let workspace = cx.entity();
-                gpui::canvas(
-                    move |bounds, _, cx| {
-                        workspace.update(cx, |this, _| this.canvas_bounds = Some(bounds))
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .size_full()
-            })
             .flex_1()
             .min_w_0()
             .h_full()

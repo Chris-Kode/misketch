@@ -44,6 +44,13 @@ const ALIGN: &[Entry] = &[
     Command("layer.tidy_up"),
 ];
 
+const BOOLEAN: &[Entry] = &[
+    Variant("boolean.create", r#"{"operation":"union"}"#),
+    Variant("boolean.create", r#"{"operation":"subtract"}"#),
+    Variant("boolean.create", r#"{"operation":"intersect"}"#),
+    Variant("boolean.create", r#"{"operation":"exclude"}"#),
+];
+
 const MENUS: &[(&str, &[Entry])] = &[
     (
         "misketch",
@@ -74,6 +81,8 @@ const MENUS: &[(&str, &[Entry])] = &[
             Command("export.run"),
             Separator,
             Command("page.create"),
+            Command("page.duplicate"),
+            Command("page.delete"),
             Separator,
             Command("window.close"),
         ],
@@ -109,6 +118,15 @@ const MENUS: &[(&str, &[Entry])] = &[
         "View",
         &[
             Command("panels.toggle"),
+            Command("panels.layers"),
+            Command("panels.assets"),
+            Command("comments.list"),
+            Separator,
+            Variant("view.set_option", r#"{"option":"rulers"}"#),
+            Variant("view.set_option", r#"{"option":"layout_grids"}"#),
+            Variant("view.set_option", r#"{"option":"pixel_grid"}"#),
+            Variant("view.set_option", r#"{"option":"outlines"}"#),
+            Variant("view.set_option", r#"{"option":"resolved_comments"}"#),
             Separator,
             Command("view.zoom_in"),
             Command("view.zoom_out"),
@@ -128,28 +146,61 @@ const MENUS: &[(&str, &[Entry])] = &[
             Command("layer.group"),
             Command("layer.ungroup"),
             Separator,
+            Command("component.create"),
+            Command("component.combine_variants"),
+            Command("component.go_to_main"),
+            Command("instance.reset_overrides"),
+            Command("instance.detach"),
+            Separator,
+            Submenu("Boolean groups", BOOLEAN),
+            Command("layer.flatten"),
+            Command("stroke.outline"),
+            Command("vector.convert"),
+            Separator,
+            Command("layer.set_mask"),
+            Command("layer.set_clip"),
+            Separator,
             Command("auto_layout.add"),
             Command("auto_layout.remove"),
             Separator,
-            Command("layer.set_mask"),
             Command("layer.flip_horizontal"),
             Command("layer.flip_vertical"),
+            Variant("layer.rotate", r#"{"degrees":90}"#),
+            Variant("layer.rotate", r#"{"degrees":-90}"#),
+            Variant("layer.rotate", r#"{"degrees":180}"#),
             Separator,
-            Command("layer.rename"),
+            Variant("layer.rename", "{}"),
             Command("layer.set_visible"),
             Command("layer.set_locked"),
             Separator,
             Command("selection.parent"),
             Command("selection.children"),
+            Command("selection.next"),
+            Command("selection.previous"),
         ],
     ),
     (
         "Text",
         &[
+            Variant("text.toggle", r#"{"style":"bold"}"#),
+            Variant("text.toggle", r#"{"style":"italic"}"#),
+            Variant("text.toggle", r#"{"style":"underline"}"#),
+            Variant("text.toggle", r#"{"style":"strikethrough"}"#),
+            Separator,
+            Variant("text.adjust_font_size", r#"{"delta":1}"#),
+            Variant("text.adjust_font_size", r#"{"delta":-1}"#),
+            Separator,
             Variant("text.set_align", r#"{"horizontal":"left"}"#),
             Variant("text.set_align", r#"{"horizontal":"center"}"#),
             Variant("text.set_align", r#"{"horizontal":"right"}"#),
             Variant("text.set_align", r#"{"horizontal":"justified"}"#),
+            Separator,
+            Variant(
+                "text.set_auto_resize",
+                r#"{"auto_resize":"width_and_height"}"#,
+            ),
+            Variant("text.set_auto_resize", r#"{"auto_resize":"height"}"#),
+            Variant("text.set_auto_resize", r#"{"auto_resize":"fixed"}"#),
         ],
     ),
     (
@@ -161,9 +212,6 @@ const MENUS: &[(&str, &[Entry])] = &[
             Command("layer.send_to_back"),
             Separator,
             Submenu("Align", ALIGN),
-            Separator,
-            Variant("layer.rotate", r#"{"degrees":90}"#),
-            Variant("layer.rotate", r#"{"degrees":-90}"#),
         ],
     ),
     (
@@ -174,6 +222,9 @@ const MENUS: &[(&str, &[Entry])] = &[
             Separator,
             Command("view.next_region"),
             Command("view.previous_region"),
+            Separator,
+            Command("agent.stop"),
+            Command("mcp.settings"),
         ],
     ),
     (
@@ -190,6 +241,17 @@ const MENUS: &[(&str, &[Entry])] = &[
 /// command list changes (a project window opens with the editor's commands).
 /// The menu bar exists on macOS only; elsewhere this does nothing.
 pub fn install(commands: &[CommandInfo], cx: &mut App) {
+    if cfg!(debug_assertions) {
+        // A menu entry without a catalog entry would silently disappear.
+        for (id, arguments) in MENUS
+            .iter()
+            .flat_map(|(_, entries)| missing(entries, commands))
+        {
+            eprintln!(
+                "misketch: the menu names {id} {arguments}, which is not in the command catalog"
+            );
+        }
+    }
     if !cfg!(target_os = "macos") {
         return;
     }
@@ -245,4 +307,23 @@ fn command_item(
         None => MenuItem::action(command.label.clone(), command.action()),
     };
     Some(item.disabled(!command.enabled))
+}
+
+/// The command entries of `entries` (and their submenus) that `commands`
+/// does not list.
+fn missing(entries: &[Entry], commands: &[CommandInfo]) -> Vec<(&'static str, &'static str)> {
+    entries
+        .iter()
+        .flat_map(|entry| match entry {
+            Command(id) | System(id, _) => vec![(*id, NO_ARGUMENTS)],
+            Variant(id, arguments) => vec![(*id, *arguments)],
+            Submenu(_, entries) => missing(entries, commands),
+            _ => Vec::new(),
+        })
+        .filter(|(id, arguments)| {
+            !commands
+                .iter()
+                .any(|command| command.id == *id && command.arguments == *arguments)
+        })
+        .collect()
 }

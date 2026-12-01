@@ -35,6 +35,7 @@ use crate::{
 
 type Read<T> = Rc<dyn Fn(&Node) -> Option<T>>;
 type Change<T> = Rc<dyn Fn(&Node, &T) -> Option<Properties>>;
+type Route<T> = Rc<dyn Fn(&Node, &T) -> Option<Write>>;
 
 /// A property of the selected layers.
 pub struct Property<T> {
@@ -42,6 +43,7 @@ pub struct Property<T> {
     read: Read<T>,
     write: Change<T>,
     variable: Option<BoundProperty>,
+    route: Option<Route<T>>,
 }
 
 impl<T> Clone for Property<T> {
@@ -51,6 +53,7 @@ impl<T> Clone for Property<T> {
             read: self.read.clone(),
             write: self.write.clone(),
             variable: self.variable,
+            route: self.route.clone(),
         }
     }
 }
@@ -100,6 +103,7 @@ impl<T: Clone + PartialEq + 'static> Property<T> {
             read: Rc::new(read),
             write: Rc::new(write),
             variable: None,
+            route: None,
         }
     }
 
@@ -113,22 +117,57 @@ impl<T: Clone + PartialEq + 'static> Property<T> {
         self.fields
     }
 
+    /// Sends a layer's new value through `route` instead of the layer's
+    /// properties whenever it answers a write: styling the range of text
+    /// being edited in place rather than the whole layer.
+    pub fn routed(mut self, route: impl Fn(&Node, &T) -> Option<Write> + 'static) -> Self {
+        self.route = Some(Rc::new(route));
+        self
+    }
+
     /// Gives every selected layer that has the property the value `value`.
     pub fn set(&self, value: T) -> Write {
         let read = self.read.clone();
-        let write = self.write.clone();
-        Write::layers(move |node| {
-            read(node)?;
-            write(node, &value)
-        })
+        self.write_each(move |node| read(node).map(|_| value.clone()))
     }
 
     /// Changes each selected layer's value with `change`, given the layer's
     /// own value (as it was when the gesture began).
     pub fn update(&self, change: impl Fn(&T) -> T + 'static) -> Write {
         let read = self.read.clone();
+        self.write_each(move |node| read(node).map(|value| change(&value)))
+    }
+
+    /// Gives each layer the value `value_for` answers for it, through the
+    /// route where it takes the layer, else through the layer's properties.
+    fn write_each(&self, value_for: impl Fn(&Node) -> Option<T> + 'static) -> Write {
+        let value_for = Rc::new(value_for);
         let write = self.write.clone();
-        Write::layers(move |node| write(node, &change(&read(node)?)))
+        let route = self.route.clone();
+        let unrouted = {
+            let (value_for, route) = (value_for.clone(), route.clone());
+            Write::layers(move |node| {
+                let value = value_for(node)?;
+                if route
+                    .as_ref()
+                    .is_some_and(|route| route(node, &value).is_some())
+                {
+                    return None;
+                }
+                write(node, &value)
+            })
+        };
+        let Some(route) = route else {
+            return unrouted;
+        };
+        Write::steps(move |start, session, cx| {
+            for node in start.nodes() {
+                if let Some(routed) = value_for(node).and_then(|value| route(node, &value)) {
+                    routed.apply(start, session, cx);
+                }
+            }
+            unrouted.apply(start, session, cx);
+        })
     }
 }
 

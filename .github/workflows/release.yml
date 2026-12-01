@@ -1,6 +1,9 @@
 # Builds and publishes a release for macOS on Apple silicon when a tag v<version> is
-# pushed. Run it by hand (Actions > Release > Run workflow) for a dry run: it builds and
-# packages, and uploads the packages as a workflow artifact without publishing.
+# pushed.
+#
+# Dry runs build and package, and upload the packages as a workflow artifact without
+# publishing anything: run it by hand (Actions > Release > Run workflow), or push a
+# commit to any branch whose message contains "[package]".
 #
 # Packaging lives in scripts/package.sh so a local build produces the same files.
 # Asset names are the contract with crates/update; see docs/RELEASING.md.
@@ -9,6 +12,7 @@ name: Release
 on:
   push:
     tags: ["v*"]
+    branches: ["**"]
   workflow_dispatch:
 
 permissions:
@@ -25,6 +29,8 @@ env:
 jobs:
   build:
     name: Build for macOS (Apple silicon)
+    # Branch pushes build only when asked to; see the top of this file.
+    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[package]')
     runs-on: macos-15
     outputs:
       version: ${{ steps.version.outputs.version }}

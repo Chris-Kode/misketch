@@ -96,6 +96,121 @@ const NOT_LISTED: &[&str] = &["layer.nudge", "layer.move_into", "view.follow"];
 const NAMED_VARIANTS: &[(&str, &str, &str)] = &[
     ("clipboard.copy_as", r#"{"format":"png"}"#, "Copy as PNG"),
     ("clipboard.copy_as", r#"{"format":"svg"}"#, "Copy as SVG"),
+    // ⌘R without a name renames in place in the layer list.
+    ("layer.rename", NO_ARGUMENTS, "Rename layer"),
+    ("layer.rotate", r#"{"degrees":90}"#, "Rotate 90° left"),
+    ("layer.rotate", r#"{"degrees":-90}"#, "Rotate 90° right"),
+    ("layer.rotate", r#"{"degrees":180}"#, "Rotate 180°"),
+    (
+        "layer.distribute",
+        r#"{"axis":"horizontal"}"#,
+        "Distribute horizontal spacing",
+    ),
+    (
+        "layer.distribute",
+        r#"{"axis":"vertical"}"#,
+        "Distribute vertical spacing",
+    ),
+    (
+        "boolean.create",
+        r#"{"operation":"union"}"#,
+        "Union selection",
+    ),
+    (
+        "boolean.create",
+        r#"{"operation":"subtract"}"#,
+        "Subtract selection",
+    ),
+    (
+        "boolean.create",
+        r#"{"operation":"intersect"}"#,
+        "Intersect selection",
+    ),
+    (
+        "boolean.create",
+        r#"{"operation":"exclude"}"#,
+        "Exclude selection",
+    ),
+    ("text.toggle", r#"{"style":"bold"}"#, "Bold"),
+    ("text.toggle", r#"{"style":"italic"}"#, "Italic"),
+    ("text.toggle", r#"{"style":"underline"}"#, "Underline"),
+    (
+        "text.toggle",
+        r#"{"style":"strikethrough"}"#,
+        "Strikethrough",
+    ),
+    (
+        "text.adjust_font_size",
+        r#"{"delta":1}"#,
+        "Increase font size",
+    ),
+    (
+        "text.adjust_font_size",
+        r#"{"delta":-1}"#,
+        "Decrease font size",
+    ),
+    (
+        "text.set_align",
+        r#"{"horizontal":"left"}"#,
+        "Align text left",
+    ),
+    (
+        "text.set_align",
+        r#"{"horizontal":"center"}"#,
+        "Align text center",
+    ),
+    (
+        "text.set_align",
+        r#"{"horizontal":"right"}"#,
+        "Align text right",
+    ),
+    (
+        "text.set_align",
+        r#"{"horizontal":"justified"}"#,
+        "Justify text",
+    ),
+    (
+        "text.set_auto_resize",
+        r#"{"auto_resize":"width_and_height"}"#,
+        "Auto width",
+    ),
+    (
+        "text.set_auto_resize",
+        r#"{"auto_resize":"height"}"#,
+        "Auto height",
+    ),
+    (
+        "text.set_auto_resize",
+        r#"{"auto_resize":"fixed"}"#,
+        "Fixed size",
+    ),
+    ("opacity.set", r#"{"opacity":0.1}"#, "Opacity 10%"),
+    ("opacity.set", r#"{"opacity":0.2}"#, "Opacity 20%"),
+    ("opacity.set", r#"{"opacity":0.3}"#, "Opacity 30%"),
+    ("opacity.set", r#"{"opacity":0.4}"#, "Opacity 40%"),
+    ("opacity.set", r#"{"opacity":0.5}"#, "Opacity 50%"),
+    ("opacity.set", r#"{"opacity":0.6}"#, "Opacity 60%"),
+    ("opacity.set", r#"{"opacity":0.7}"#, "Opacity 70%"),
+    ("opacity.set", r#"{"opacity":0.8}"#, "Opacity 80%"),
+    ("opacity.set", r#"{"opacity":0.9}"#, "Opacity 90%"),
+    ("opacity.set", r#"{"opacity":1}"#, "Opacity 100%"),
+    ("view.set_option", r#"{"option":"rulers"}"#, "Rulers"),
+    (
+        "view.set_option",
+        r#"{"option":"layout_grids"}"#,
+        "Layout grids",
+    ),
+    (
+        "view.set_option",
+        r#"{"option":"pixel_grid"}"#,
+        "Pixel grid",
+    ),
+    ("view.set_option", r#"{"option":"outlines"}"#, "Outlines"),
+    (
+        "view.set_option",
+        r#"{"option":"resolved_comments"}"#,
+        "Resolved comments",
+    ),
 ];
 
 /// The entry of `catalog` that runs `id` with `arguments`, if listed.
@@ -171,15 +286,55 @@ pub fn catalog(editor: &Editor) -> Vec<CommandInfo> {
                 .map(|shortcut| SharedString::from(shortcut.keys));
             entries.push(CommandInfo {
                 id: command.id.into(),
-                label: (*label).into(),
+                label: view_aid_label(editor, arguments).unwrap_or_else(|| (*label).into()),
                 arguments: (*arguments).into(),
                 shortcut,
                 enabled,
             });
         }
     }
+    entries.extend(page_entries(editor));
     entries.extend(shell_commands());
     entries
+}
+
+/// "Show rulers" or "Hide rulers" for a `view.set_option` toggle, from your
+/// current view; `None` for other arguments.
+fn view_aid_label(editor: &Editor, arguments: &str) -> Option<SharedString> {
+    let option = serde_json::from_str::<Value>(arguments).ok()?["option"]
+        .as_str()?
+        .to_string();
+    let view = editor.actor(editor.you())?.view;
+    let (shown, noun) = match option.as_str() {
+        "rulers" => (view.rulers, "rulers"),
+        "layout_grids" => (view.layout_grids, "layout grids"),
+        "pixel_grid" => (view.pixel_grid, "pixel grid"),
+        "outlines" => (view.outlines, "outlines"),
+        "resolved_comments" => (view.resolved_comments, "resolved comments"),
+        _ => return None,
+    };
+    Some(format!("{} {noun}", if shown { "Hide" } else { "Show" }).into())
+}
+
+/// "Go to page" for each page other than yours, so the command bar reaches
+/// every page by name.
+fn page_entries(editor: &Editor) -> impl Iterator<Item = CommandInfo> + '_ {
+    let document = editor.document();
+    let current = editor.actor(editor.you()).map(|you| you.page);
+    document
+        .pages()
+        .iter()
+        .filter(move |page| Some(**page) != current)
+        .filter_map(move |page| {
+            let name = &document.node(*page)?.name;
+            Some(CommandInfo {
+                id: "page.switch".into(),
+                label: format!("Go to page: {name}").into(),
+                arguments: serde_json::json!({ "page": page }).to_string().into(),
+                shortcut: None,
+                enabled: true,
+            })
+        })
 }
 
 /// The catalog as it stands with no project open (the start screen, the
@@ -224,13 +379,20 @@ pub fn shortcuts(editor: &Editor) -> Vec<Shortcut> {
             },
         })
     });
-    let shell = shell_commands().filter_map(|command| {
-        Some(Shortcut {
-            keys: command.shortcut.clone()?,
-            command: command.action(),
+    let shell: Vec<Shortcut> = shell_commands()
+        .filter_map(|command| {
+            Some(Shortcut {
+                keys: command.shortcut.clone()?,
+                command: command.action(),
+            })
         })
-    });
-    registry.chain(shell).collect()
+        .collect();
+    // The shell's keys win: `C` picks the comment tool, which then places
+    // the comment, rather than running comment.create with no text.
+    registry
+        .filter(|shortcut| !shell.iter().any(|own| own.keys == shortcut.keys))
+        .chain(shell.iter().cloned())
+        .collect()
 }
 
 fn has_required_arguments(schema: &Value) -> bool {

@@ -172,7 +172,7 @@ No blur, no translucency, no inner glows, no stacked shadows.
 
 - **Canvas** fills everything not taken by a panel. It is the only region with color. A 1px dot grid in `--rule` appears from 400% zoom; rulers are optional and off by default.
 - **Top bar** (40px): file name and page switcher at the left; at the right, the actor row (avatars of everyone in the file, the agent included), share, and the zoom level in mono.
-- **Left panel** (240px, resizable 200–400): *Layers* above, *History* below, split by a draggable hairline. The upper region has two modes, *Layers* and *Assets*: both names sit in its title row, the current one in `--text`, the other in `--text-3` (hover `--text-2`); click a name to switch. No tabs, no underline.
+- **Left panel** (240px, resizable 200–400): *Layers* above, *History* below, split by a draggable hairline. The upper region has two modes, *Layers* and *Assets*: both names sit in its title row, the current one in `--text`, the other in `--text-2` (hover `--text`); click a name to switch. No tabs, no underline.
 - **Right panel** (264px, fixed): *Inspector* for the current selection above, *Thread* below.
 - **Toolbar**: floating, bottom center, 40px tall, one row of tools. It is the only floating element present at rest.
 - **Command bar** (`⌘K`): floating, top center, 560px wide. Runs any command by name and takes a plain-language request for the agent in the same field.
@@ -237,13 +237,23 @@ Shown wherever an agent run is visible (tag menu, thread, history group): **Stop
 
 **Icon button.** 24px square (28px in the toolbar), 16px icon in `--text-2`; hover `--surface-hover` and `--text`; active tool `--surface-active` and `--text`. Every icon button has a tooltip with its name and shortcut.
 
-**Field.** 24px tall, `--surface-raised`, 1px `--rule` border, `--radius-2`. A mono label sits inside at the left in `--text-3` (`X`, `Y`, `W`, `H`, `°`); the value is mono, right-aligned. Dragging the label scrubs the value. Focus: 1px `--accent` border plus a 2px `--accent-wash` ring. Fields accept arithmetic (`240/3`) and units.
+**Field.** 24px tall, `--surface-raised`, 1px `--rule` border, `--radius-2`. A mono label sits inside at the left in `--text-3` (`X`, `Y`, `W`, `H`, `°`); the value is mono, right-aligned. Dragging the label scrubs the value. Focus: 1px `--accent` border plus a 2px `--accent-wash` ring. Fields accept arithmetic (`240/3`) and units. A field whose value can come from a variable shows a variable button at its right on hover; while bound it shows the variable's name in the token treatment (mono `--type-label`, `--surface-active` fill, `--radius-1`, 4px side padding) with a detach button after it. Numbers with a unit (`%`) may have no letter label.
 
 **Panel section.** A `--type-ui-strong` title row (28px) with quiet icon buttons at the right, then content. Sections are divided by one hairline. No cards, no nested boxes, no section backgrounds.
 
 **Row** (layers, history, menus). 28px, 16px icon, label, optional mono trailing value. Hover `--surface-hover`; your selection `--accent-wash` with `--text`. Rename in place on double-click.
 
-**Menu and popover.** Floating level. Rows as above; shortcut in mono `--text-3` at the right; groups divided by a hairline with 4px margin.
+**Menu and popover.** Floating level. Rows as above; shortcut in mono `--text-3` at the right; groups divided by a hairline with 4px margin. Popovers close on Esc or a press outside.
+
+**Inspector popover.** A popover opened from an inspector row (color picker, effect settings, style, font, component and variable pickers): 240px wide (the inspector's content width), 12px padding, floating to the left of the panel level with its row and following the row as the panel scrolls.
+
+**Color picker.** Saturation/brightness square 160px tall; hue and alpha sliders with a 12px track (`--radius-1`, hairline border) and an 8 × 16px square thumb with a 1px `--text` border; a segmented Hex / RGB / HSL / HSB switch; inputs with a 72px alpha field; document colors as 12px swatches. Translucent colors sit on a checkerboard of 4px cells in `--surface-raised` and `--surface-active`. Gradient stops are 8 × 16px markers on the same 12px track, the chosen one bordered in `--accent`.
+
+**Segmented control.** A field-like 24px box of equal options (icons with tooltips, or short labels); the chosen one `--surface-active` with `--text`, the others `--text-2`.
+
+**Export preview.** In the inspector's Export section, the selection rendered on a checkerboard in a 96px-tall box, contained, with a hairline border.
+
+**Search list.** A search field (accent border while open) over 28px rows, eight visible, grouped under mono `--text-2` headers; rows may carry a swatch, a check mark and a mono `--text-3` detail.
 
 **Command bar.** One 40px field, then up to eight result rows. Each result shows the command label, its id in mono `--text-3`, and its shortcut. The last row is always `Ask Claude: "<what you typed>"`.
 
@@ -251,7 +261,7 @@ Shown wherever an agent run is visible (tag menu, thread, history group): **Stop
 
 **Toolbar.** Tools in one row with hairline dividers between groups: move, frame, shape, pen, text, comment, hand. No labels; tooltips only.
 
-**Dialog.** Modal level, 400px wide, 16px padding, title in `--type-title`, actions right-aligned with the primary action last.
+**Dialog.** Modal level, 400px wide, 16px padding, title in `--type-title`, actions right-aligned with the primary action last. The wide variant, for tables such as local variables, is 800 × 520px with a close button in the title row instead of actions.
 
 **Tooltip.** `--text` fill with `--surface` text (inverted), `--type-ui`, `--radius-2`, shows after 500ms.
 

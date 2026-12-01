@@ -12,9 +12,14 @@ use gpui::{Context, Entity, IntoElement, SharedString, Subscription, Window, div
 use misketch_core::{
     BoundProperty, LetterSpacing, LineHeight, Node, NodeKind, StyleSlot, TextAlign, TextAutoResize,
     TextCase, TextDecoration, TextStyle, TextVerticalAlign,
-    text::fonts::{self, FontFace},
+    text::{
+        Mixed,
+        fonts::{self, FontFace},
+    },
 };
-use misketch_editor::{Properties, TextStyleArgs};
+use std::rc::Rc;
+
+use misketch_editor::{Properties, Targets, TextStyleArgs, commands::TextSetStyle};
 
 use super::{Controls, cell, held_row, row, side_popover, style_slot::StyleSlotControl};
 use crate::{
@@ -25,7 +30,7 @@ use crate::{
     },
     icons::Icon,
     inspector::{
-        Edits, Inspection, Section, Shared, Write,
+        Edits, Inspection, Section, Shared, TextRange, Write,
         bind::{Choice, NumberControl, Opt, Property, Toggle},
     },
     theme::{Theme, ThemeStyled, TypeStyle, metrics, radius},
@@ -37,12 +42,16 @@ fn is_text(node: &Node) -> bool {
 
 /// A property of the text layers' style.
 fn style<T: Clone + PartialEq + 'static>(
+    edits: &Edits,
     read: impl Fn(&TextStyle) -> T + 'static,
     write: impl Fn(&Node, &T) -> TextStyleArgs + 'static,
 ) -> Property<T> {
+    let write = Rc::new(write);
+    let range_write = write.clone();
+    let (shown, routed) = (edits.clone(), edits.clone());
     Property::new(
         &["text"],
-        move |node| is_text(node).then(|| read(&node.text.style)),
+        move |node| is_text(node).then(|| read(&shown_style(node, shown.text_range()))),
         move |node, value| {
             Some(Properties {
                 text_style: write(node, value),
@@ -50,6 +59,47 @@ fn style<T: Clone + PartialEq + 'static>(
             })
         },
     )
+    // While text is edited in place, a selected range takes the change.
+    .routed(move |node, value| {
+        let range = routed
+            .text_range()
+            .filter(|range| range.layer == node.id() && range.start < range.end)?;
+        Some(Write::command(TextSetStyle {
+            layers: Targets::layers([node.id()]),
+            start: Some(range.start),
+            end: Some(range.end),
+            style: range_write(node, value),
+            ..TextSetStyle::default()
+        }))
+    })
+}
+
+/// The style the Text section shows for `node`: the style of the range
+/// being edited in place when it is in this layer (a value that varies
+/// across the range shows the layer's own), else the layer's style.
+fn shown_style(node: &Node, range: Option<TextRange>) -> TextStyle {
+    let base = node.text.style.clone();
+    let Some(range) = range.filter(|range| range.layer == node.id()) else {
+        return base;
+    };
+    let style = node.text.style_in(range.bytes(&node.text.characters));
+    fn pick<T: Clone>(value: &Mixed<T>, fallback: T) -> T {
+        match value {
+            Mixed::Same(value) => value.clone(),
+            Mixed::Mixed => fallback,
+        }
+    }
+    TextStyle {
+        font_family: pick(&style.font_family, base.font_family.clone()),
+        font_weight: pick(&style.font_weight, base.font_weight),
+        italic: pick(&style.italic, base.italic),
+        font_size: pick(&style.font_size, base.font_size),
+        line_height: pick(&style.line_height, base.line_height),
+        letter_spacing: pick(&style.letter_spacing, base.letter_spacing),
+        paragraph_spacing: pick(&style.paragraph_spacing, base.paragraph_spacing),
+        decoration: pick(&style.decoration, base.decoration),
+        case: pick(&style.case, base.case),
+    }
 }
 
 /// A layout setting of the text layers (alignment, resizing).
@@ -145,6 +195,7 @@ impl Section for TextSection {
                 Opt::new(Unit::Percent, "%"),
             ],
             style(
+                edits,
                 |style| line_height_unit(style.line_height),
                 |node, unit| {
                     let size = node.text.style.font_size;
@@ -168,6 +219,7 @@ impl Section for TextSection {
         let letter_spacing_unit = Choice::segmented(
             vec![Opt::new(Unit::Pixels, "px"), Opt::new(Unit::Percent, "%")],
             style(
+                edits,
                 |style| spacing_unit(style.letter_spacing),
                 |node, unit| {
                     let size = node.text.style.font_size;
@@ -242,6 +294,7 @@ impl Section for TextSection {
             "",
             (1., f64::MAX),
             style(
+                edits,
                 |style| style.font_size,
                 |_, size| TextStyleArgs {
                     font_size: Some(*size),
@@ -255,6 +308,7 @@ impl Section for TextSection {
             "",
             (0., f64::MAX),
             style(
+                edits,
                 |style| match style.line_height {
                     LineHeight::Px(value) | LineHeight::Percent(value) => value,
                     LineHeight::Auto => f64::NAN,
@@ -274,6 +328,7 @@ impl Section for TextSection {
             "",
             (f64::MIN, f64::MAX),
             style(
+                edits,
                 |style| match style.letter_spacing {
                     LetterSpacing::Px(value) | LetterSpacing::Percent(value) => value,
                 },
@@ -292,6 +347,7 @@ impl Section for TextSection {
             "",
             (0., f64::MAX),
             style(
+                edits,
                 |style| style.paragraph_spacing,
                 |_, value| TextStyleArgs {
                     paragraph_spacing: Some(*value),
@@ -321,6 +377,7 @@ impl Section for TextSection {
                 Opt::new(TextDecoration::Strikethrough, "Strikethrough"),
             ],
             style(
+                edits,
                 |style| style.decoration,
                 |_, decoration| TextStyleArgs {
                     text_decoration: Some(*decoration),
@@ -336,6 +393,7 @@ impl Section for TextSection {
                 Opt::new(TextCase::Title, "Title case"),
             ],
             style(
+                edits,
                 |style| style.case,
                 |_, case| TextStyleArgs {
                     text_case: Some(*case),
@@ -391,11 +449,13 @@ impl Section for TextSection {
             return false;
         }
         self.style.show(inspection);
-        self.family = selection.common(|node| Some(node.text.style.font_family.clone()));
+        let range = self.edits.text_range();
+        self.family = selection.common(|node| Some(shown_style(node, range).font_family));
         let face = selection.common(|node| {
+            let style = shown_style(node, range);
             Some(FontFace {
-                weight: node.text.style.font_weight,
-                italic: node.text.style.italic,
+                weight: style.font_weight,
+                italic: style.italic,
             })
         });
         self.current_face = face.as_ref().and_then(|face| face.same().copied());
@@ -446,6 +506,7 @@ impl TextSection {
                     let SelectEvent::Changed(index) = event;
                     if let Some(face) = choices.get(*index).copied() {
                         let property = style(
+                            &edits,
                             |style| (style.font_weight, style.italic),
                             |_, (weight, italic): &(u16, bool)| TextStyleArgs {
                                 font_weight: Some(*weight),
@@ -496,6 +557,7 @@ impl TextSection {
                 return;
             };
             let write: Write = style(
+                &edits,
                 |style| style.font_family.clone(),
                 |_, family: &String| TextStyleArgs {
                     font_family: Some(family.clone()),

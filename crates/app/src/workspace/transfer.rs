@@ -6,8 +6,8 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    Context, Entity, IntoElement, PathPromptOptions, Point, SharedString, Subscription, Window,
-    div, prelude::*,
+    Context, Entity, IntoElement, PathPromptOptions, SharedString, Subscription, Window, div,
+    prelude::*,
 };
 use misketch_core::{ExportConstraint, ExportFormat, ExportSetting, NodeId, NodeKind};
 use misketch_editor::ExportFile;
@@ -38,21 +38,15 @@ impl Workspace {
                 return;
             };
             workspace
-                .update(cx, |workspace, cx| workspace.import_files(&paths, None, cx))
+                .update(cx, |workspace, cx| workspace.import_files(&paths, cx))
                 .ok();
         })
         .detach();
     }
 
-    /// Places each file in `paths`: centered on `at` (page coordinates)
-    /// when given, else in the middle of the view. Files of other kinds are
-    /// named in one error toast.
-    pub(super) fn import_files(
-        &mut self,
-        paths: &[PathBuf],
-        at: Option<Point<f64>>,
-        cx: &mut Context<Self>,
-    ) {
+    /// Places each file in `paths` in the middle of the view. Files of
+    /// other kinds are named in one error toast.
+    fn import_files(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
         let mut refused = Vec::new();
         for path in paths {
             let extension = path
@@ -60,9 +54,9 @@ impl Workspace {
                 .map(|extension| extension.to_string_lossy().to_lowercase())
                 .unwrap_or_default();
             if extension == "svg" {
-                self.import_svg(path, at, cx);
+                self.import_svg(path, cx);
             } else if RASTER_EXTENSIONS.contains(&extension.as_str()) {
-                self.import_image(path, at, cx);
+                self.import_image(path, cx);
             } else {
                 refused.push(file_name(path));
             }
@@ -79,7 +73,7 @@ impl Workspace {
         }
     }
 
-    fn import_image(&mut self, path: &Path, at: Option<Point<f64>>, cx: &mut Context<Self>) {
+    fn import_image(&mut self, path: &Path, cx: &mut Context<Self>) {
         let asset = match self.session.read(cx).insert_asset(path) {
             Ok(hash) => hash,
             Err(error) => {
@@ -88,18 +82,11 @@ impl Workspace {
                 return;
             }
         };
-        let mut arguments = json!({ "asset": asset });
-        if let Some(at) = at {
-            let (width, height) = imagesize::size(path)
-                .map(|size| (size.width as f64, size.height as f64))
-                .unwrap_or_default();
-            arguments["x"] = json!((at.x - width / 2.).round());
-            arguments["y"] = json!((at.y - height / 2.).round());
-        }
+        let arguments = json!({ "asset": asset });
         self.run_editor_command("image.import", arguments, cx);
     }
 
-    fn import_svg(&mut self, path: &Path, at: Option<Point<f64>>, cx: &mut Context<Self>) {
+    fn import_svg(&mut self, path: &Path, cx: &mut Context<Self>) {
         let svg = match std::fs::read_to_string(path) {
             Ok(svg) => svg,
             Err(error) => {
@@ -108,11 +95,7 @@ impl Workspace {
                 return;
             }
         };
-        let mut arguments = json!({ "svg": svg });
-        if let Some(at) = at {
-            arguments["x"] = json!(at.x.round());
-            arguments["y"] = json!(at.y.round());
-        }
+        let arguments = json!({ "svg": svg });
         self.run_editor_command("import.svg", arguments, cx);
     }
 
