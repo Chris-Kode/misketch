@@ -15,6 +15,7 @@ mod effect;
 mod layout;
 mod node;
 mod paint;
+mod project;
 pub mod shape;
 mod stroke;
 pub mod text;
@@ -36,6 +37,7 @@ pub use paint::{
     BlendMode, Gradient, GradientKind, GradientStop, ImageFilters, ImagePaint, ImageScaleMode,
     Paint, PaintKind,
 };
+pub use project::{Project, ProjectError};
 pub use stroke::{SideWeights, StrokeAlign, StrokeCap, StrokeJoin, StrokeMarker, StrokeStyle};
 pub use text::{
     LetterSpacing, LineHeight, TextAlign, TextAutoResize, TextCase, TextData, TextDecoration,

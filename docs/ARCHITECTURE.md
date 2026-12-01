@@ -80,15 +80,17 @@ The parity rules in DESIGN.md §2 are implemented here, not in the UI.
 
 ## The client (`app`)
 
-- GPUI, following DESIGN.md exactly. Theme tokens live in one module; no literal color, size or duration appears outside it.
+- GPUI, following DESIGN.md exactly, designed for macOS (native menu bar, traffic lights in the top bar, `cmd` shortcuts, trackpad gestures). Theme tokens live in one module; no literal color, size or duration appears outside it.
 - The `Editor` lives in a GPUI entity on the main thread. Views read from it and call `run`. Agent tool calls are pumped into the same entity.
 - The canvas is one custom element: tiles from `render`, then overlays. Tools (move, frame, shape, pen, text, comment, hand) are state machines that translate pointer and key events into commands.
 
 ## Updates and releases
 
-- `.github/workflows/ci.yml` checks formatting, `cargo check` and `cargo clippy` on every push.
-- `.github/workflows/release.yml` builds macOS (arm64, x64), Linux (x64) and Windows (x64) on a `v*` tag and publishes a GitHub release with archives and checksums.
-- `misketch-update` asks the GitHub releases API for a newer version, downloads the asset for the platform, verifies its checksum, replaces the installed app and offers a restart.
+**macOS is the only release target.** Linux builds are kept working because development and headless verification happen there, but nothing is packaged or published for Linux or Windows.
+
+- `.github/workflows/ci.yml` checks formatting, `cargo check` and `cargo clippy` on every push, on macOS and Linux.
+- `.github/workflows/release.yml` builds the macOS app (Apple Silicon and Intel) on a `v*` tag and publishes a GitHub release with a `.dmg`, an archive of the `.app` for the updater, and checksums.
+- `misketch-update` asks the GitHub releases API for a newer version, downloads the macOS archive, verifies its checksum, replaces the installed `.app` and offers a restart.
 
 ## Working rules for contributors (people and agents)
 
