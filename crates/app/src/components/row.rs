@@ -1,0 +1,392 @@
+//! Row (DESIGN.md §8): the 28px line used by layers, history and menus.
+
+use std::rc::Rc;
+
+use gpui::{
+    AnyElement, App, ClickEvent, ElementId, Entity, Hsla, IntoElement, MouseButton, SharedString,
+    Window, div, prelude::*,
+};
+
+use super::text_input::TextInput;
+use crate::{
+    icons::Icon,
+    keymap,
+    theme::{Theme, ThemeStyled, TypeStyle, metrics, radius},
+};
+
+type RowHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+/// A 28px row: optional disclosure chevron, 16px icon, label, optional mono
+/// trailing value and hover-only controls. Hover fills `--surface-hover`; your
+/// selection is `--accent-wash` with `--text` in weight 500. Another actor's
+/// selection shows as a 2px bar in their color at the left edge.
+#[derive(IntoElement)]
+pub struct Row {
+    id: ElementId,
+    label: SharedString,
+    icon: Option<Icon>,
+    depth: usize,
+    disclosure: Option<bool>,
+    trailing: Option<SharedString>,
+    shortcut: Option<SharedString>,
+    selected: bool,
+    highlighted: bool,
+    muted: bool,
+    disabled: bool,
+    presence: Option<Hsla>,
+    renaming: Option<Entity<TextInput>>,
+    hover_controls: Vec<AnyElement>,
+    leading: Option<AnyElement>,
+    on_click: Option<RowHandler>,
+    on_double_click: Option<RowHandler>,
+    on_disclosure: Option<RowHandler>,
+    on_hover: Option<Rc<dyn Fn(&bool, &mut Window, &mut App)>>,
+    inset: bool,
+    rounded: bool,
+    blank_icon: bool,
+    trailing_icon: Option<Icon>,
+}
+
+impl Row {
+    /// A row labelled `label`.
+    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            icon: None,
+            depth: 0,
+            disclosure: None,
+            trailing: None,
+            shortcut: None,
+            selected: false,
+            highlighted: false,
+            muted: false,
+            disabled: false,
+            presence: None,
+            renaming: None,
+            hover_controls: Vec::new(),
+            leading: None,
+            on_click: None,
+            on_double_click: None,
+            on_disclosure: None,
+            on_hover: None,
+            inset: false,
+            rounded: false,
+            blank_icon: false,
+            trailing_icon: None,
+        }
+    }
+
+    /// Shows `icon` before the label.
+    pub fn icon(mut self, icon: Icon) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    /// Reserves the icon column without an icon, so labels line up with
+    /// siblings that have one (menus with some checked items).
+    pub fn blank_icon(mut self) -> Self {
+        self.blank_icon = true;
+        self
+    }
+
+    /// Shows `icon` at the far right (a submenu's chevron).
+    pub fn trailing_icon(mut self, icon: Icon) -> Self {
+        self.trailing_icon = Some(icon);
+        self
+    }
+
+    /// Rounds the hover and selection fill with `--radius-2` (rows inset in a
+    /// menu, as opposed to full-bleed panel rows).
+    pub fn rounded(mut self) -> Self {
+        self.rounded = true;
+        self
+    }
+
+    /// Shows an arbitrary element (an actor marker) before the label.
+    pub fn leading(mut self, element: impl IntoElement) -> Self {
+        self.leading = Some(element.into_any_element());
+        self
+    }
+
+    /// Indents the row by `depth` levels (16px each).
+    pub fn depth(mut self, depth: usize) -> Self {
+        self.depth = depth;
+        self
+    }
+
+    /// Shows a disclosure chevron, expanded or collapsed.
+    pub fn disclosure(mut self, expanded: bool) -> Self {
+        self.disclosure = Some(expanded);
+        self
+    }
+
+    /// Reserves the disclosure column without a chevron (leaf rows in a tree),
+    /// so labels of siblings line up.
+    pub fn leaf(mut self) -> Self {
+        self.disclosure = None;
+        self.inset = true;
+        self
+    }
+
+    /// Shows a mono value (a shortcut, a time, a count) at the right.
+    pub fn trailing(mut self, value: impl Into<SharedString>) -> Self {
+        self.trailing = Some(value.into());
+        self
+    }
+
+    /// Shows a shortcut (neutral notation) at the right in mono `--text-3`.
+    pub fn shortcut(mut self, keys: impl Into<SharedString>) -> Self {
+        self.shortcut = Some(keys.into());
+        self
+    }
+
+    /// Marks the row as part of your selection.
+    pub fn selected(mut self, selected: bool) -> Self {
+        self.selected = selected;
+        self
+    }
+
+    /// Shows the hover fill without the pointer (keyboard navigation in menus).
+    pub fn highlighted(mut self, highlighted: bool) -> Self {
+        self.highlighted = highlighted;
+        self
+    }
+
+    /// Draws the label in `--text-2` (hidden layers).
+    pub fn muted(mut self, muted: bool) -> Self {
+        self.muted = muted;
+        self
+    }
+
+    /// Draws the row in `--text-3` and ignores the pointer.
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    /// Shows another actor's 2px presence bar in `color`.
+    pub fn presence(mut self, color: Option<Hsla>) -> Self {
+        self.presence = color;
+        self
+    }
+
+    /// Replaces the label with an in-place rename field.
+    pub fn renaming(mut self, input: Option<Entity<TextInput>>) -> Self {
+        self.renaming = input;
+        self
+    }
+
+    /// Adds a control shown only while the row is hovered or selected.
+    pub fn hover_control(mut self, control: impl IntoElement) -> Self {
+        self.hover_controls.push(control.into_any_element());
+        self
+    }
+
+    /// Runs on a single click.
+    pub fn on_click(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_click = Some(Rc::new(handler));
+        self
+    }
+
+    /// Runs on a double click (rename in place).
+    pub fn on_double_click(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_double_click = Some(Rc::new(handler));
+        self
+    }
+
+    /// Runs when the disclosure chevron is clicked.
+    pub fn on_disclosure(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_disclosure = Some(Rc::new(handler));
+        self
+    }
+
+    /// Runs when the pointer enters (`true`) or leaves (`false`) the row.
+    pub fn on_hover(mut self, handler: impl Fn(&bool, &mut Window, &mut App) + 'static) -> Self {
+        self.on_hover = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for Row {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let colors = *Theme::of(cx).colors();
+        let group: SharedString = format!("row-{:?}", self.id).into();
+        let label_color = if self.disabled {
+            colors.text_3
+        } else if self.selected || !self.muted {
+            colors.text
+        } else {
+            colors.text_2
+        };
+        let icon_color = if self.disabled {
+            colors.text_3
+        } else if self.selected {
+            colors.text
+        } else {
+            colors.text_2
+        };
+        let on_click = self.on_click.clone();
+        let on_double_click = self.on_double_click.clone();
+        let show_disclosure_column = self.disclosure.is_some() || self.inset;
+        let interactive = !self.disabled;
+
+        let disclosure = show_disclosure_column.then(|| {
+            let chevron = self.disclosure.map(|expanded| {
+                if expanded {
+                    Icon::ChevronDown
+                } else {
+                    Icon::ChevronRight
+                }
+            });
+            let on_disclosure = self.on_disclosure.clone();
+            div()
+                .id("disclosure")
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .size(metrics::ICON)
+                .text_color(colors.text_2)
+                .when_some(chevron, |this, chevron| {
+                    this.child(chevron.element())
+                        .hover(|style| style.text_color(colors.text))
+                })
+                .when_some(on_disclosure, |this, handler| {
+                    this.on_click(move |event, window, cx| {
+                        cx.stop_propagation();
+                        handler(event, window, cx)
+                    })
+                })
+        });
+
+        let label = match self.renaming {
+            Some(input) => div()
+                .flex_1()
+                .min_w_0()
+                .h(metrics::CONTROL_HEIGHT)
+                .px(metrics::SPACE_1)
+                .flex()
+                .items_center()
+                .rounded(radius::R2)
+                .bg(colors.surface_raised)
+                .border_1()
+                .focus_ring(Theme::of(cx))
+                .text_color(colors.text)
+                .child(input)
+                .into_any_element(),
+            None => div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_color(label_color)
+                .when(self.selected, |this| this.type_style(TypeStyle::UiStrong))
+                .child(self.label)
+                .into_any_element(),
+        };
+
+        let has_hover_controls = !self.hover_controls.is_empty();
+        div()
+            .id(self.id)
+            .group(group.clone())
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(metrics::SPACE_2)
+            .h(metrics::ROW_HEIGHT)
+            .w_full()
+            .pl(metrics::SPACE_2 + metrics::INDENT * self.depth as f32)
+            .pr(metrics::SPACE_2)
+            .type_style(TypeStyle::Ui)
+            .when(self.rounded, |this| this.rounded(radius::R2))
+            .when(self.selected, |this| this.bg(colors.accent_wash))
+            .when(!self.selected && self.highlighted, |this| {
+                this.bg(colors.surface_hover)
+            })
+            .when(interactive && !self.selected, |this| {
+                this.hover(|style| style.bg(colors.surface_hover))
+            })
+            .when(interactive, |this| {
+                this.when_some(self.on_hover, |this, handler| {
+                    this.on_hover(move |hovered, window, cx| handler(hovered, window, cx))
+                })
+                .on_click(move |event, window, cx| {
+                    if event.click_count() >= 2 {
+                        if let Some(handler) = on_double_click.as_ref() {
+                            handler(event, window, cx);
+                            return;
+                        }
+                    }
+                    if let Some(handler) = on_click.as_ref() {
+                        handler(event, window, cx);
+                    }
+                })
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            })
+            .when_some(self.presence, |this, color| {
+                this.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .bottom_0()
+                        .w(metrics::PRESENCE_BAR)
+                        .bg(color),
+                )
+            })
+            .children(disclosure)
+            .when_some(self.icon, |this, icon| {
+                this.child(icon.element().text_color(icon_color))
+            })
+            .when(self.icon.is_none() && self.blank_icon, |this| {
+                this.child(div().flex_none().size(metrics::ICON))
+            })
+            .when_some(self.leading, |this, leading| this.child(leading))
+            .child(label)
+            .when(has_hover_controls, |this| {
+                let selected = self.selected;
+                this.child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .when(!selected, |this| {
+                            this.opacity(0.)
+                                .group_hover(group, |style| style.opacity(1.))
+                        })
+                        .children(self.hover_controls),
+                )
+            })
+            .when_some(self.trailing, |this, trailing| {
+                this.child(
+                    div()
+                        .flex_none()
+                        .type_style(TypeStyle::Label)
+                        .text_color(colors.text_2)
+                        .child(trailing),
+                )
+            })
+            .when_some(self.shortcut, |this, keys| {
+                this.child(
+                    div()
+                        .flex_none()
+                        .type_style(TypeStyle::Label)
+                        .text_color(colors.text_3)
+                        .child(keymap::display(&keys)),
+                )
+            })
+            .when_some(self.trailing_icon, |this, icon| {
+                this.child(icon.element().text_color(icon_color))
+            })
+    }
+}
