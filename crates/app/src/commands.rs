@@ -7,6 +7,8 @@
 //! from any window or with none open. Window commands are handled by the
 //! window's root view, which lets app-wide ids propagate to this handler.
 
+use std::path::PathBuf;
+
 use gpui::{App, PathPromptOptions, SharedString, Window};
 
 use crate::{
@@ -117,18 +119,20 @@ pub fn run_app_command(id: &str, cx: &mut App) {
     }
 }
 
-fn open_window(project: SharedString, cx: &mut App) {
-    crate::workspace::open(project, cx);
+fn open_window(folder: PathBuf, cx: &mut App) {
+    if let Err(error) = crate::workspace::open(&folder, cx) {
+        crate::workspace::show_error(error.to_string(), cx);
+    }
 }
 
-/// Asks for a project folder with the system's folder panel and hands its
-/// name to `open`. A new project is a folder the person creates or picks in
-/// the same panel, so both use it; `button` labels the panel's confirm
-/// button. Where the platform has no folder panel (a bare Linux session used
-/// for verification), `open` receives the placeholder project instead.
+/// Asks for a project folder with the system's folder panel and hands it to
+/// `open`. A new project is a folder the person creates or picks in the same
+/// panel, so both use it; `button` labels the panel's confirm button. Where
+/// the platform has no folder panel (a bare Linux session used only for
+/// verification), `open` receives `~/misketch/Untitled`.
 pub fn prompt_for_project(
     button: &'static str,
-    open: impl FnOnce(SharedString, &mut App) + 'static,
+    open: impl FnOnce(PathBuf, &mut App) + 'static,
     cx: &mut App,
 ) {
     let paths = cx.prompt_for_paths(PathPromptOptions {
@@ -138,15 +142,19 @@ pub fn prompt_for_project(
         prompt: Some(button.into()),
     });
     cx.spawn(async move |cx| {
-        let project: SharedString = match paths.await {
-            Ok(Ok(Some(paths))) => match paths.first() {
-                Some(folder) => crate::project_name(&folder.to_string_lossy()).into(),
-                None => return,
-            },
-            Ok(Ok(None)) => return,
-            Ok(Err(_)) | Err(_) => "Untitled".into(),
+        let folder = match paths.await {
+            Ok(Ok(Some(mut paths))) if !paths.is_empty() => paths.swap_remove(0),
+            Ok(Ok(_)) => return,
+            Ok(Err(_)) | Err(_) => fallback_folder(),
         };
-        cx.update(|cx| open(project, cx));
+        cx.update(|cx| open(folder, cx));
     })
     .detach();
+}
+
+fn fallback_folder() -> PathBuf {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default();
+    home.join("misketch").join("Untitled")
 }

@@ -206,8 +206,19 @@ pub struct InspectorSection {
 pub struct RecentProject {
     /// Project name.
     pub name: SharedString,
-    /// Folder, shortened for display (`~/Design/acme`).
-    pub path: SharedString,
+    /// The project folder.
+    pub folder: std::path::PathBuf,
+}
+
+impl RecentProject {
+    /// The folder for display, with the home folder shortened to `~`.
+    pub fn display_path(&self) -> SharedString {
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+        match home.and_then(|home| self.folder.strip_prefix(home).ok().map(ToOwned::to_owned)) {
+            Some(relative) => format!("~/{}", relative.display()).into(),
+            None => self.folder.display().to_string().into(),
+        }
+    }
 }
 
 /// What another actor is doing on the canvas right now.

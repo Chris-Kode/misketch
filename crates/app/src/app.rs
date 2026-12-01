@@ -73,3 +73,17 @@ pub fn window_options(title: &str, bounds: WindowBounds) -> WindowOptions {
         ..Default::default()
     }
 }
+
+/// The app's own config folder (`~/Library/Application Support/misketch` on
+/// macOS; the XDG config folder elsewhere), or `None` without a home folder.
+pub fn config_folder() -> Option<std::path::PathBuf> {
+    let home = std::path::PathBuf::from(std::env::var_os("HOME")?);
+    Some(if cfg!(target_os = "macos") {
+        home.join("Library/Application Support/misketch")
+    } else {
+        std::env::var_os("XDG_CONFIG_HOME")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| home.join(".config"))
+            .join("misketch")
+    })
+}

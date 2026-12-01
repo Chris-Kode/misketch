@@ -13,6 +13,7 @@ use crate::{
     components::{Field, FieldEvent, IconButton, PanelSection, ScrollArea, field::FieldLabel},
     icons::Icon,
     seams::{InspectorField, InspectorSection, InspectorValue},
+    session::Session,
     theme::metrics,
 };
 
@@ -63,6 +64,7 @@ pub enum InspectorEvent {
 
 /// The inspector. Feed it with [`InspectorPanel::set_sections`].
 pub struct InspectorPanel {
+    _session: Entity<Session>,
     focus_handle: FocusHandle,
     sections: Vec<InspectorSection>,
     fields: HashMap<SharedString, (Entity<Field>, Subscription)>,
@@ -78,8 +80,9 @@ impl Focusable for InspectorPanel {
 
 impl InspectorPanel {
     /// An empty inspector.
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(session: Entity<Session>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
+            _session: session,
             focus_handle: cx.focus_handle(),
             sections: Vec::new(),
             fields: HashMap::new(),
