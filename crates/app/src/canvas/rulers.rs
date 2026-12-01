@@ -19,9 +19,8 @@ use super::tiles::color;
 use super::viewport::Projection;
 use crate::theme::{Theme, metrics};
 
-/// The rulers' thickness. DESIGN.md sets none; this is the control height,
-/// which fits a mono label with room for ticks.
-pub const RULER: Pixels = metrics::CONTROL_HEIGHT;
+/// The rulers' thickness (DESIGN.md §8).
+pub const RULER: Pixels = metrics::RULER;
 /// Ticks are at least this far apart on screen.
 const TICK_SPACING: f64 = 48.;
 /// How close, in screen pixels, the pointer must be to grab a guide.

@@ -346,6 +346,23 @@ pub mod metrics {
     /// Your selection's resize handles. DESIGN.md sets no handle size; this
     /// is the spacing scale's 8px step.
     pub const HANDLE: Pixels = SPACE_2;
+    /// A vector anchor point while drawing or editing a path.
+    pub const VECTOR_ANCHOR: Pixels = px(6.);
+    /// The dot at a handle's end (vector handles, gradient and shape
+    /// knobs).
+    pub const HANDLE_DOT: Pixels = SPACE_1;
+    /// Shape knobs (corner radius, arc, points) show only on shapes at least
+    /// this large on screen, so they never crowd the resize handles.
+    pub const SHAPE_KNOBS_MIN: Pixels = px(64.);
+    /// How far inside the shape a knob sits: a corner-radius knob at radius
+    /// 0 from its corner, the point-count knob from the top point.
+    pub const KNOB_INSET: Pixels = SPACE_3;
+    /// The rulers' thickness.
+    pub const RULER: Pixels = CONTROL_HEIGHT;
+    /// One magnified pixel in the eyedropper's loupe.
+    pub const LOUPE_CELL: Pixels = SPACE_3;
+    /// The loupe shows this many pixels across (odd, so one is centered).
+    pub const LOUPE_CELLS: usize = 9;
     /// The border that frames the viewport in follow mode.
     pub const FOLLOW_BORDER: Pixels = px(2.);
     /// Opacity of an idle actor's parked cursor.

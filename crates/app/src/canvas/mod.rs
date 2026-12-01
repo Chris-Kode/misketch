@@ -29,6 +29,7 @@ pub mod picking;
 pub mod presence;
 pub mod rulers;
 pub mod selection_box;
+pub mod shape_handles;
 pub mod tiles;
 pub mod titles;
 pub mod tools;
