@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::Duration;
 
 use gpui::{App, AppContext, Context, Entity, EventEmitter, Subscription, Task};
-use misketch_core::{Project, ProjectError, text};
+use misketch_core::{NodeId, Project, ProjectError, text};
 use misketch_editor::{ActorId, Command, CommandError, Editor, Event, HostAction};
 use misketch_render::{Canvas, Frame, Renderer, Viewport};
 use serde_json::Value;
@@ -40,6 +40,9 @@ pub enum SessionEvent {
     Pixels,
     /// The last save succeeded or failed; see [`Session::save_error`].
     Saved,
+    /// The layer under the pointer in the layer list or on the canvas
+    /// changed; see [`Session::hovered_layer`].
+    Hovered,
 }
 
 /// One open project. See the module documentation.
@@ -54,6 +57,7 @@ pub struct Session {
     remote: RemoteEditor,
     pending_save: Option<Task<()>>,
     save_error: Option<String>,
+    hovered: Option<NodeId>,
     _background: Vec<Task<()>>,
     _on_quit: Subscription,
 }
@@ -122,6 +126,7 @@ impl Session {
             remote: RemoteEditor { calls },
             pending_save: None,
             save_error: None,
+            hovered: None,
             _background: vec![repaint, remote_calls],
             _on_quit: on_quit,
         }
@@ -157,6 +162,21 @@ impl Session {
     pub fn insert_asset(&self, path: &Path) -> std::io::Result<String> {
         let project = self.project.lock().unwrap_or_else(PoisonError::into_inner);
         project.assets().insert_file(path)
+    }
+
+    /// The layer the person is pointing at, in the layer list or on the
+    /// canvas: both views highlight it.
+    pub fn hovered_layer(&self) -> Option<NodeId> {
+        self.hovered
+    }
+
+    /// Sets the layer the person is pointing at (`None` when none). Views
+    /// hear [`SessionEvent::Hovered`] only when it changes.
+    pub fn set_hovered_layer(&mut self, layer: Option<NodeId>, cx: &mut Context<Self>) {
+        if self.hovered != layer {
+            self.hovered = layer;
+            cx.emit(SessionEvent::Hovered);
+        }
     }
 
     /// Why the last save failed, if it did, as a message for the person.
