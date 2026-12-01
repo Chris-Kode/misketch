@@ -1,10 +1,22 @@
 [package]
 name = "misketch-update"
+description = "Self-update for the misketch client from its GitHub releases."
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+flate2 = "1.1"
+humantime = "2.2"
+semver = "1.0.28"
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10.9"
+tar = { version = "0.4.44", default-features = false }
+tempfile = "3.20"
+thiserror.workspace = true
+ureq = { version = "3.1", default-features = false, features = ["rustls", "platform-verifier", "json"] }
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 
 [lints]
 workspace = true
