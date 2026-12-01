@@ -1,10 +1,6 @@
 //! Text content and typography.
 
-use std::ops::Range;
-
-use misketch_core::{
-    NodeKind, Paint, TextAlign, TextAutoResize, TextData, TextSpan, TextStyle, TextVerticalAlign,
-};
+use misketch_core::{NodeKind, TextAlign, TextAutoResize, TextVerticalAlign};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -105,29 +101,25 @@ impl Command for TextSetStyle {
         let fills = self.fills.as_deref().map(paints);
         let whole = self.start.unwrap_or(0) == 0 && self.end.is_none();
         update_targets(context, &texts, |node| {
-            if whole {
-                self.style.apply(&mut node.text.style);
-                for span in &mut node.text.spans {
-                    self.style.apply(&mut span.style);
-                }
-                if let Some(fills) = &fills {
-                    node.fills.clone_from(fills);
-                    for span in &mut node.text.spans {
-                        span.fills = None;
-                    }
-                }
+            let text = &mut node.text;
+            let range = if whole {
+                0..text.characters.len()
             } else {
-                let characters = &node.text.characters;
-                let start = byte_index(characters, self.start.unwrap_or(0));
-                let end = self
-                    .end
-                    .map_or(characters.len(), |end| byte_index(characters, end));
-                style_range(
-                    &mut node.text,
-                    start..end.max(start),
-                    &self.style,
-                    fills.as_ref(),
-                );
+                let start = byte_index(&text.characters, self.start.unwrap_or(0));
+                let end = self.end.map_or(text.characters.len(), |end| {
+                    byte_index(&text.characters, end)
+                });
+                start..end.max(start)
+            };
+            text.update_style(range.clone(), |style| self.style.apply(style));
+            match &fills {
+                // The whole text's color is the layer's fills.
+                Some(fills) if whole => {
+                    text.set_fills(range, None);
+                    node.fills.clone_from(fills);
+                }
+                Some(fills) => text.set_fills(range, Some(fills.clone())),
+                None => {}
             }
         })?;
         Ok(())
@@ -139,69 +131,6 @@ fn byte_index(text: &str, index: usize) -> usize {
     text.char_indices()
         .nth(index)
         .map_or(text.len(), |(byte, _)| byte)
-}
-
-/// Applies `style` (and `fills`) to the bytes in `range`, splitting and
-/// merging spans so they stay ordered, non-overlapping and minimal.
-fn style_range(
-    text: &mut TextData,
-    range: Range<usize>,
-    style: &TextStyleArgs,
-    fills: Option<&Vec<Paint>>,
-) {
-    if range.is_empty() {
-        return;
-    }
-    let length = text.characters.len();
-    let mut cuts = vec![0, length, range.start.min(length), range.end.min(length)];
-    for span in &text.spans {
-        cuts.push(span.start.min(length));
-        cuts.push(span.end.min(length));
-    }
-    cuts.sort_unstable();
-    cuts.dedup();
-
-    let base = (text.style.clone(), None::<Vec<Paint>>);
-    let mut segments: Vec<(Range<usize>, TextStyle, Option<Vec<Paint>>)> = Vec::new();
-    for pair in cuts.windows(2) {
-        let segment = pair[0]..pair[1];
-        let (mut segment_style, mut segment_fills) = text
-            .spans
-            .iter()
-            .find(|span| span.start <= segment.start && segment.start < span.end)
-            .map_or_else(
-                || base.clone(),
-                |span| (span.style.clone(), span.fills.clone()),
-            );
-        if range.start <= segment.start && segment.end <= range.end {
-            style.apply(&mut segment_style);
-            if let Some(fills) = fills {
-                segment_fills = Some(fills.clone());
-            }
-        }
-        if (segment_style.clone(), segment_fills.clone()) == base {
-            continue;
-        }
-        match segments.last_mut() {
-            Some((previous, previous_style, previous_fills))
-                if previous.end == segment.start
-                    && *previous_style == segment_style
-                    && *previous_fills == segment_fills =>
-            {
-                previous.end = segment.end;
-            }
-            _ => segments.push((segment, segment_style, segment_fills)),
-        }
-    }
-    text.spans = segments
-        .into_iter()
-        .map(|(range, style, fills)| TextSpan {
-            start: range.start,
-            end: range.end,
-            style,
-            fills,
-        })
-        .collect();
 }
 
 /// Aligns text inside its box.

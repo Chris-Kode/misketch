@@ -3,7 +3,8 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use misketch_core::{Document, NodeKind};
+use misketch_core::{Assets, Document, NodeKind};
+use misketch_render::Renderer;
 use serde_json::Value;
 
 use crate::command::Context;
@@ -40,18 +41,22 @@ pub(crate) struct State {
     pub(crate) history: History,
     pub(crate) clipboards: HashMap<ActorId, Clipboard>,
     pub(crate) events: Events,
+    pub(crate) assets: Assets,
+    pub(crate) renderer: Renderer,
 }
 
 impl Default for Editor {
     fn default() -> Self {
-        Self::new(Document::new())
+        Self::new(Document::new(), Assets::new())
     }
 }
 
 impl Editor {
-    /// An editor for `document`, with the local person already in the file
-    /// as the editor actor named `You` (see [`Editor::you`]).
-    pub fn new(document: Document) -> Self {
+    /// An editor for `document`, whose images live in `assets` (the
+    /// project's store; pass [`Assets::new`] for a file without images).
+    /// The local person is already in the file as the editor actor named
+    /// `You` (see [`Editor::you`]).
+    pub fn new(document: Document, assets: Assets) -> Self {
         let mut editor = Self {
             state: State {
                 document,
@@ -59,6 +64,8 @@ impl Editor {
                 history: History::default(),
                 clipboards: HashMap::new(),
                 events: Events::default(),
+                renderer: Renderer::new(assets.clone()),
+                assets,
             },
             you: ActorId(0),
             next_actor: 0,

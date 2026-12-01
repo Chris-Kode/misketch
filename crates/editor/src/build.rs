@@ -11,8 +11,8 @@ use misketch_core::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::CommandError;
 use crate::properties::{Properties, new_node};
-use crate::{CommandError, geometry};
 
 /// What kind of layer to create.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -256,9 +256,6 @@ impl Builder<'_, '_> {
         }
         for child in &spec.children {
             self.insert(child, child.node(), id, usize::MAX)?;
-        }
-        if spec.kind == LayerKind::Group {
-            geometry::fit_to_children(self.edit, id);
         }
         Ok(id)
     }

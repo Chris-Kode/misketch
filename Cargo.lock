@@ -3205,8 +3205,11 @@ dependencies = [
 name = "misketch-editor"
 version = "0.1.0"
 dependencies = [
- "kurbo",
+ "base64 0.22.1",
+ "kurbo 0.13.1",
  "misketch-core",
+ "misketch-import",
+ "misketch-render",
  "schemars",
  "serde",
  "serde_json",

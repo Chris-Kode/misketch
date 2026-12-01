@@ -7,11 +7,13 @@
 
 mod app;
 mod arrange;
+mod canvas;
 mod clipboard;
 mod create;
 mod effect;
 mod export;
 mod history;
+mod import;
 mod layer;
 mod layout;
 mod page;
@@ -27,11 +29,13 @@ mod view;
 
 pub use app::*;
 pub use arrange::*;
+pub use canvas::*;
 pub use clipboard::*;
 pub use create::*;
 pub use effect::*;
 pub use export::*;
 pub use history::*;
+pub use import::*;
 pub use layer::*;
 pub use layout::*;
 pub use page::*;
@@ -49,6 +53,7 @@ use crate::registry::Registry;
 /// them.
 pub(crate) fn register(registry: &mut Registry) {
     create::register(registry);
+    import::register(registry);
     selection::register(registry);
     layer::register(registry);
     arrange::register(registry);
@@ -64,5 +69,6 @@ pub(crate) fn register(registry: &mut Registry) {
     view::register(registry);
     presence::register(registry);
     query::register(registry);
+    canvas::register(registry);
     app::register(registry);
 }

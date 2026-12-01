@@ -5,9 +5,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::registry::Registry;
-use crate::{
-    ActorId, Category, Command, CommandError, CommandKind, Context, Shortcut, Viewport, geometry,
-};
+use crate::{ActorId, Category, Command, CommandError, CommandKind, Context, Shortcut, Viewport};
 
 pub(super) fn register(registry: &mut Registry) {
     registry.add::<ViewSet>();
@@ -160,8 +158,10 @@ impl Command for ViewZoomToSelection {
 
     fn run(self, context: &mut Context) -> Result<(), CommandError> {
         let layers = context.targets(&crate::Targets::selection())?;
-        let bounds =
-            geometry::page_bounds(context.document(), &layers).expect("targets are never empty");
+        let bounds = context
+            .document()
+            .bounds_of(layers)
+            .expect("targets are never empty");
         let viewport = context.actor().viewport.framing(bounds, Viewport::MAX_ZOOM);
         set_viewport(context, viewport);
         Ok(())

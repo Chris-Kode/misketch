@@ -1,14 +1,11 @@
 //! Auto layout, child sizing and constraints.
 
-use kurbo::Rect;
-use misketch_core::{LayoutMode, NodeId, NodeKind, Padding, Sizing};
+use misketch_core::{LayoutMode, NodeId, NodeKind};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use super::shared::{CreatedLayers, set_properties, wrap};
-use crate::properties::{
-    AutoLayoutArgs, ConstraintArgs, PaddingInput, Properties, SizingArgs, new_node,
-};
+use super::shared::{CreatedLayers, set_properties};
+use crate::properties::{AutoLayoutArgs, ConstraintArgs, PaddingInput, Properties, SizingArgs};
 use crate::registry::Registry;
 use crate::{Category, Command, CommandError, CommandKind, Context, Shortcut, Targets};
 
@@ -50,104 +47,35 @@ impl Command for AutoLayoutAdd {
                 .node(*id)
                 .is_some_and(|node| matches!(node.kind, NodeKind::Frame | NodeKind::Component))
         });
-        let frames = if all_frames {
-            layers
+        // Several frames each get auto layout; anything else is wrapped
+        // together, as Figma's shift-A does.
+        let groups: Vec<Vec<NodeId>> = if all_frames {
+            layers.iter().map(|id| vec![*id]).collect()
         } else {
-            let mut frame = new_node(NodeKind::Frame);
-            frame.fills.clear();
-            frame.clips_content = false;
-            vec![wrap(context, &layers, frame)?]
+            vec![layers]
         };
-        for frame in &frames {
-            add_auto_layout(context, *frame, self.direction, !all_frames);
+        let direction = self
+            .direction
+            .filter(|direction| *direction != LayoutMode::None);
+        let frames: Vec<NodeId> = context.edit(|edit| {
+            groups
+                .iter()
+                .filter_map(|group| {
+                    let frame = edit.add_auto_layout(group)?;
+                    if let Some(direction) = direction {
+                        edit.update(frame, |node| node.layout.mode = direction);
+                    }
+                    Some(frame)
+                })
+                .collect()
+        });
+        if frames.is_empty() {
+            return Err(CommandError::failed(
+                "Auto layout could not be added. Select a frame, or layers that share a parent.",
+            ));
         }
         context.select(frames.iter().copied());
         Ok(CreatedLayers { ids: frames })
-    }
-}
-
-/// Turns on auto layout for `frame`, inferring direction, order, gap and
-/// padding from how its children are placed now.
-fn add_auto_layout(context: &mut Context, frame: NodeId, direction: Option<LayoutMode>, hug: bool) {
-    let document = context.document();
-    let Some(node) = document.node(frame) else {
-        return;
-    };
-    let size = node.size;
-    let children: Vec<(NodeId, Rect)> = node
-        .children()
-        .iter()
-        .filter_map(|child| {
-            let child_node = document.node(*child)?;
-            Some((
-                *child,
-                child_node
-                    .transform
-                    .transform_rect_bbox(child_node.local_bounds()),
-            ))
-        })
-        .collect();
-    let direction = direction
-        .filter(|direction| *direction != LayoutMode::None)
-        .unwrap_or_else(|| guess_direction(&children));
-    let horizontal = direction == LayoutMode::Horizontal;
-    let start = |rect: &Rect| if horizontal { rect.x0 } else { rect.y0 };
-    let end = |rect: &Rect| if horizontal { rect.x1 } else { rect.y1 };
-    let mut ordered = children.clone();
-    ordered.sort_by(|a, b| start(&a.1).total_cmp(&start(&b.1)));
-    let gaps: Vec<f64> = ordered
-        .windows(2)
-        .map(|pair| start(&pair[1].1) - end(&pair[0].1))
-        .collect();
-    let gap = if gaps.is_empty() {
-        10.0
-    } else {
-        (gaps.iter().sum::<f64>() / gaps.len() as f64)
-            .max(0.0)
-            .round()
-    };
-    let content = children
-        .iter()
-        .map(|(_, rect)| *rect)
-        .reduce(|union, rect| union.union(rect));
-    let padding = match content {
-        Some(content) if !hug => Padding {
-            top: content.y0.max(0.0).round(),
-            right: (size.width - content.x1).max(0.0).round(),
-            bottom: (size.height - content.y1).max(0.0).round(),
-            left: content.x0.max(0.0).round(),
-        },
-        _ => Padding::default(),
-    };
-    context.edit(|edit| {
-        for (index, (child, _)) in ordered.iter().enumerate() {
-            edit.move_to(*child, frame, index);
-        }
-        edit.update(frame, |node| {
-            node.layout.mode = direction;
-            node.layout.gap = gap;
-            node.layout.padding = padding;
-            if hug {
-                node.layout_item.width = Sizing::Hug;
-                node.layout_item.height = Sizing::Hug;
-            }
-        });
-    });
-}
-
-/// The direction children are spread along most.
-fn guess_direction(children: &[(NodeId, Rect)]) -> LayoutMode {
-    let spread = |center: fn(&Rect) -> f64| {
-        let (low, high) = children.iter().fold(
-            (f64::INFINITY, f64::NEG_INFINITY),
-            |(low, high), (_, rect)| (low.min(center(rect)), high.max(center(rect))),
-        );
-        high - low
-    };
-    if spread(|rect| rect.center().x) > spread(|rect| rect.center().y) {
-        LayoutMode::Horizontal
-    } else {
-        LayoutMode::Vertical
     }
 }
 
@@ -163,21 +91,20 @@ impl Command for AutoLayoutRemove {
     type Output = ();
     const ID: &'static str = "auto_layout.remove";
     const LABEL: &'static str = "Remove auto layout";
-    const DESCRIPTION: &'static str = "Turns off auto layout for frames; their children keep their current positions. Returns nothing.";
+    const DESCRIPTION: &'static str = "Turns off auto layout for frames; their children keep their current positions and sizes (hug and fill become fixed). Returns nothing.";
     const CATEGORY: Category = Category::Layout;
     const KIND: CommandKind = CommandKind::Edit;
     const NEEDS_SELECTION: bool = true;
     const SHORTCUTS: &'static [Shortcut] = &[Shortcut::new("alt-shift-a")];
 
     fn run(self, context: &mut Context) -> Result<(), CommandError> {
-        let properties = Properties {
-            layout: Some(AutoLayoutArgs {
-                direction: Some(LayoutMode::None),
-                ..AutoLayoutArgs::default()
-            }),
-            ..Properties::default()
-        };
-        set_properties(context, &self.layers, &properties)
+        let layers = context.targets(&self.layers)?;
+        context.edit(|edit| {
+            for id in layers {
+                edit.remove_auto_layout(id);
+            }
+        });
+        Ok(())
     }
 }
 

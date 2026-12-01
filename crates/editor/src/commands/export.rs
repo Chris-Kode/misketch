@@ -3,12 +3,16 @@
 use std::path::PathBuf;
 
 use misketch_core::ExportSetting;
+use misketch_render::export_file_name;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
 use super::shared::update_targets;
 use crate::registry::Registry;
-use crate::{Category, Command, CommandError, CommandKind, Context, HostAction, Shortcut, Targets};
+use crate::{
+    Category, Command, CommandError, CommandKind, Context, ExportFile, HostAction, Shortcut,
+    Targets,
+};
 
 pub(super) fn register(registry: &mut Registry) {
     registry.add::<ExportSettingAdd>();
@@ -88,21 +92,40 @@ pub struct ExportRun {
 }
 
 impl Command for ExportRun {
-    type Output = ();
+    type Output = Vec<String>;
     const ID: &'static str = "export.run";
     const LABEL: &'static str = "Export";
-    const DESCRIPTION: &'static str = "Asks the application to export layers with their export settings (PNG at 1x when they have none) to a folder. Returns nothing; files are written after the call.";
+    const DESCRIPTION: &'static str = "Renders layers with their export settings (PNG at 1x when they have none) and has the application write the files to a folder. Returns the file names.";
     const CATEGORY: Category = Category::Export;
     const KIND: CommandKind = CommandKind::Host;
     const NEEDS_SELECTION: bool = true;
     const SHORTCUTS: &'static [Shortcut] = &[Shortcut::new("cmd-shift-e")];
 
-    fn run(self, context: &mut Context) -> Result<(), CommandError> {
+    fn run(self, context: &mut Context) -> Result<Vec<String>, CommandError> {
         let layers = context.targets(&self.layers)?;
-        context.host(HostAction::Export {
-            layers,
-            path: self.path,
+        let document = context.document();
+        let renderer = context.renderer();
+        let default_settings = [ExportSetting::default()];
+        let files: Vec<ExportFile> = layers
+            .iter()
+            .filter_map(|id| Some((*id, document.node(*id)?)))
+            .flat_map(|(id, node)| {
+                let settings = if node.export_settings.is_empty() {
+                    &default_settings[..]
+                } else {
+                    &node.export_settings[..]
+                };
+                settings.iter().map(move |setting| ExportFile {
+                    name: export_file_name(document, id, setting),
+                    bytes: renderer.export(document, id, setting),
+                })
+            })
+            .collect();
+        let names = files.iter().map(|file| file.name.clone()).collect();
+        context.host(HostAction::WriteFiles {
+            folder: self.path,
+            files,
         });
-        Ok(())
+        Ok(names)
     }
 }

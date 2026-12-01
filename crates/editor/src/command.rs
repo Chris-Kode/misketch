@@ -407,6 +407,14 @@ impl<'a> Context<'a> {
         self.read.extend(layers);
     }
 
+    pub(crate) fn assets(&self) -> &misketch_core::Assets {
+        &self.state.assets
+    }
+
+    pub(crate) fn renderer(&self) -> &misketch_render::Renderer {
+        &self.state.renderer
+    }
+
     pub(crate) fn clipboard(&self) -> Option<&Clipboard> {
         self.state.clipboards.get(&self.actor)
     }

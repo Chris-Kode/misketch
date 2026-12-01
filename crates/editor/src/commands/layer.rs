@@ -1,7 +1,6 @@
 //! Structure of the layer tree: renaming, deleting, duplicating, grouping,
 //! visibility, locking, stacking order, reparenting and flipping.
 
-use kurbo::Affine;
 use misketch_core::{Node, NodeId, NodeKind};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -237,7 +236,7 @@ impl Command for LayerUngroup {
                 };
                 let children = edit.children(container).to_vec();
                 for (offset, child) in children.iter().enumerate() {
-                    geometry::move_keeping_place(edit, *child, parent, index + offset);
+                    edit.reparent(*child, parent, index + offset);
                 }
                 edit.remove(container);
                 released.extend(children);
@@ -521,30 +520,12 @@ impl Command for LayerMoveInto {
         let index = self.index.unwrap_or(usize::MAX);
         context.edit(|edit| {
             for (offset, id) in layers.iter().enumerate() {
-                geometry::move_keeping_place(edit, *id, parent, index.saturating_add(offset));
+                edit.reparent(*id, parent, index.saturating_add(offset));
             }
         });
         context.select(layers);
         Ok(())
     }
-}
-
-/// Mirrors a layer's box onto itself: `scale` is `(-1, 1)` for a
-/// horizontal flip and `(1, -1)` for a vertical one.
-fn flip(context: &mut Context, targets: &Targets, scale: (f64, f64)) -> Result<(), CommandError> {
-    update_targets(context, targets, |node| {
-        let (width, height) = (node.size.width, node.size.height);
-        let mirror = Affine::new([
-            scale.0,
-            0.0,
-            0.0,
-            scale.1,
-            if scale.0 < 0.0 { width } else { 0.0 },
-            if scale.1 < 0.0 { height } else { 0.0 },
-        ]);
-        node.transform *= mirror;
-    })?;
-    Ok(())
 }
 
 /// Flips layers horizontally.
@@ -559,8 +540,7 @@ impl Command for LayerFlipHorizontal {
     type Output = ();
     const ID: &'static str = "layer.flip_horizontal";
     const LABEL: &'static str = "Flip horizontal";
-    const DESCRIPTION: &'static str =
-        "Mirrors each layer left to right within its own box. Returns nothing.";
+    const DESCRIPTION: &'static str = "Mirrors layers left to right across the center of their combined bounds, so the selection stays in place. Returns nothing.";
     const CATEGORY: Category = Category::Arrange;
     const KIND: CommandKind = CommandKind::Edit;
     const SHORTCUTS: &'static [Shortcut] = &[Shortcut::new("shift-h")];
@@ -568,7 +548,9 @@ impl Command for LayerFlipHorizontal {
     const NEEDS_SELECTION: bool = true;
 
     fn run(self, context: &mut Context) -> Result<(), CommandError> {
-        flip(context, &self.layers, (-1.0, 1.0))
+        let layers = context.targets(&self.layers)?;
+        context.edit(|edit| edit.flip_horizontal(layers));
+        Ok(())
     }
 }
 
@@ -584,8 +566,7 @@ impl Command for LayerFlipVertical {
     type Output = ();
     const ID: &'static str = "layer.flip_vertical";
     const LABEL: &'static str = "Flip vertical";
-    const DESCRIPTION: &'static str =
-        "Mirrors each layer top to bottom within its own box. Returns nothing.";
+    const DESCRIPTION: &'static str = "Mirrors layers top to bottom across the center of their combined bounds, so the selection stays in place. Returns nothing.";
     const CATEGORY: Category = Category::Arrange;
     const KIND: CommandKind = CommandKind::Edit;
     const SHORTCUTS: &'static [Shortcut] = &[Shortcut::new("shift-v")];
@@ -593,7 +574,9 @@ impl Command for LayerFlipVertical {
     const NEEDS_SELECTION: bool = true;
 
     fn run(self, context: &mut Context) -> Result<(), CommandError> {
-        flip(context, &self.layers, (1.0, -1.0))
+        let layers = context.targets(&self.layers)?;
+        context.edit(|edit| edit.flip_vertical(layers));
+        Ok(())
     }
 }
 

@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use misketch_core::{Change, NodeId};
+use misketch_core::Change;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -47,13 +47,12 @@ pub enum HostAction {
         /// The folder to open.
         path: Option<PathBuf>,
     },
-    /// Export layers with their export settings (PNG at 1x if they have
-    /// none).
-    Export {
-        /// The layers to export.
-        layers: Vec<NodeId>,
+    /// Write rendered export files.
+    WriteFiles {
         /// The folder to write to; `None` uses the project's `exports/`.
-        path: Option<PathBuf>,
+        folder: Option<PathBuf>,
+        /// The files, already encoded.
+        files: Vec<ExportFile>,
     },
     /// Ask the person for an image file and place it.
     PlaceImage,
@@ -76,6 +75,22 @@ pub enum HostAction {
         /// The copied layers.
         content: Clipboard,
     },
+}
+
+/// One rendered export file.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExportFile {
+    /// The file name, such as `Card@2x.png`.
+    pub name: String,
+    /// The encoded contents.
+    #[serde(skip)]
+    pub bytes: Vec<u8>,
+}
+
+impl std::fmt::Debug for ExportFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} ({} bytes)", self.name, self.bytes.len())
+    }
 }
 
 /// The interface theme.

@@ -6,7 +6,7 @@ use misketch_core::{NodeId, NodeKind};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use super::shared::{set_properties, update_targets};
+use super::shared::set_properties;
 use crate::registry::Registry;
 use crate::{
     Category, Command, CommandError, CommandKind, Context, Properties, Shortcut, Targets, geometry,
@@ -26,12 +26,7 @@ pub(super) fn register(registry: &mut Registry) {
 /// Moves layers by an offset on the page.
 fn move_layers(context: &mut Context, targets: &Targets, delta: Vec2) -> Result<(), CommandError> {
     let layers = context.targets(targets)?;
-    let layers = geometry::topmost(context.document(), &layers);
-    context.edit(|edit| {
-        for id in layers {
-            geometry::move_by(edit, id, delta);
-        }
-    });
+    context.edit(|edit| edit.move_by(layers, delta));
     Ok(())
 }
 
@@ -207,9 +202,16 @@ impl Command for LayerRotate {
     ];
 
     fn run(self, context: &mut Context) -> Result<(), CommandError> {
-        update_targets(context, &self.layers, |node| {
-            node.set_rotation(node.rotation() + self.degrees);
-        })?;
+        let layers = context.targets(&self.layers)?;
+        context.edit(|edit| {
+            for id in layers {
+                let Some(center) = edit.node(id).map(|node| node.local_bounds().center()) else {
+                    continue;
+                };
+                let pivot = edit.world_transform(id) * center;
+                edit.rotate_around([id], self.degrees, pivot);
+            }
+        });
         Ok(())
     }
 }
@@ -273,7 +275,7 @@ impl Command for LayerAlign {
                         "One top-level layer has nothing to align to. Select two or more layers, or a layer inside a frame.",
                     )
                 })?,
-            _ => geometry::page_bounds(document, &layers).expect("targets are never empty"),
+            _ => document.bounds_of(layers.iter().copied()).expect("targets are never empty"),
         };
         let moves: Vec<(NodeId, Vec2)> = layers
             .iter()
@@ -286,7 +288,7 @@ impl Command for LayerAlign {
             .collect();
         context.edit(|edit| {
             for (id, delta) in moves {
-                geometry::move_by(edit, id, delta);
+                edit.move_by([id], delta);
             }
         });
         Ok(())
@@ -367,7 +369,7 @@ fn lay_out(
         .collect();
     context.edit(|edit| {
         for (id, delta) in moves {
-            geometry::move_by(edit, id, delta);
+            edit.move_by([id], delta);
         }
     });
 }

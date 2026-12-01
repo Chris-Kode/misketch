@@ -1,7 +1,7 @@
 //! Steps several commands share: inserting layer trees where an actor
 //! works, and setting properties on targets.
 
-use kurbo::Point;
+use kurbo::{Point, Size};
 use misketch_core::{Node, NodeId, NodeKind};
 
 use crate::build::{Created, LayerSpec, insert_specs};
@@ -37,7 +37,7 @@ pub(crate) fn default_center(context: &Context, parent: NodeId) -> Point {
     let document = context.document();
     match document.node(parent) {
         Some(node) if node.kind == NodeKind::Page => {
-            geometry::page_to_local(document, parent, context.actor().viewport.center)
+            document.page_to_local(parent, context.actor().viewport.center)
         }
         Some(node) => node.local_bounds().center(),
         None => Point::ZERO,
@@ -64,7 +64,9 @@ pub(crate) fn create_layers(
     Ok(created)
 }
 
-/// Sets `properties` on the targeted layers.
+/// Sets `properties` on the targeted layers. A new width or height goes
+/// through [`misketch_core::Edit::resize`], so children follow their
+/// constraints and auto layout, as when dragging a handle.
 ///
 /// # Errors
 ///
@@ -76,9 +78,22 @@ pub(crate) fn set_properties(
 ) -> Result<(), CommandError> {
     properties.validate()?;
     let layers = context.targets(targets)?;
+    let (width, height) = (properties.width, properties.height);
+    let rest = Properties {
+        width: None,
+        height: None,
+        ..properties.clone()
+    };
     context.edit(|edit| {
         for id in layers {
-            edit.update(id, |node| properties.apply(node));
+            edit.update(id, |node| rest.apply(node));
+            let Some(size) = edit.node(id).map(|node| node.size) else {
+                continue;
+            };
+            if width.is_some() || height.is_some() {
+                let size = Size::new(width.unwrap_or(size.width), height.unwrap_or(size.height));
+                edit.resize(id, size.to_rect());
+            }
         }
     });
     Ok(())
@@ -105,7 +120,7 @@ pub(crate) fn update_targets(
 
 /// Puts `layers` into `wrapper`, inserted where the topmost of them was,
 /// keeping where each appears on the page, and sizes the wrapper to fit
-/// them. Returns the wrapper's id.
+/// them (core keeps a group fitted from then on). Returns the wrapper's id.
 ///
 /// # Errors
 ///
@@ -113,23 +128,25 @@ pub(crate) fn update_targets(
 pub(crate) fn wrap(
     context: &mut Context,
     layers: &[NodeId],
-    wrapper: Node,
+    mut wrapper: Node,
 ) -> Result<NodeId, CommandError> {
     let document = context.document();
     let layers = geometry::in_document_order(document, &geometry::topmost(document, layers));
     let placement = layers.last().and_then(|top| {
         let parent = document.parent(*top)?;
-        Some((parent, document.index_in_parent(*top)? + 1))
+        let bounds = document.bounds_of(layers.iter().copied())?;
+        Some((parent, document.index_in_parent(*top)? + 1, bounds))
     });
-    let (parent, index) = placement
+    let (parent, index, bounds) = placement
         .ok_or_else(|| CommandError::failed("There are no layers to wrap. Select layers first."))?;
+    wrapper.set_position(document.page_to_local(parent, bounds.origin()));
+    wrapper.size = bounds.size();
     context
         .edit(|edit| {
             let id = edit.insert(wrapper, parent, index)?;
             for layer in &layers {
-                geometry::move_keeping_place(edit, *layer, id, usize::MAX);
+                edit.reparent(*layer, id, usize::MAX);
             }
-            geometry::fit_to_children(edit, id);
             Some(id)
         })
         .ok_or_else(|| CommandError::failed("The layers could not be wrapped."))

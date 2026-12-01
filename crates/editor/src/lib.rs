@@ -10,7 +10,7 @@
 //! A typical client loop, in outline:
 //!
 //! ```ignore
-//! let mut editor = Editor::new(document);
+//! let mut editor = Editor::new(project.document().clone(), project.assets().clone());
 //! let you = editor.you();
 //! editor.run(you, RectangleCreate { width: Some(200.0), ..Default::default() })?;
 //! editor.run_json(agent, "fill.set", json!({ "fills": ["#1F5EFF"] }))?;
@@ -38,7 +38,7 @@ pub use command::{
     Category, Command, CommandError, CommandInfo, CommandKind, Context, Shortcut, Targets,
 };
 pub use editor::Editor;
-pub use event::{Event, HostAction, Theme};
+pub use event::{Event, ExportFile, HostAction, Theme};
 pub use history::{Entry, EntryId, History, Run, RunId, RunOutcome};
 pub use properties::{
     ArcArgs, AutoLayoutArgs, ConstraintArgs, CornerRadius, MaskSetting, PaddingInput, PaintInput,
