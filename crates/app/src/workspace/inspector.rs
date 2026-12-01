@@ -8,18 +8,30 @@
 //! while hidden, so fields keep focus and typing across updates.
 
 use gpui::{
-    App, Context, Entity, FocusHandle, Focusable, IntoElement, Subscription, Window, anchored,
-    deferred, div, point, prelude::*, px,
+    App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Subscription, Window,
+    anchored, deferred, div, point, prelude::*, px,
 };
 
+use misketch_core::NodeId;
+
+use super::canvas::TextSelection;
 use crate::{
     components::{EmptyState, ScrollArea},
     inspector::{
-        Edits, Holders, Inspection, SectionSlot, Selection, sections,
+        Edits, Holders, Inspection, SectionSlot, Selection, TextRange, sections,
         variables_dialog::{CloseVariables, VariablesDialog},
     },
     session::{Session, SessionEvent},
 };
+
+/// What the inspector tells its owner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InspectorEvent {
+    /// A fill's popover opened (layer, fill index counted from the bottom)
+    /// or closed (`None`): the canvas shows that paint's gradient handles
+    /// while it is open, editing through the same fill commands.
+    EditingPaint(Option<(NodeId, usize)>),
+}
 
 /// The inspector.
 pub struct InspectorPanel {
@@ -30,8 +42,12 @@ pub struct InspectorPanel {
     nothing_selected: bool,
     refresh_requested: bool,
     variables_dialog: Option<(Entity<VariablesDialog>, Subscription)>,
+    /// The paint last announced with [`InspectorEvent::EditingPaint`].
+    announced_paint: Option<(NodeId, usize)>,
     _session_events: Subscription,
 }
+
+impl EventEmitter<InspectorEvent> for InspectorPanel {}
 
 impl Focusable for InspectorPanel {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -64,10 +80,31 @@ impl InspectorPanel {
             nothing_selected: true,
             refresh_requested: false,
             variables_dialog: None,
+            announced_paint: None,
             _session_events: session_events,
         };
         panel.refresh(window, cx);
         panel
+    }
+
+    /// The text selected on the canvas while a text layer is edited in
+    /// place, or `None` when editing ends: the Text section then shows and
+    /// styles that range instead of the whole layer.
+    pub fn set_text_selection(
+        &mut self,
+        selection: Option<TextSelection>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let range = selection.map(|selection| TextRange {
+            layer: selection.layer,
+            start: selection.start,
+            end: selection.end,
+        });
+        if range != self.edits.text_range() {
+            self.edits.set_text_range(range);
+            self.request_refresh(window, cx);
+        }
     }
 
     /// Events arrive in bursts (one per command during a drag); the panel
@@ -129,6 +166,11 @@ impl InspectorPanel {
 impl Render for InspectorPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_variables_dialog(window, cx);
+        let paint = self.edits.editing_paint();
+        if paint != self.announced_paint {
+            self.announced_paint = paint;
+            cx.emit(InspectorEvent::EditingPaint(paint));
+        }
         let dialog = self.variables_dialog.as_ref().map(|(dialog, _)| {
             deferred(
                 anchored()
