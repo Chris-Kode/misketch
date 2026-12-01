@@ -12,7 +12,7 @@ Everything in tiers 1 and 2 below is built, and a feature counts as `done` only 
 
 How it was checked: each feature was exercised in the running client on Linux under a virtual display (screenshots and simulated input), and the engine pieces with measurements. The macOS build is checked by CI on an Apple silicon runner (format, lints, compile) and by a release dry run that produces the `.dmg` and the updater archive. **Nothing has been driven by hand on a real Mac yet**: the list of things to walk through there is in the README's companion checklist in `docs/MAC-CHECKLIST.md`.
 
-Tier 3 followed: prototyping with a presentation window, component properties, grid auto layout, rich typography, the newer effects, native tabs, libraries across files. What is still open is marked `later` or `partial` below.
+Tier 3 followed: prototyping with a presentation window, component properties, grid auto layout, rich typography, the newer effects, native tabs, libraries across files, handoff (code, status, annotations). What is still open is marked `later` or `partial` below.
 
 ## 1. Files and projects
 
@@ -138,8 +138,8 @@ Tier 3 followed: prototyping with a presentation window, component properties, g
 | Feature | Figma behavior | Tier | Status |
 |---|---|---|---|
 | Inspect | Sizes, spacing, colors, typography of the selection | 2 | done — the inspector already shows exact values in mono |
-| Code | CSS, iOS, Android snippets | 3 | partial — copy as SVG and copy as PNG; CSS snippets `later` |
-| Annotations, measurements, ready-for-dev status | Dev Mode | 3 | later |
+| Code | CSS, iOS, Android snippets | 3 | done — CSS, SwiftUI and Jetpack Compose snippets in the Handoff section, copy as SVG and PNG; what a language cannot say exactly is left out with a comment |
+| Annotations, measurements, ready-for-dev status | Dev Mode | 3 | done — a status on frames, components and sections with a badge on the canvas, annotations with pinned property values, ⌥-hover measurements (`layer.measure` for the agent) |
 | MCP for code agents | Figma's Dev Mode MCP server | 1 | done — `misketch mcp` exposes the whole command set, not only read access |
 
 ## 11. Collaboration with the agent
