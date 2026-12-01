@@ -459,6 +459,16 @@ impl<'a> Context<'a> {
         &self.state.comments
     }
 
+    /// The file's saved versions.
+    pub(crate) fn versions(&self) -> &misketch_core::Versions {
+        &self.state.versions
+    }
+
+    /// Announces that a version was saved, with the history it belongs to.
+    pub(crate) fn announce_versions(&mut self) {
+        self.state.events.push(crate::Event::History);
+    }
+
     /// Changes the comments with `change` and announces it, with a
     /// [`crate::Event::Mentioned`] for each actor that the new or changed
     /// message `mentioning` names.

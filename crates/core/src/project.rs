@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -35,6 +36,9 @@ pub enum ProjectError {
         /// What is wrong with it.
         reason: String,
     },
+    /// A saved version was asked for that does not exist.
+    #[error("Version {0} does not exist. List the saved versions to see which do.")]
+    UnknownVersion(u32),
     /// The project was saved by a newer version of the client.
     #[error("This project was saved by a newer version of misketch. Update misketch to open it.")]
     NewerFormat,
@@ -72,6 +76,8 @@ const STYLES: &str = "styles.json";
 const VARIABLES: &str = "variables.json";
 const PAGES: &str = "pages";
 const COMMENTS: &str = "comments.json";
+const VERSIONS: &str = "versions";
+const VERSION_INDEX: &str = "index.json";
 
 #[derive(Serialize, Deserialize)]
 struct Manifest {
@@ -161,19 +167,13 @@ impl Project {
             return Err(ProjectError::NewerFormat);
         }
 
-        let mut nodes = Vec::new();
+        let mut pages = Vec::new();
         for page in manifest.document.children() {
             let path = page_path(&folder, *page);
             if path.is_file() {
-                let page_file: PageFile = read_json(&path, &mut written)?;
-                nodes.extend(page_file.nodes);
+                pages.push(read_json::<PageFile>(&path, &mut written)?);
             }
         }
-        nodes.push(manifest.document);
-        let mut document = Document::from_nodes(nodes).map_err(|error| ProjectError::Damaged {
-            path: manifest_path,
-            reason: error.to_string(),
-        })?;
         let styles_path = folder.join(STYLES);
         let styles: StylesFile = if styles_path.is_file() {
             read_json(&styles_path, &mut written)?
@@ -186,12 +186,18 @@ impl Project {
         } else {
             VariablesFile::default()
         };
-        document.set_library(Library::from_files(styles, variables));
+        let name = manifest.name.clone();
+        let document = assemble(manifest, pages, styles, variables).map_err(|reason| {
+            ProjectError::Damaged {
+                path: manifest_path,
+                reason,
+            }
+        })?;
 
         Ok(Self {
             assets: Assets::in_folder(folder.join("assets")),
             folder,
-            name: manifest.name,
+            name,
             document,
             written,
         })
@@ -298,12 +304,15 @@ impl Project {
         self.write_json(self.folder.join(COMMENTS), comments)
     }
 
+    /// The project's saved versions, kept in the state folder.
+    pub fn versions(&self) -> Versions {
+        Versions {
+            store: Store::Folder(self.state_folder().join(VERSIONS)),
+        }
+    }
+
     fn write_json(&mut self, path: PathBuf, value: &impl Serialize) -> Result<(), ProjectError> {
-        let mut json = serde_json::to_vec_pretty(value).map_err(|error| ProjectError::Damaged {
-            path: path.clone(),
-            reason: error.to_string(),
-        })?;
-        json.push(b'\n');
+        let json = to_json(&path, value)?;
         let hash = blake3::hash(&json);
         if self.written.get(&path) != Some(&hash) {
             write_atomically(&path, &json)?;
@@ -332,6 +341,30 @@ impl Project {
             }
         }
     }
+}
+
+/// Builds a document from the contents of its project files.
+fn assemble(
+    manifest: Manifest,
+    pages: Vec<PageFile>,
+    styles: StylesFile,
+    variables: VariablesFile,
+) -> Result<Document, String> {
+    let mut nodes: Vec<Node> = pages.into_iter().flat_map(|page| page.nodes).collect();
+    nodes.push(manifest.document);
+    let mut document = Document::from_nodes(nodes).map_err(|error| error.to_string())?;
+    document.set_library(Library::from_files(styles, variables));
+    Ok(document)
+}
+
+/// A value as the pretty JSON, ending in a newline, that project files hold.
+fn to_json(path: &Path, value: &impl Serialize) -> Result<Vec<u8>, ProjectError> {
+    let mut json = serde_json::to_vec_pretty(value).map_err(|error| ProjectError::Damaged {
+        path: path.to_owned(),
+        reason: error.to_string(),
+    })?;
+    json.push(b'\n');
+    Ok(json)
 }
 
 fn page_path(folder: &Path, page: NodeId) -> PathBuf {
@@ -374,4 +407,211 @@ fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), ProjectError> {
             let _ = fs::remove_file(&temporary);
             io_error(path)(source)
         })
+}
+
+/// A named snapshot of a document, listed by [`Versions::list`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Version {
+    /// Identifies the version among the project's versions, counting from 1.
+    pub id: u32,
+    /// The name it was saved with.
+    pub name: String,
+    /// When it was saved, in seconds since the Unix epoch.
+    pub created: u64,
+}
+
+/// Named snapshots of a document: of a project, kept in its
+/// `.misketch/versions/` folder, or in memory for a document without one.
+///
+/// Each version stores the document's files (pages, styles, variables, the
+/// manifest) by content hash, so files that did not change between versions
+/// are stored once. Images are not copied: the project's assets keep every
+/// image by its hash. Clones share the same storage.
+#[derive(Clone, Debug, Default)]
+pub struct Versions {
+    store: Store,
+}
+
+/// Where versions live.
+#[derive(Clone, Debug)]
+enum Store {
+    Folder(PathBuf),
+    Memory(Arc<Mutex<HashMap<String, Vec<u8>>>>),
+}
+
+impl Default for Store {
+    fn default() -> Self {
+        Store::Memory(Arc::default())
+    }
+}
+
+/// A version as listed in the index: its files by content hash.
+#[derive(Clone, Serialize, Deserialize)]
+struct VersionEntry {
+    #[serde(flatten)]
+    version: Version,
+    manifest: String,
+    styles: String,
+    variables: String,
+    pages: Vec<String>,
+}
+
+impl Versions {
+    /// Versions kept in memory only, gone when the last clone is dropped.
+    pub fn in_memory() -> Self {
+        Self::default()
+    }
+
+    /// Saves `document` as a new version called `name` and returns it.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the version files cannot be written.
+    pub fn save(&self, document: &Document, name: &str) -> Result<Version, ProjectError> {
+        let mut entries = self.entries()?;
+        let mut pages = Vec::new();
+        for page in document.pages() {
+            let nodes = std::iter::once(*page)
+                .chain(document.descendants(*page))
+                .filter_map(|id| document.node(id).cloned())
+                .collect();
+            pages.push(self.store_file(&PageFile { nodes })?);
+        }
+        let root = document.node(document.root()).cloned().unwrap_or_default();
+        let manifest = self.store_file(&Manifest {
+            format: FORMAT,
+            name: name.to_owned(),
+            document: root,
+        })?;
+        let (styles, variables) = document.library().to_files();
+        let version = Version {
+            id: entries
+                .iter()
+                .map(|entry| entry.version.id)
+                .max()
+                .unwrap_or(0)
+                + 1,
+            name: name.to_owned(),
+            created: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |elapsed| elapsed.as_secs()),
+        };
+        entries.push(VersionEntry {
+            version: version.clone(),
+            manifest,
+            styles: self.store_file(&styles)?,
+            variables: self.store_file(&variables)?,
+            pages,
+        });
+        let index = to_json(Path::new(VERSION_INDEX), &entries)?;
+        self.store.write(VERSION_INDEX, &index)?;
+        Ok(version)
+    }
+
+    /// Every saved version, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the version index exists but cannot be read.
+    pub fn list(&self) -> Result<Vec<Version>, ProjectError> {
+        Ok(self
+            .entries()?
+            .into_iter()
+            .map(|entry| entry.version)
+            .collect())
+    }
+
+    /// The document as saved in version `id`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if there is no such version or its files are missing or
+    /// damaged.
+    pub fn load(&self, id: u32) -> Result<Document, ProjectError> {
+        let entry = self
+            .entries()?
+            .into_iter()
+            .find(|entry| entry.version.id == id)
+            .ok_or(ProjectError::UnknownVersion(id))?;
+        let mut pages = Vec::new();
+        for page in &entry.pages {
+            pages.push(self.store.read_json(&format!("{page}.json"))?);
+        }
+        let manifest: Manifest = self.store.read_json(&format!("{}.json", entry.manifest))?;
+        let styles = self.store.read_json(&format!("{}.json", entry.styles))?;
+        let variables = self.store.read_json(&format!("{}.json", entry.variables))?;
+        assemble(manifest, pages, styles, variables).map_err(|reason| ProjectError::Damaged {
+            path: self.store.path(VERSION_INDEX),
+            reason,
+        })
+    }
+
+    /// Stores one file's contents under their hash, once, and returns the
+    /// hash.
+    fn store_file(&self, value: &impl Serialize) -> Result<String, ProjectError> {
+        let json = to_json(Path::new("version"), value)?;
+        let hash = blake3::hash(&json).to_hex().to_string();
+        let file = format!("{hash}.json");
+        if !self.store.contains(&file) {
+            self.store.write(&file, &json)?;
+        }
+        Ok(hash)
+    }
+
+    fn entries(&self) -> Result<Vec<VersionEntry>, ProjectError> {
+        if !self.store.contains(VERSION_INDEX) {
+            return Ok(Vec::new());
+        }
+        self.store.read_json(VERSION_INDEX)
+    }
+}
+
+impl Store {
+    fn path(&self, file: &str) -> PathBuf {
+        match self {
+            Store::Folder(folder) => folder.join(file),
+            Store::Memory(_) => PathBuf::from(VERSIONS).join(file),
+        }
+    }
+
+    fn contains(&self, file: &str) -> bool {
+        match self {
+            Store::Folder(folder) => folder.join(file).is_file(),
+            Store::Memory(files) => files.lock().is_ok_and(|files| files.contains_key(file)),
+        }
+    }
+
+    fn write(&self, file: &str, bytes: &[u8]) -> Result<(), ProjectError> {
+        match self {
+            Store::Folder(folder) => {
+                create_dir(folder)?;
+                write_atomically(&folder.join(file), bytes)
+            }
+            Store::Memory(files) => {
+                if let Ok(mut files) = files.lock() {
+                    files.insert(file.to_owned(), bytes.to_vec());
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn read_json<T: for<'de> Deserialize<'de>>(&self, file: &str) -> Result<T, ProjectError> {
+        let path = self.path(file);
+        let bytes = match self {
+            Store::Folder(_) => fs::read(&path).map_err(io_error(&path))?,
+            Store::Memory(files) => files
+                .lock()
+                .ok()
+                .and_then(|files| files.get(file).cloned())
+                .ok_or_else(|| ProjectError::Damaged {
+                    path: path.clone(),
+                    reason: "the file is missing".to_owned(),
+                })?,
+        };
+        serde_json::from_slice(&bytes).map_err(|error| ProjectError::Damaged {
+            path,
+            reason: error.to_string(),
+        })
+    }
 }

@@ -22,6 +22,7 @@ mod node;
 mod page_index;
 mod paint;
 mod project;
+mod restore;
 pub mod shape;
 mod stroke;
 pub mod text;
@@ -51,7 +52,7 @@ pub use paint::{
     BlendMode, Gradient, GradientKind, GradientStop, ImageFilters, ImagePaint, ImageScaleMode,
     Paint, PaintKind,
 };
-pub use project::{Project, ProjectError};
+pub use project::{Project, ProjectError, Version, Versions};
 pub use stroke::{SideWeights, StrokeAlign, StrokeCap, StrokeJoin, StrokeMarker, StrokeStyle};
 pub use text::{
     LetterSpacing, LineHeight, TextAlign, TextAutoResize, TextCase, TextData, TextDecoration,

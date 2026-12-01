@@ -31,6 +31,7 @@ mod shared;
 pub use shared::{CreatedLayer, CreatedLayers};
 mod text;
 mod vector;
+mod version;
 mod view;
 
 pub use app::*;
@@ -57,6 +58,7 @@ pub use query::*;
 pub use selection::*;
 pub use text::*;
 pub use vector::*;
+pub use version::*;
 pub use view::*;
 
 use crate::registry::Registry;
@@ -84,6 +86,7 @@ pub(crate) fn register(registry: &mut Registry) {
     page::register(registry);
     comment::register(registry);
     history::register(registry);
+    version::register(registry);
     view::register(registry);
     presence::register(registry);
     query::register(registry);
