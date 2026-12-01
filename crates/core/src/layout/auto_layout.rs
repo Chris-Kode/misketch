@@ -128,8 +128,10 @@ impl Document {
     /// The index counts the container's children that are not in
     /// `excluding` (pass the dragged layers), matching [`Edit::move_to`] for
     /// a layer that leaves its old place first. In an auto layout container
-    /// it follows the flow, line by line when it wraps; anywhere else, and
-    /// for a missing container, it is the top of the stack.
+    /// it follows the flow, line by line when it wraps; anywhere else
+    /// (including grids, which place by cell: see
+    /// [`Document::grid_cell_at`]), and for a missing container, it is the
+    /// top of the stack.
     pub fn flow_index_at(&self, container: NodeId, point: Point, excluding: &[NodeId]) -> usize {
         let remaining: Vec<&Node> = self
             .children(container)
@@ -138,7 +140,10 @@ impl Document {
             .filter_map(|id| self.node(*id))
             .collect();
         let end = remaining.len();
-        let Some(node) = self.node(container).filter(|node| flows(node)) else {
+        let Some(node) = self
+            .node(container)
+            .filter(|node| flows(node) && node.layout.mode != LayoutMode::Grid)
+        else {
             return end;
         };
         let point = self.world_transform(container).inverse() * point;

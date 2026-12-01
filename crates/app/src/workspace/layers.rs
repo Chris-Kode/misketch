@@ -769,6 +769,7 @@ pub(super) fn icon_for(node: &misketch_core::Node) -> Icon {
         NodeKind::Frame => match node.layout.mode {
             LayoutMode::Horizontal => Icon::AutoLayoutHorizontal,
             LayoutMode::Vertical => Icon::AutoLayoutVertical,
+            LayoutMode::Grid => Icon::Grid,
             LayoutMode::None => Icon::Frame,
         },
         NodeKind::Rectangle
