@@ -467,15 +467,7 @@ impl LayersPanel {
                 }) else {
                     continue;
                 };
-                let action = command.action();
-                menu = menu
-                    .item(command.label.clone(), move |window, cx| {
-                        window.dispatch_action(Box::new(action.clone()), cx);
-                    })
-                    .disabled(!command.enabled);
-                if let Some(keys) = command.shortcut.clone() {
-                    menu = menu.shortcut(keys);
-                }
+                menu = menu.command(command);
             }
             menu
         });
