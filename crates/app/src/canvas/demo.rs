@@ -1,7 +1,9 @@
 //! A generated document for trying and profiling the canvas, in debug
 //! builds only: run with `MISKETCH_CANVAS_DEMO=<layers>` on an empty
 //! project. It adds a few frames with shapes, text and an auto layout row,
-//! and `<layers>` small rectangles in a grid to load the canvas.
+//! and `<layers>` small rectangles in a grid to load the canvas. With
+//! `MISKETCH_CANVAS_AGENT` set, a stand-in agent also joins and wanders
+//! over the page, reading and selecting layers, to show presence.
 
 use gpui::{App, Entity};
 use serde_json::{Value, json};
@@ -88,6 +90,60 @@ pub fn populate(session: &Entity<Session>, cx: &mut App) {
         }
         let _ = session.run_json("selection.clear", Value::Null, cx);
         let _ = session.run_json("view.zoom_to_fit", Value::Null, cx);
+    });
+    if std::env::var_os("MISKETCH_CANVAS_AGENT").is_some() {
+        wander(session.read(cx).remote());
+    }
+}
+
+/// A stand-in agent that visits the page's top-level layers in turn,
+/// reading one, then selecting it.
+fn wander(remote: crate::session::RemoteEditor) {
+    use misketch_editor::commands::{PresenceSetCursor, PresenceSetStatus, SelectionSet};
+    use misketch_editor::{ActorKind, Status};
+
+    std::thread::spawn(move || {
+        let Some(agent) = remote.call(|editor| editor.join(ActorKind::Agent, "Claude")) else {
+            return;
+        };
+        for step in 0usize.. {
+            std::thread::sleep(std::time::Duration::from_millis(900));
+            let alive = remote.call(move |editor| {
+                let document = editor.document();
+                let Some(page) = editor.actor(agent).map(|actor| actor.page) else {
+                    return;
+                };
+                let layers = document.children(page).to_vec();
+                let Some(layer) = layers.get((step / 2) % layers.len().max(1)).copied() else {
+                    return;
+                };
+                let center = document.world_bounds(layer).center();
+                let _ = editor.run(
+                    agent,
+                    PresenceSetCursor {
+                        x: Some(center.x),
+                        y: Some(center.y),
+                    },
+                );
+                let status = if step % 2 == 0 {
+                    Status::Reading {
+                        layers: vec![layer],
+                    }
+                } else {
+                    let _ = editor.run(
+                        agent,
+                        SelectionSet {
+                            layers: vec![layer],
+                        },
+                    );
+                    Status::Editing
+                };
+                let _ = editor.run(agent, PresenceSetStatus { status });
+            });
+            if alive.is_none() {
+                return;
+            }
+        }
     });
 }
 

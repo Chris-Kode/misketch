@@ -153,9 +153,10 @@ impl CanvasView {
         this
     }
 
-    /// Switches to the toolbar's `tool`. Ends text editing.
+    /// Switches to the toolbar's `tool`, ending text editing. Selecting the
+    /// current tool again changes nothing.
     pub fn set_tool(&mut self, tool: ToolKind, cx: &mut Context<Self>) {
-        if tool == self.tool_kind && self.editing.is_none() {
+        if tool == self.tool_kind {
             return;
         }
         self.with_tool(cx, |canvas, tcx| {
@@ -648,6 +649,16 @@ impl CanvasView {
         }
         if self.presence.is_moving() {
             window.request_animation_frame();
+        }
+        // Modifier changes do not always reach a listener (the canvas may
+        // not be on the focus path), so the frame checks them too: alt shows
+        // distances, shift constrains a drag.
+        let modifiers = window.modifiers();
+        if let Some(pointer) = &mut self.pointer
+            && pointer.modifiers != modifiers
+        {
+            pointer.modifiers = modifiers;
+            self.schedule_flush(window, cx);
         }
         let projection = self.projection();
         let frame = self.session.update(cx, |session, _| {
