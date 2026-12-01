@@ -373,6 +373,13 @@ node_fields! {
     /// background.
     prototype: crate::prototype::PrototypeSettings = crate::prototype::PrototypeSettings::default(),
 
+    /// Top-level frames, components, component sets and sections only:
+    /// where the design stands for developers.
+    dev_status: crate::DevStatus = crate::DevStatus::None,
+    /// Notes for developers pinned to the layer, in order. Never drawn or
+    /// exported.
+    annotations: Vec<crate::Annotation> = Vec::new(),
+
     /// Ellipses only: the arc that is drawn.
     arc: ArcData = ArcData::default(),
     /// Polygons and stars only: number of corners or points.

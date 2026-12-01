@@ -15,6 +15,7 @@ mod component;
 mod derived;
 mod document;
 mod effect;
+mod handoff;
 mod hit;
 mod layout;
 pub mod library;
@@ -40,6 +41,7 @@ pub use component::{
 };
 pub use document::{Change, Document, DocumentError, Edit, Op};
 pub use effect::{Blur, BlurRamp, Effect, Glass, Noise, NoiseMode, Shadow, Texture};
+pub use handoff::{AnnotatedProperty, Annotation, DevStatus};
 pub use hit::{Hit, HitPart, RectHit};
 pub use layout::{
     AlignContent, AutoLayout, Constraint, Constraints, CrossAlign, GridCell, GridLayout,
