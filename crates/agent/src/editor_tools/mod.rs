@@ -1,6 +1,7 @@
 //! The editor's command set as MCP tools for an agent actor, with its cursor
 //! travelling to each change before it happens.
 
+mod client_runs;
 mod schema;
 mod travel;
 
@@ -13,6 +14,7 @@ use misketch_editor::{ActorId, ActorKind, CommandInfo, CommandKind, Editor};
 use serde_json::{Value, json};
 
 use crate::tools::{Tool, ToolHost, ToolOutput};
+use client_runs::ClientRuns;
 use travel::Target;
 
 /// Commands offered as tools of their own: what nearly every request uses.
@@ -56,8 +58,9 @@ const RUN_COMMANDS: &str = "run_commands";
 const DESCRIBE_COMMANDS: &str = "describe_commands";
 
 /// How tool calls reach the editor, which lives on another thread (the
-/// application's UI thread) or behind a lock (headless use).
-pub trait EditorAccess: Send + Sync + 'static {
+/// application's UI thread) or behind a lock (headless use). Handles are
+/// cheap to clone; clones reach the same editor.
+pub trait EditorAccess: Clone + Send + Sync + 'static {
     /// Runs `work` with the editor, waiting for its result. Returns `None`
     /// if the editor is gone (the project was closed).
     fn call<R: Send + 'static>(
@@ -86,10 +89,16 @@ impl EditorAccess for Arc<Mutex<Editor>> {
 /// Before an edit, the actor's cursor moves to where it will land and the
 /// call waits 120–240 ms so the person sees it arrive; the edit itself runs
 /// as one atomic command, so the person's own work interleaves safely.
+///
+/// Edits made while Claude has no run open (a client such as Claude Code in a
+/// terminal, through `misketch mcp`) are grouped into a run named after the
+/// client, which ends after a few quiet seconds, so they can be reverted as
+/// one step.
 pub struct EditorTools<A> {
     access: A,
     actor: Mutex<Option<ActorId>>,
     catalog: OnceLock<&'static [CommandInfo]>,
+    client_runs: ClientRuns,
 }
 
 impl<A: EditorAccess> EditorTools<A> {
@@ -100,6 +109,7 @@ impl<A: EditorAccess> EditorTools<A> {
             access,
             actor: Mutex::new(None),
             catalog: OnceLock::new(),
+            client_runs: ClientRuns::default(),
         }
     }
 
@@ -146,6 +156,9 @@ impl<A: EditorAccess> EditorTools<A> {
         }
         let closed = || "The file was closed. Nothing ran.".to_owned();
         let actor = self.join().ok_or_else(closed)?;
+        if info.kind == CommandKind::Edit {
+            self.client_runs.note_edit(&self.access, actor);
+        }
         self.access
             .call(move |editor| editor.run_json(actor, info.id, arguments))
             .ok_or_else(closed)?
@@ -361,6 +374,10 @@ impl<A: EditorAccess> ToolHost for EditorTools<A> {
             .read_only(),
         );
         tools
+    }
+
+    fn connected(&self, client: &str) {
+        self.client_runs.set_client(client);
     }
 
     fn call(&self, name: &str, arguments: Value) -> ToolOutput {

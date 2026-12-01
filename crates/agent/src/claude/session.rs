@@ -27,8 +27,10 @@ const INSTRUCTIONS: &str = include_str!("../instructions.md");
 /// and shows up on the canvas and in the history.
 const BUILT_IN_TOOLS: &str = "Read,Glob,Grep,WebFetch,WebSearch";
 
-/// How long a stopping process gets to exit before it is killed.
-const STOP_GRACE: Duration = Duration::from_secs(5);
+/// How long a stopping process gets to exit before each stronger step.
+const STOP_GRACE: Duration = Duration::from_millis(500);
+/// How often a stopping process is checked on.
+const STOP_POLL: Duration = Duration::from_millis(20);
 /// How much of stderr is kept to explain an exit.
 const STDERR_TAIL_BYTES: usize = 4096;
 
@@ -236,27 +238,48 @@ impl Session {
         }));
     }
 
-    /// Ends the session: interrupts any turn, closes the input so Claude Code
-    /// exits, and kills it if it has not exited a few seconds later. Returns
-    /// at once; [`Event::Exited`] follows. Stopping twice does nothing more.
+    /// Ends the session and its process: interrupts any turn, closes the
+    /// input so Claude Code exits on its own, then asks it to terminate and
+    /// finally kills it if it is still running. Blocks for at most about a
+    /// second, so closing a window or quitting never leaves a Claude Code
+    /// process behind. [`Event::Exited`] follows. Stopping twice does
+    /// nothing more.
     pub fn stop(&self) {
         self.interrupt();
         if lock(&self.stdin).take().is_none() {
             return;
         }
-        let child = self.child.clone();
-        let _ = thread::Builder::new()
-            .name("claude-code-stop".into())
-            .spawn(move || {
-                let deadline = Instant::now() + STOP_GRACE;
-                while Instant::now() < deadline {
-                    if !matches!(lock(&child).try_wait(), Ok(None)) {
-                        return;
-                    }
-                    thread::sleep(Duration::from_millis(50));
-                }
-                let _ = lock(&child).kill();
-            });
+        if self.exits_within(STOP_GRACE) {
+            return;
+        }
+        let pid = lock(&self.child).id();
+        // A polite SIGTERM first so Claude Code can save its transcript;
+        // `kill` avoids unsafe code for the signal.
+        let _ = Command::new("kill")
+            .args(["-TERM", &pid.to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        if self.exits_within(STOP_GRACE) {
+            return;
+        }
+        let mut child = lock(&self.child);
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    /// Waits up to `limit` for the process to exit; whether it did.
+    fn exits_within(&self, limit: Duration) -> bool {
+        let deadline = Instant::now() + limit;
+        loop {
+            if !matches!(lock(&self.child).try_wait(), Ok(None)) {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            thread::sleep(STOP_POLL);
+        }
     }
 
     fn write(&self, message: &Value) -> Result<(), SessionEnded> {
