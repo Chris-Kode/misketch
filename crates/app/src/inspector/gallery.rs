@@ -2,7 +2,7 @@
 //! (`misketch --gallery`): each one live, with its state kept here instead
 //! of in a document.
 
-use gpui::{AnyElement, App, Context, Entity, IntoElement, SharedString, Window, div, prelude::*};
+use gpui::{AnyElement, App, Context, Entity, IntoElement, Window, div, prelude::*};
 
 use crate::{
     components::{
@@ -10,8 +10,8 @@ use crate::{
         checkerboard::checkerboard,
         color_picker::{ColorPicker, Hsva},
         constraint_diagram::{ConstraintDiagram, Pin, PinAxis},
-        font_picker::FontPicker,
         gradient_stops::{GradientStops, Stop, StopEvent},
+        search_list::{SearchItem, SearchList},
         segmented::Segmented,
         slider::{Slider, SliderEvent},
     },
@@ -22,7 +22,7 @@ use crate::{
 /// The live samples.
 pub struct InspectorGallery {
     picker: Entity<ColorPicker>,
-    fonts: Entity<FontPicker>,
+    fonts: Entity<SearchList>,
     segment: usize,
     slider: f32,
     grid: (usize, usize),
@@ -48,11 +48,22 @@ impl InspectorGallery {
             );
             picker
         });
-        let families = ["Geist", "Geist Mono", "Inter", "Missing Sans"]
-            .map(SharedString::from)
+        let mut items: Vec<SearchItem> = ["Geist", "Geist Mono", "Inter"]
+            .map(|family| SearchItem {
+                font: Some(family.into()),
+                checked: family == "Inter",
+                group: Some("Fonts".into()),
+                ..SearchItem::new(family)
+            })
             .to_vec();
+        items.push(SearchItem {
+            group: Some("Colors".into()),
+            swatch: Some(blue.to_hsla()),
+            detail: Some("1F5EFF".into()),
+            ..SearchItem::new("Brand/Primary")
+        });
         let focus = window.focused(cx);
-        let fonts = cx.new(|cx| FontPicker::new(families, Some("Inter".into()), window, cx));
+        let fonts = cx.new(|cx| SearchList::new("Search", items, window, cx));
         // The font picker focuses its search field; the gallery keeps focus.
         if let Some(focus) = focus {
             window.focus(&focus, cx);
@@ -200,7 +211,7 @@ impl Render for InspectorGallery {
                 cx,
             ))
             .child(Self::sample(
-                "Font picker",
+                "Search list",
                 popover(self.fonts.clone().into_any_element()),
                 cx,
             ))

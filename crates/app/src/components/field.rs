@@ -191,6 +191,20 @@ impl Field {
         self
     }
 
+    /// What is typed in the field right now (committed or not).
+    pub fn typed(&self, cx: &App) -> String {
+        self.input.read(cx).text().to_string()
+    }
+
+    /// Shows `text` while the field is empty, instead of "Mixed" (for text
+    /// that may be blank, such as a description).
+    pub fn placeholder(self, text: impl Into<SharedString>, cx: &mut Context<Self>) -> Self {
+        let text = text.into();
+        self.input
+            .update(cx, |input, _| input.set_placeholder(text));
+        self
+    }
+
     /// Clamps typed, stepped and scrubbed numbers to `min..=max`.
     pub fn range(mut self, min: f64, max: f64) -> Self {
         self.range = (min, max);
@@ -425,6 +439,7 @@ impl Render for Field {
         } else {
             colors.text_3
         };
+        let unlabelled = matches!(&self.label, FieldLabel::Text(text) if text.is_empty());
         let label = match &self.label {
             FieldLabel::Text(text) => div().child(text.clone()).into_any_element(),
             FieldLabel::Icon(icon) => icon.element().into_any_element(),
@@ -455,7 +470,13 @@ impl Render for Field {
                     .flex_none()
                     .items_center()
                     .h_full()
-                    .min_w(metrics::ICON + metrics::SPACE_2)
+                    // An empty label keeps only the padding (and, for
+                    // numbers, a sliver to scrub from).
+                    .min_w(if unlabelled {
+                        metrics::SPACE_1
+                    } else {
+                        metrics::ICON + metrics::SPACE_2
+                    })
                     .pl(metrics::SPACE_2)
                     .type_style(TypeStyle::Label)
                     .text_color(label_color)
