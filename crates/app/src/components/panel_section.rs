@@ -34,7 +34,7 @@ impl PanelSection {
 
     /// Turns the title into a mode switch (DESIGN.md §6, Layers and
     /// Assets): every name in `names`, `current` in `--text` and the others
-    /// in `--text-3`. Clicking a name calls `on_switch` with its index.
+    /// in `--text-2`. Clicking a name calls `on_switch` with its index.
     pub fn modes(
         mut self,
         names: &[&'static str],
@@ -131,10 +131,10 @@ impl Modes {
                 let current = index == self.current;
                 div()
                     .id(name)
-                    .text_color(if current { colors.text } else { colors.text_3 })
+                    .text_color(if current { colors.text } else { colors.text_2 })
                     .when(!current, |this| {
                         this.cursor_pointer()
-                            .hover(|style| style.text_color(colors.text_2))
+                            .hover(|style| style.text_color(colors.text))
                             .on_click(move |_, window, cx| on_switch(&index, window, cx))
                     })
                     .child(name)

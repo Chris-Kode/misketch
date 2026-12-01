@@ -234,7 +234,7 @@ impl LayersPanel {
         let hidden_ancestors: Vec<NodeId> = you
             .selection
             .iter()
-            .flat_map(|id| document.ancestors(*id).skip(1))
+            .flat_map(|id| document.ancestors(*id))
             .filter(|ancestor| Some(*ancestor) != self.page && !self.expanded.contains(ancestor))
             .collect();
         let presence = presence_by_layer(session);
