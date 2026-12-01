@@ -101,6 +101,7 @@ const MENUS: &[(&str, &[Entry])] = &[
             Command("selection.invert"),
             Command("selection.clear"),
             Separator,
+            Command("find.open"),
             Command("command_bar.open"),
         ],
     ),

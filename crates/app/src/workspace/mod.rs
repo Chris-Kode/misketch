@@ -11,6 +11,7 @@
 mod assets;
 mod canvas;
 mod dialogs;
+mod find;
 mod history;
 mod host;
 mod inspector;
@@ -31,6 +32,7 @@ use gpui::{
 use self::{
     assets::{AssetsPanel, DraggedComponent},
     canvas::{CanvasEvent, CanvasView},
+    find::{FindBar, FindEvent},
     history::HistoryPanel,
     inspector::InspectorPanel,
     layers::LayersPanel,
@@ -176,6 +178,7 @@ pub struct Workspace {
     canvas: Entity<CanvasView>,
     command_bar: Option<(Entity<CommandBar>, Subscription)>,
     dialog: Option<(Entity<Dialog>, Subscription)>,
+    find: Option<(Entity<FindBar>, Subscription)>,
     page_menu: MenuSlot,
     zoom_menu: MenuSlot,
     tool_menu: MenuSlot,
@@ -253,6 +256,7 @@ impl Workspace {
             canvas,
             command_bar: None,
             dialog: None,
+            find: None,
             page_menu: MenuSlot::default(),
             zoom_menu: MenuSlot::default(),
             tool_menu: MenuSlot::default(),
@@ -296,6 +300,7 @@ impl Workspace {
             "view.previous_region" => self.cycle_region(-1, window, cx),
             "view.share" => self.open_share_dialog(window, cx),
             "file.import" => self.open_import(cx),
+            "find.open" => self.open_find(window, cx),
             // The person's ⌘⇧E asks what and how to export; the agent runs
             // export.run with the layers' own settings.
             "export.run" if command.arguments().get("path").is_none() => {
@@ -559,6 +564,26 @@ impl Workspace {
                 .action("OK", ButtonKind::Primary, |_, _| {}, cx)
         });
         self.open_dialog(dialog, window, cx);
+    }
+
+    /// Opens the find bar, or focuses it when it is open.
+    fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((find, _)) = &self.find {
+            find.update(cx, |find, cx| find.focus(window, cx));
+            return;
+        }
+        let find = cx.new(|cx| FindBar::new(self.session.clone(), window, cx));
+        let events = cx.subscribe_in(&find, window, |this, _, event, window, cx| match event {
+            FindEvent::Closed => {
+                this.find = None;
+                this.focus_region(Region::Canvas, window, cx);
+                cx.notify();
+            }
+            FindEvent::Notice(kind, text) => this.show_toast(*kind, text.clone(), cx),
+        });
+        find.update(cx, |find, cx| find.focus(window, cx));
+        self.find = Some((find, events));
+        cx.notify();
     }
 
     /// The page point under `position` (window coordinates) on the canvas,
@@ -878,6 +903,17 @@ impl Render for Workspace {
             .h_full()
             .child(self.canvas.clone())
             .children(self.render_region_ring(Region::Canvas, window, cx))
+            .children(self.find.as_ref().map(|(find, _)| {
+                div()
+                    .absolute()
+                    .top(metrics::SPACE_2)
+                    .right(if overlay {
+                        right_width + metrics::SPACE_2
+                    } else {
+                        metrics::SPACE_2
+                    })
+                    .child(find.clone())
+            }))
             .child(
                 div()
                     .absolute()

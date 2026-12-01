@@ -186,7 +186,10 @@ impl HistoryPanel {
                         (RunState::Working, _) => SharedString::from("working"),
                         (RunState::Reverted, _) => SharedString::from("reverted"),
                         (RunState::Finished, true) => time.clone(),
-                        (RunState::Finished, false) => format!("{count} changes").into(),
+                        (RunState::Finished, false) => {
+                            format!("{count} {}", if *count == 1 { "change" } else { "changes" })
+                                .into()
+                        }
                     };
                     Row::new(
                         ("run", run.0),
