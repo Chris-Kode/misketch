@@ -27,12 +27,17 @@ pub use properties::{
 pub(crate) use sync::sync;
 
 /// Properties that never travel from a layer to the layers mirroring it.
-const LINK_FIELDS: [&str; 5] = [
+///
+/// An instance's `property_values` are its own: a nested instance's value
+/// falls back to the value its main component's nested instance sets (see
+/// [`Document::instance_properties`]) rather than being copied from it.
+const LINK_FIELDS: [&str; 6] = [
     "source",
     "overrides",
     "description",
     "component_properties",
     "swapped",
+    "property_values",
 ];
 
 /// Properties of an instance's root that belong to the instance itself.
@@ -43,8 +48,11 @@ const ROOT_FIELDS: [&str; 7] = [
     "visible",
     "locked",
     "constraints",
-    "property_values",
+    "exposed",
 ];
+
+/// Fields an ordinary edit changes without making an override.
+const NOT_OVERRIDES: [&str; 4] = ["kind", "component", "property_refs", "exposed"];
 
 /// Whether `node` is the root of an instance (as opposed to a layer inside
 /// one, which may itself be a nested instance mirroring a layer).
@@ -66,11 +74,13 @@ fn follows_source(node: &Node, field: &str) -> bool {
 
 /// Whether an ordinary edit of `field` on the instance layer `node` counts as
 /// an override.
+///
+/// Component property settings (bindings, values, exposure) never are: they
+/// are how components are meant to be customized, not deviations.
 fn overridable(node: &Node, field: &str) -> bool {
     node.source.is_some()
         && !LINK_FIELDS.contains(&field)
-        && field != "kind"
-        && field != "component"
+        && !NOT_OVERRIDES.contains(&field)
         && !(is_instance_root(node) && ROOT_FIELDS.contains(&field))
 }
 
@@ -249,8 +259,10 @@ impl Edit<'_> {
         }
         let layers: Vec<NodeId> = std::iter::once(id).chain(self.descendants(id)).collect();
         for layer in &layers {
-            let instance_root = self.node(*layer).is_some_and(is_instance_root);
-            if instance_root
+            let instance = self
+                .node(*layer)
+                .is_some_and(|node| node.kind == NodeKind::Instance);
+            if instance
                 && self
                     .node(*layer)
                     .is_some_and(|node| !node.property_values.is_empty())
@@ -359,6 +371,8 @@ impl Edit<'_> {
             patch.component = Some(Some(component));
             patch.source = Some(Some(component));
             patch.swapped = Some(swapped);
+            // It no longer mirrors the layer it inherited values from.
+            patch.property_values = Some(edit.inherited_values(instance));
             edit.patch(instance, patch);
             for child in edit.children(component).to_vec() {
                 edit.insert_mirror(child, instance, usize::MAX);
@@ -474,8 +488,19 @@ fn restore_overrides(edit: &mut Edit<'_>, root: NodeId, saved: &SavedOverrides) 
     }
 }
 
-/// How one layer is unlinked: its new `source` and `overrides`.
-type UnlinkPlan = Vec<(NodeId, Option<NodeId>, BTreeSet<String>)>;
+/// How one layer is unlinked.
+struct Unlinked {
+    id: NodeId,
+    /// Its new `source`.
+    source: Option<NodeId>,
+    /// Its new `overrides`.
+    overrides: BTreeSet<String>,
+    /// Its new `property_values`: a nested instance takes over the values
+    /// it inherited from the layer it mirrored.
+    property_values: BTreeMap<String, PropertyValue>,
+}
+
+type UnlinkPlan = Vec<Unlinked>;
 
 /// Works out how to unlink the layers below `original` (and `original`
 /// itself when `include_root`), read from `lookup`, whose copies are the
@@ -503,17 +528,30 @@ fn unlink_plan(
             continue;
         };
         let in_nested = in_nested || node.kind == NodeKind::Instance;
+        let mut property_values = node.property_values.clone();
         let (source, overrides) = match node.source.and_then(|source| lookup.node(source)) {
             // A layer mirroring a main component's own layer (in a swapped
             // nested instance) keeps that link.
             Some(source) if in_nested => {
                 let mut overrides = node.overrides.clone();
                 overrides.extend(source.overrides.iter().cloned());
+                if source.kind == NodeKind::Instance {
+                    for (name, value) in &source.property_values {
+                        property_values
+                            .entry(name.clone())
+                            .or_insert_with(|| value.clone());
+                    }
+                }
                 (source.source.or(node.source), overrides)
             }
             _ => (None, BTreeSet::new()),
         };
-        plan.push((target, source, overrides));
+        plan.push(Unlinked {
+            id: target,
+            source,
+            overrides,
+            property_values,
+        });
         let pairs = lookup.children(original).iter().zip(edit.children(target));
         pending.extend(pairs.map(|(original, target)| (*original, *target, in_nested)));
     }
@@ -521,10 +559,11 @@ fn unlink_plan(
 }
 
 fn apply_unlink(edit: &mut Edit<'_>, plan: UnlinkPlan) {
-    for (id, source, overrides) in plan {
-        edit.update(id, |node| {
-            node.source = source;
-            node.overrides = overrides;
+    for unlinked in plan {
+        edit.update(unlinked.id, |node| {
+            node.source = unlinked.source;
+            node.overrides = unlinked.overrides;
+            node.property_values = unlinked.property_values;
             node.swapped = None;
         });
     }
