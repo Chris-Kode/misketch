@@ -247,6 +247,30 @@ impl Render for InspectorGallery {
                 cx,
             ))
             .child(Self::sample(
+                "Bound component property",
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(metrics::SPACE_1)
+                    .child(Icon::Component.element().text_color(theme.colors().text_2))
+                    .child(
+                        div()
+                            .px(metrics::SPACE_1)
+                            .rounded(radius::R1)
+                            .bg(theme.colors().surface_active)
+                            .type_style(TypeStyle::Label)
+                            .text_color(theme.colors().text)
+                            .child("Show badge"),
+                    )
+                    .child(div().flex_1())
+                    .child(IconButton::new(
+                        "gallery-unbind-property",
+                        Icon::Unlink,
+                        "Detach property",
+                    )),
+                cx,
+            ))
+            .child(Self::sample(
                 "Interaction row",
                 div()
                     .flex()

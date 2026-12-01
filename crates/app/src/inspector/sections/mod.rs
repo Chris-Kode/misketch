@@ -4,12 +4,14 @@
 mod alignment;
 mod auto_layout;
 mod color_row;
+mod component_properties;
 mod components;
 mod constraints;
 mod effects;
 mod export;
 mod fill;
 mod flow_start;
+mod instance_properties;
 mod interactions;
 mod layer;
 mod layout_grids;
@@ -17,6 +19,7 @@ mod local_styles;
 mod page;
 mod paint_popover;
 mod paints;
+mod property_binding;
 mod prototype_settings;
 mod scroll_behavior;
 mod stroke;
@@ -51,6 +54,7 @@ pub fn design(edits: &Edits, window: &mut Window, cx: &mut App) -> Vec<SectionSl
         SectionSlot::new::<local_styles::LocalStylesSection>(edits, window, cx),
         SectionSlot::new::<alignment::AlignmentSection>(edits, window, cx),
         SectionSlot::new::<components::ComponentsSection>(edits, window, cx),
+        SectionSlot::new::<component_properties::ComponentPropertiesSection>(edits, window, cx),
         SectionSlot::new::<transform::TransformSection>(edits, window, cx),
         SectionSlot::new::<constraints::ConstraintsSection>(edits, window, cx),
         SectionSlot::new::<auto_layout::AutoLayoutSection>(edits, window, cx),
