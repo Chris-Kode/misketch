@@ -1,7 +1,7 @@
 //! Copy, cut and paste of layers and of their properties.
 
 use kurbo::{Point, Vec2};
-use misketch_core::{NodeId, NodeKind};
+use misketch_core::{ExportFormat, ExportSetting, NodeId, NodeKind};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -20,6 +20,7 @@ pub(super) fn register(registry: &mut Registry) {
     registry.add::<ClipboardPasteInPlace>();
     registry.add::<ClipboardCopyProperties>();
     registry.add::<ClipboardPasteProperties>();
+    registry.add::<ClipboardCopyAs>();
 }
 
 /// Copies the targets to the actor's clipboard, and for a person to the
@@ -277,6 +278,79 @@ impl Command for ClipboardPasteProperties {
             for id in layers {
                 edit.update(id, |node| apply_style(&style, node));
             }
+        });
+        Ok(())
+    }
+}
+
+/// A format to copy layers as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CopyFormat {
+    /// A PNG image.
+    Png,
+    /// SVG markup.
+    Svg,
+}
+
+/// Copies layers as an image or SVG.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+pub struct ClipboardCopyAs {
+    /// Layers to copy. Omit to use the selection.
+    #[serde(default)]
+    pub layers: Targets,
+    /// `png` or `svg`.
+    pub format: CopyFormat,
+    /// PNG only: pixels per page pixel. Defaults to 2.
+    pub scale: Option<f64>,
+}
+
+impl Command for ClipboardCopyAs {
+    type Output = ();
+    const ID: &'static str = "clipboard.copy_as";
+    const LABEL: &'static str = "Copy as PNG or SVG";
+    const DESCRIPTION: &'static str = "Puts layers on the system clipboard as a PNG image (several layers together, as they look on the canvas) or as SVG markup (one layer), for pasting into other apps. Returns nothing.";
+    const CATEGORY: Category = Category::Clipboard;
+    const KIND: CommandKind = CommandKind::Host;
+    const NEEDS_SELECTION: bool = true;
+    const SHORTCUTS: &'static [Shortcut] = &[Shortcut::with("cmd-shift-c", r#"{"format":"png"}"#)];
+
+    fn run(self, context: &mut Context) -> Result<(), CommandError> {
+        let layers = context.targets(&self.layers)?;
+        let document = context.document();
+        let renderer = context.renderer();
+        let scale = self.scale.unwrap_or(2.0).clamp(0.01, 16.0);
+        let (media_type, bytes) = match (self.format, layers.as_slice()) {
+            (CopyFormat::Svg, [layer]) => {
+                let setting = ExportSetting {
+                    format: ExportFormat::Svg,
+                    ..ExportSetting::default()
+                };
+                ("image/svg+xml", renderer.export(document, *layer, &setting))
+            }
+            (CopyFormat::Svg, _) => {
+                return Err(CommandError::failed(
+                    "SVG copies one layer at a time. Select one layer, or group the layers first.",
+                ));
+            }
+            (CopyFormat::Png, [layer]) => (
+                "image/png",
+                renderer.render_node(document, *layer, scale).to_png(),
+            ),
+            (CopyFormat::Png, _) => {
+                let area = document
+                    .render_bounds_of(layers.iter().copied())
+                    .ok_or_else(|| CommandError::failed("These layers draw nothing to copy."))?;
+                let page = context.actor().page;
+                (
+                    "image/png",
+                    renderer.render_area(document, page, area, scale).to_png(),
+                )
+            }
+        };
+        context.host(HostAction::WriteClipboardData {
+            media_type: media_type.to_owned(),
+            bytes,
         });
         Ok(())
     }

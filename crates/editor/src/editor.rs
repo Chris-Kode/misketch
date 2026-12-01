@@ -197,6 +197,7 @@ impl Editor {
             status: Status::Idle,
             following: None,
             view: crate::ViewOptions::default(),
+            editing: None,
         };
         if let Some(page) = page {
             actor.viewport = framed_page(&self.state.document, page, actor.viewport);
@@ -239,6 +240,7 @@ impl Editor {
     /// No-op without a gesture.
     pub fn end_gesture(&mut self, actor: ActorId) {
         self.state.history.end_gesture(actor);
+        self.stop_editing(actor);
     }
 
     /// Ends `actor`'s gesture and restores the document to how it was when
@@ -248,6 +250,7 @@ impl Editor {
             .state
             .history
             .cancel_gesture(actor, &mut self.state.document);
+        self.stop_editing(actor);
         if !change.is_empty() {
             self.state.events.push(Event::Document(change));
             self.state.events.push(Event::History);
@@ -285,6 +288,7 @@ impl Editor {
             RunOutcome::Stopped => Status::Stopped,
         };
         self.set_status(actor, status);
+        self.stop_editing(actor);
         self.state.events.push(Event::History);
     }
 
@@ -356,10 +360,21 @@ impl Editor {
     /// changed (DESIGN.md §7.3, §9).
     fn show_work(&mut self, actor: ActorId, kind: CommandKind, outcome: &crate::command::Outcome) {
         let in_run = self.state.history.open_run(actor).is_some();
+        let in_gesture = self.state.history.gesture_origin(actor).is_some();
         let document = &self.state.document;
         let Some(acting) = self.state.actors.get_mut(&actor) else {
             return;
         };
+        // A gesture keeps adding to what it edits; a run shows its latest
+        // edit until it moves on to something else.
+        match (&mut acting.editing, outcome.change.is_empty()) {
+            (Some(editing), false) if in_gesture => editing.add(&outcome.change),
+            (_, false) if in_gesture || in_run => {
+                acting.editing = Some(crate::Editing::of(&outcome.change));
+            }
+            (_, true) if in_gesture => {}
+            _ => acting.editing = None,
+        }
         if in_run && kind == CommandKind::Query && !outcome.read.is_empty() {
             acting.status = Status::Reading {
                 layers: outcome.read.clone(),
@@ -438,6 +453,15 @@ impl Editor {
             if without_selection != *old {
                 self.state.events.push(Event::Actor(old.id));
             }
+        }
+    }
+
+    /// Clears what `actor` is shown editing.
+    fn stop_editing(&mut self, actor: ActorId) {
+        if let Some(acting) = self.state.actors.get_mut(&actor)
+            && acting.editing.take().is_some()
+        {
+            self.state.events.push(Event::Actor(actor));
         }
     }
 

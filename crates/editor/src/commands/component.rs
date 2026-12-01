@@ -134,7 +134,7 @@ pub struct ComponentSetDescription {
 impl Command for ComponentSetDescription {
     type Output = ();
     const ID: &'static str = "component.set_description";
-    const LABEL: &'static str = "Edit component description";
+    const LABEL: &'static str = "Describe component";
     const DESCRIPTION: &'static str = "Sets the documentation of components, shown in the assets panel and wherever they are used. Returns nothing.";
     const CATEGORY: Category = Category::Component;
     const KIND: CommandKind = CommandKind::Edit;
