@@ -1,0 +1,98 @@
+# Architecture
+
+misketch is a local design tool (in the spirit of Figma) where a person and an agent (Claude, through the installed Claude Code CLI) work on the same file with the same abilities. This document is the map: which crate owns which knowledge, and the few interfaces between them. [AGENTS.md](../AGENTS.md) governs how code is written, [DESIGN.md](../DESIGN.md) governs the interface, and [FEATURES.md](FEATURES.md) tracks what is built.
+
+## Crates
+
+```
+crates/core     misketch-core     document model, edits, geometry, text layout, auto layout, project files
+crates/render   misketch-render   document → pixels, tiles for the canvas, export (PNG, JPG, WebP, SVG, PDF)
+crates/editor   misketch-editor   actors, selection, the command set, per-actor history
+crates/agent    misketch-agent    Claude Code process driver, MCP server exposing the command set
+crates/update   misketch-update   self-update from GitHub releases
+crates/app      misketch (bin)    the GPUI client: canvas, panels, tools, command bar, thread
+```
+
+Dependencies point one way: `core ← render ← editor ← agent ← app`, and `update ← app`. Only `app` depends on GPUI. Everything below `app` is headless, so the whole product can run without a window (`misketch mcp`, exports, the agent editing a project that is not open).
+
+Each crate hides one body of knowledge behind a small interface:
+
+| Crate | Hides | Interface in one line |
+|---|---|---|
+| `core` | How the tree stays consistent, how undo data is captured, fonts and shaping, flex layout, the on-disk format | `Document`, `document.edit()` → `Change`, `text::layout`, `Project::open/save` |
+| `render` | Rasterization, caching, tiling, encoders | `Renderer::render(&Document, node, scale) -> Image`, a canvas tile source, `export(...)` |
+| `editor` | Actor state, command dispatch, history bookkeeping | `Editor::run(actor, command)`, `Editor::commands()`, read accessors |
+| `agent` | The Claude Code stream-json protocol, MCP wire protocol, process lifecycle | `Agent::send(prompt)`, an event stream, `serve_mcp(editor)` |
+| `update` | GitHub API, asset selection, verification, swapping the binary | `Updater::check()`, `Updater::install(release)` |
+
+## The document (`core`)
+
+- A `Document` is a tree of `Node`s under one root; the root's children are pages. All nodes carry the same property set (`crates/core/src/node.rs`, the `node_fields!` list); `kind` decides which properties matter. **Adding a property is one line in that list**: serialization, patching, diffing and undo follow automatically.
+- All writes go through `document.edit()`. An `Edit` offers `insert`, `append`, `copy_from`, `update`, `patch`, `remove`, `move_to`, then `finish()` returns a `Change`. Callers never write inverse logic: `document.revert(&change)` undoes it and returns the change that redoes it.
+- Edits are lenient by design. An operation whose target is gone is skipped. That is what makes per-actor undo safe: reverting your change after the agent has deleted the layer simply does less.
+- Undo granularity is the property. If you move a layer and the agent recolors it, your undo restores the position and leaves the color.
+- `Document::clone()` is cheap (structural sharing). Take a clone when another thread needs a consistent snapshot (rasterization, saving, export).
+- Derived layout (auto layout, group bounds, text auto-resize, constraints) is settled inside `Edit::finish()`, so a `Change` always includes the consequences of an edit and the document is never observed half laid out.
+- Coordinates: pixels, y down, each node relative to its parent. `Node::transform` maps local to parent space; the node's box is `(0,0)–size` locally. Rotation in degrees, positive counterclockwise on screen (as in Figma).
+- Text: `core::text::layout(&TextData, box_size)` returns line boxes and glyph outlines. Fonts are a process-wide service inside `core::text` (system fonts, project fonts, and bundled Inter as the guaranteed fallback), so no caller passes a font database around.
+
+### Project folder
+
+A project is a folder the person chooses. Everything about the project lives in it; nothing is stored elsewhere.
+
+```
+<project>/
+  misketch.json        manifest: format version, project name, page order
+  pages/<id>.json      one file per page: that page's nodes (pretty JSON, stable order, diff-friendly)
+  assets/<hash>.<ext>  images, content-addressed
+  fonts/               fonts that travel with the project
+  exports/             default export destination
+  .mcp.json            MCP servers for this project (Claude Code's own project format)
+  .misketch/           local state, not for version control: history, thread, agent sessions, view state
+```
+
+Saving is automatic and atomic (write to a temp file, then rename). `core::Project` owns this format; no other crate reads or writes these files.
+
+## Actors, commands and history (`editor`)
+
+The parity rules in DESIGN.md §2 are implemented here, not in the UI.
+
+- An `Editor` owns the `Document`, the set of **actors** (the person and each agent run), and the history. Each actor has its own page, selection, cursor position, viewport and status line.
+- **One command set.** Every action is a command type with a stable id (`frame.create`, `layer.rename`, `fill.set`), a label, a description, a JSON schema for its arguments and an optional default shortcut. `Editor::run(actor, command)` is the only way anything changes. The toolbar, menus, shortcuts, command bar, inspector fields and the agent's MCP tools all go through it. A control without a command is not allowed to exist.
+- Commands are registered in a registry so the command bar, the keymap and the agent's tool list are generated from the same data. Commands can be invoked typed (`editor.run(actor, FillSet { .. })`) or by id with JSON arguments (`editor.run_json(actor, "fill.set", json)`).
+- Queries are commands too (`node.get`, `node.find`, `canvas.screenshot`): they return data and record nothing.
+- **History** is one list; every entry names its actor and command. Undo is per actor. Consecutive entries of one agent request form a **run** that anyone can revert as one step.
+- Direct manipulation (dragging, scrubbing a field) previews through the same command with a gesture id, and the gesture is coalesced into one history entry when it ends.
+- Things only the host application can do (open a file dialog, toggle a panel, quit) are still commands; the editor queues a `HostAction` that the app drains.
+
+## Rendering (`render`)
+
+- A CPU rasterizer (tiny-skia) draws documents. It is the single source of pixels for the canvas, exports, thumbnails and the agent's screenshots, so what the agent sees is exactly what the person sees and what gets exported.
+- For the interactive canvas, `render` produces cached raster tiles on background threads for the current viewport; the app paints those tiles and draws overlays (selection, handles, guides, cursors, name tags) with GPUI primitives on top. Panning reuses tiles; zooming shows scaled tiles immediately and sharpens when new tiles arrive. The UI thread never waits for rasterization.
+- `render` invalidates from `Change::touched()`; callers never manage caches.
+
+## The agent (`agent`)
+
+- The agent is the Claude Code CLI installed on the machine, run as a subprocess in the project folder with streaming JSON I/O. It uses the person's own Claude Code login and configuration.
+- misketch serves its command set as an MCP server (`misketch`), which the subprocess is pointed at. Tool calls arrive on a background thread and are marshalled to the thread that owns the `Editor`; each one runs as the agent actor through `Editor::run`, so it shows up on the canvas, in history and in the thread like anyone's work.
+- Extra MCP servers (local stdio or remote HTTP) are configured in the project's `.mcp.json` or in the app's settings and passed through to Claude Code.
+- `misketch mcp [project]` serves the same MCP server over stdio so that an external client (Claude Code in a terminal, or any MCP client) can drive a running window or a project headlessly.
+
+## The client (`app`)
+
+- GPUI, following DESIGN.md exactly. Theme tokens live in one module; no literal color, size or duration appears outside it.
+- The `Editor` lives in a GPUI entity on the main thread. Views read from it and call `run`. Agent tool calls are pumped into the same entity.
+- The canvas is one custom element: tiles from `render`, then overlays. Tools (move, frame, shape, pen, text, comment, hand) are state machines that translate pointer and key events into commands.
+
+## Updates and releases
+
+- `.github/workflows/ci.yml` checks formatting, `cargo check` and `cargo clippy` on every push.
+- `.github/workflows/release.yml` builds macOS (arm64, x64), Linux (x64) and Windows (x64) on a `v*` tag and publishes a GitHub release with archives and checksums.
+- `misketch-update` asks the GitHub releases API for a newer version, downloads the asset for the platform, verifies its checksum, replaces the installed app and offers a restart.
+
+## Working rules for contributors (people and agents)
+
+- No tests of any kind (AGENTS.md). Verify by `cargo check`, `cargo clippy` and by running the program. On Linux without a display: `scripts/screenshot.sh out.png` runs the app under Xvfb and captures the window.
+- Stay inside your crate's knowledge. If you need something from another crate, extend its interface there rather than reaching around it.
+- Public items are documented; implementation comments explain why.
+- Crate-specific dependencies go in that crate's `Cargo.toml`. Shared pins (GPUI, serde, kurbo) live in the workspace `Cargo.toml`.

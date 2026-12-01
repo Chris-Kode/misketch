@@ -1,0 +1,69 @@
+//! The misketch document model.
+//!
+//! A [`Document`] is a tree of [`Node`]s: a root, its pages, and the layers on
+//! each page. Every change goes through [`Document::edit`], which returns a
+//! [`Change`] that can be reverted later, so callers never write undo logic.
+//!
+//! This crate knows nothing about windows, actors or commands. It owns the
+//! data and the algorithms that keep the data consistent: geometry, text
+//! layout, auto layout and project files.
+
+mod color;
+mod document;
+mod effect;
+mod layout;
+mod node;
+mod paint;
+mod stroke;
+pub mod text;
+mod vector;
+
+pub use color::Color;
+pub use document::{Change, Document, DocumentError, Edit, Op};
+pub use effect::{Blur, Effect, Shadow};
+pub use layout::{
+    AutoLayout, Constraint, Constraints, CrossAlign, Guide, GuideAxis, LayoutGrid, LayoutItem,
+    LayoutMode, Padding, PrimaryAlign, Sizing,
+};
+pub use node::{
+    ArcData, BooleanOp, ExportConstraint, ExportFormat, ExportSetting, MaskKind, Node, NodeId,
+    NodeKind, NodePatch,
+};
+pub use paint::{
+    BlendMode, Gradient, GradientKind, GradientStop, ImageFilters, ImagePaint, ImageScaleMode,
+    Paint, PaintKind,
+};
+pub use stroke::{SideWeights, StrokeAlign, StrokeCap, StrokeJoin, StrokeMarker, StrokeStyle};
+pub use text::{
+    LetterSpacing, LineHeight, TextAlign, TextAutoResize, TextCase, TextData, TextDecoration,
+    TextSpan, TextStyle, TextVerticalAlign,
+};
+pub use vector::{FillRule, VectorData, VectorPath};
+
+/// Geometry primitives used throughout the model, re-exported from `kurbo`.
+///
+/// Coordinates are in pixels with the y axis pointing down. A node's
+/// coordinates are relative to its parent.
+pub mod geometry {
+    pub use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape, Size, Vec2};
+}
+
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn is_one(value: &f64) -> bool {
+    *value == 1.0
+}
+
+fn default_one() -> f64 {
+    1.0
+}

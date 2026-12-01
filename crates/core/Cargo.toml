@@ -1,0 +1,17 @@
+[package]
+name = "misketch-core"
+description = "The misketch document model: nodes, geometry, text, layout and project files."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+imbl.workspace = true
+kurbo.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

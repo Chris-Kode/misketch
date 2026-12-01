@@ -1,0 +1,432 @@
+use std::collections::BTreeSet;
+use std::fmt;
+use std::sync::LazyLock;
+
+use kurbo::{Affine, Point, Rect, Size, Vec2};
+use schemars::JsonSchema;
+use serde::ser::SerializeMap;
+use serde::{Deserialize, Serialize, Serializer};
+
+use crate::{
+    AutoLayout, BlendMode, Constraints, Effect, Guide, LayoutGrid, LayoutItem, Paint, StrokeStyle,
+    TextData, VectorData,
+};
+
+/// Identifies a node within one document. Ids are never reused.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(transparent)]
+pub struct NodeId(pub u64);
+
+impl fmt::Display for NodeId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+/// What a node is. The kind decides which of a node's properties have an
+/// effect; all nodes carry the same set of properties.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeKind {
+    /// The root of a document. Its children are the pages.
+    Document,
+    /// A page: an infinite canvas holding top-level layers.
+    Page,
+    /// A container with its own box, fills, clipping and optional auto layout.
+    #[default]
+    Frame,
+    /// A container whose box always fits its children.
+    Group,
+    /// A labeled region for organizing top-level frames.
+    Section,
+    /// A rectangle, optionally with rounded corners.
+    Rectangle,
+    /// An ellipse, arc or ring.
+    Ellipse,
+    /// A straight line along the node's local x axis.
+    Line,
+    /// A regular polygon.
+    Polygon,
+    /// A star.
+    Star,
+    /// Free-form paths.
+    Vector,
+    /// Text.
+    Text,
+    /// A shape made by combining its children.
+    Boolean,
+    /// A reusable component definition.
+    Component,
+    /// A set of component variants.
+    ComponentSet,
+    /// A copy of a component that follows its definition.
+    Instance,
+    /// An export region that draws nothing.
+    Slice,
+}
+
+impl NodeKind {
+    /// Whether nodes of this kind can have children.
+    pub fn is_container(self) -> bool {
+        matches!(
+            self,
+            NodeKind::Document
+                | NodeKind::Page
+                | NodeKind::Frame
+                | NodeKind::Group
+                | NodeKind::Section
+                | NodeKind::Boolean
+                | NodeKind::Component
+                | NodeKind::ComponentSet
+                | NodeKind::Instance
+        )
+    }
+
+    /// The name a new node of this kind gets, such as `Rectangle`.
+    pub fn label(self) -> &'static str {
+        match self {
+            NodeKind::Document => "Document",
+            NodeKind::Page => "Page",
+            NodeKind::Frame => "Frame",
+            NodeKind::Group => "Group",
+            NodeKind::Section => "Section",
+            NodeKind::Rectangle => "Rectangle",
+            NodeKind::Ellipse => "Ellipse",
+            NodeKind::Line => "Line",
+            NodeKind::Polygon => "Polygon",
+            NodeKind::Star => "Star",
+            NodeKind::Vector => "Vector",
+            NodeKind::Text => "Text",
+            NodeKind::Boolean => "Boolean",
+            NodeKind::Component => "Component",
+            NodeKind::ComponentSet => "Component set",
+            NodeKind::Instance => "Instance",
+            NodeKind::Slice => "Slice",
+        }
+    }
+}
+
+/// The part of an ellipse that is drawn. Angles are in degrees, clockwise,
+/// starting at the positive x axis.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct ArcData {
+    /// Where the arc starts.
+    pub start: f64,
+    /// How far the arc extends from `start`; 360.0 is the whole ellipse.
+    pub sweep: f64,
+    /// Radius of the hole as a fraction of the outer radius, 0.0 to 1.0.
+    pub inner_radius: f64,
+}
+
+impl Default for ArcData {
+    fn default() -> Self {
+        Self {
+            start: 0.0,
+            sweep: 360.0,
+            inner_radius: 0.0,
+        }
+    }
+}
+
+/// How a boolean node combines its children.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[allow(missing_docs)]
+pub enum BooleanOp {
+    #[default]
+    Union,
+    Subtract,
+    Intersect,
+    Exclude,
+}
+
+/// What part of a mask layer decides the visibility of the siblings above it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MaskKind {
+    /// The mask's opacity.
+    Alpha,
+    /// The mask's outline, ignoring its fills.
+    Vector,
+    /// The mask's brightness.
+    Luminance,
+}
+
+/// File format of an export.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[allow(missing_docs)]
+pub enum ExportFormat {
+    #[default]
+    Png,
+    Jpg,
+    Webp,
+    Svg,
+    Pdf,
+}
+
+/// The size of an export.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", content = "value", rename_all = "snake_case")]
+pub enum ExportConstraint {
+    /// A multiple of the layer's size; 2.0 exports at 2x.
+    Scale(f64),
+    /// A fixed width in pixels, keeping the aspect ratio.
+    Width(f64),
+    /// A fixed height in pixels, keeping the aspect ratio.
+    Height(f64),
+}
+
+impl Default for ExportConstraint {
+    fn default() -> Self {
+        ExportConstraint::Scale(1.0)
+    }
+}
+
+/// One export preset saved on a layer.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct ExportSetting {
+    /// File format.
+    pub format: ExportFormat,
+    /// Output size.
+    pub constraint: ExportConstraint,
+    /// Text appended to the file name, such as `@2x`.
+    pub suffix: String,
+}
+
+/// Declares every property a node has, once. From that single list it
+/// generates [`Node`], [`NodePatch`], compact serialization (default values
+/// are omitted) and field-by-field diffing, so adding a property is one line.
+macro_rules! node_fields {
+    ($( $(#[$meta:meta])* $field:ident : $ty:ty = $default:expr ),* $(,)?) => {
+        /// A layer, page or document root: one element of the document tree.
+        ///
+        /// Properties are public and edited through [`crate::Edit::update`].
+        /// The tree structure (`id`, `parent`, `children`) is read-only here
+        /// and changes only through [`crate::Edit`].
+        #[derive(Clone, Debug, PartialEq, Deserialize)]
+        #[serde(default)]
+        pub struct Node {
+            pub(crate) id: NodeId,
+            #[serde(skip)]
+            pub(crate) parent: Option<NodeId>,
+            pub(crate) children: Vec<NodeId>,
+            $( $(#[$meta])* pub $field: $ty, )*
+        }
+
+        impl Default for Node {
+            fn default() -> Self {
+                Self {
+                    id: NodeId(0),
+                    parent: None,
+                    children: Vec::new(),
+                    $( $field: $default, )*
+                }
+            }
+        }
+
+        impl Serialize for Node {
+            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                static DEFAULTS: LazyLock<Node> = LazyLock::new(Node::default);
+                let mut map = serializer.serialize_map(None)?;
+                map.serialize_entry("id", &self.id)?;
+                $(
+                    if self.$field != DEFAULTS.$field {
+                        map.serialize_entry(stringify!($field), &self.$field)?;
+                    }
+                )*
+                if !self.children.is_empty() {
+                    map.serialize_entry("children", &self.children)?;
+                }
+                map.end()
+            }
+        }
+
+        /// A set of property values to assign to a node. `None` leaves the
+        /// property as it is.
+        #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+        #[serde(default)]
+        pub struct NodePatch {
+            $(
+                $(#[$meta])*
+                #[serde(skip_serializing_if = "Option::is_none")]
+                pub $field: Option<$ty>,
+            )*
+        }
+
+        impl NodePatch {
+            /// Whether the patch assigns nothing.
+            pub fn is_empty(&self) -> bool {
+                $( self.$field.is_none() )&&*
+            }
+
+            /// The names of the properties this patch assigns.
+            pub fn fields(&self) -> Vec<&'static str> {
+                let mut fields = Vec::new();
+                $( if self.$field.is_some() { fields.push(stringify!($field)); } )*
+                fields
+            }
+        }
+
+        impl Node {
+            /// The patch that turns `self` into `newer`: every property whose
+            /// value differs, with `newer`'s value. Structure is not compared.
+            pub fn diff(&self, newer: &Node) -> NodePatch {
+                NodePatch {
+                    $(
+                        $field: (self.$field != newer.$field).then(|| newer.$field.clone()),
+                    )*
+                }
+            }
+
+            /// Assigns every property present in `patch`.
+            pub fn apply(&mut self, patch: &NodePatch) {
+                $(
+                    if let Some(value) = &patch.$field {
+                        self.$field = value.clone();
+                    }
+                )*
+            }
+        }
+    };
+}
+
+node_fields! {
+    /// What the node is.
+    kind: NodeKind = NodeKind::Frame,
+    /// The layer name shown in the layer list.
+    name: String = String::new(),
+    /// Hidden layers are not drawn or exported.
+    visible: bool = true,
+    /// Locked layers cannot be selected on the canvas.
+    locked: bool = false,
+
+    /// Maps the node's local coordinates into its parent's. The node's box is
+    /// `(0, 0)`–`size` in local coordinates.
+    transform: Affine = Affine::IDENTITY,
+    /// Width and height of the node's box, in pixels.
+    size: Size = Size::ZERO,
+
+    /// Opacity of the whole layer, 0.0 to 1.0.
+    opacity: f64 = 1.0,
+    /// How the layer blends with what is beneath it.
+    blend_mode: BlendMode = BlendMode::PassThrough,
+    /// Fill paints, bottom first. On a page, the first fill is the canvas color.
+    fills: Vec<Paint> = Vec::new(),
+    /// Stroke paints, bottom first.
+    strokes: Vec<Paint> = Vec::new(),
+    /// Stroke weight, alignment, caps, joins and dashes.
+    stroke: StrokeStyle = StrokeStyle::default(),
+    /// Corner radii in pixels: top-left, top-right, bottom-right, bottom-left.
+    corner_radii: [f64; 4] = [0.0; 4],
+    /// Corner smoothing from 0.0 (circular arcs) to 1.0 (fully smoothed).
+    corner_smoothing: f64 = 0.0,
+    /// Shadows and blurs, applied in order.
+    effects: Vec<Effect> = Vec::new(),
+    /// Containers only: hide whatever extends outside the node's box.
+    clips_content: bool = false,
+    /// Makes this layer a mask for the siblings above it.
+    mask: Option<MaskKind> = None,
+
+    /// Behavior when the parent frame is resized.
+    constraints: Constraints = Constraints::default(),
+    /// Containers only: auto layout settings.
+    layout: AutoLayout = AutoLayout::default(),
+    /// Sizing, and participation in the parent's auto layout.
+    layout_item: LayoutItem = LayoutItem::default(),
+    /// Frames only: design grids overlaid on the frame.
+    layout_grids: Vec<LayoutGrid> = Vec::new(),
+    /// Pages and frames only: ruler guides.
+    guides: Vec<Guide> = Vec::new(),
+
+    /// Ellipses only: the arc that is drawn.
+    arc: ArcData = ArcData::default(),
+    /// Polygons and stars only: number of corners or points.
+    point_count: u32 = 5,
+    /// Stars only: inner radius as a fraction of the outer radius.
+    star_ratio: f64 = 0.382,
+    /// Boolean nodes only: how the children combine.
+    boolean_op: BooleanOp = BooleanOp::Union,
+    /// Vector nodes only: the paths.
+    vector: VectorData = VectorData::default(),
+    /// Text nodes only: content and typography.
+    text: TextData = TextData::default(),
+
+    /// Instances only: the component this instance follows.
+    component: Option<NodeId> = None,
+    /// Layers inside an instance: the matching layer in the component.
+    source: Option<NodeId> = None,
+    /// Layers inside an instance: names of the properties changed on this
+    /// instance, which keep their value when the component changes.
+    overrides: BTreeSet<String> = BTreeSet::new(),
+    /// Components only: documentation shown wherever the component is used.
+    description: String = String::new(),
+
+    /// Saved export presets.
+    export_settings: Vec<crate::ExportSetting> = Vec::new(),
+}
+
+impl Node {
+    /// A node of the given kind, named after it, with default properties.
+    pub fn new(kind: NodeKind) -> Self {
+        Self {
+            kind,
+            name: kind.label().to_owned(),
+            ..Self::default()
+        }
+    }
+
+    /// The node's id.
+    pub fn id(&self) -> NodeId {
+        self.id
+    }
+
+    /// The node's parent; `None` for the document root.
+    pub fn parent(&self) -> Option<NodeId> {
+        self.parent
+    }
+
+    /// The node's children, bottom of the stacking order first.
+    pub fn children(&self) -> &[NodeId] {
+        &self.children
+    }
+
+    /// The node's box in its own coordinates: `(0, 0)`–`size`.
+    pub fn local_bounds(&self) -> Rect {
+        self.size.to_rect()
+    }
+
+    /// Where the node's local origin sits in its parent, in pixels. For an
+    /// unrotated node this is its top-left corner.
+    pub fn position(&self) -> Point {
+        self.transform.translation().to_point()
+    }
+
+    /// Moves the node so its local origin sits at `position` in its parent.
+    pub fn set_position(&mut self, position: Point) {
+        self.transform = self.transform.with_translation(position.to_vec2());
+    }
+
+    /// The node's rotation in degrees. Positive is counterclockwise on screen.
+    pub fn rotation(&self) -> f64 {
+        let [a, b, ..] = self.transform.as_coeffs();
+        let degrees = -b.atan2(a).to_degrees();
+        // Avoid reporting -0.0 for unrotated nodes.
+        if degrees == 0.0 { 0.0 } else { degrees }
+    }
+
+    /// Rotates the node to `degrees` (positive is counterclockwise on screen)
+    /// around the center of its box, which stays where it is.
+    pub fn set_rotation(&mut self, degrees: f64) {
+        let center = Point::new(self.size.width / 2.0, self.size.height / 2.0);
+        let center_in_parent = self.transform * center;
+        let delta = (self.rotation() - degrees).to_radians();
+        let linear = Affine::rotate(delta) * self.transform.with_translation(Vec2::ZERO);
+        let offset = center_in_parent - (linear * center).to_vec2();
+        self.transform = linear.with_translation(offset.to_vec2());
+    }
+}

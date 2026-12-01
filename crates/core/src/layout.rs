@@ -1,0 +1,218 @@
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::{Color, is_default};
+
+/// How one axis of a layer responds when its parent frame is resized.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Constraint {
+    /// Keep the distance to the parent's left or top edge.
+    #[default]
+    Min,
+    /// Keep the offset from the parent's center.
+    Center,
+    /// Keep the distance to the parent's right or bottom edge.
+    Max,
+    /// Keep the distance to both edges, resizing the layer.
+    Stretch,
+    /// Keep position and size proportional to the parent.
+    Scale,
+}
+
+/// A layer's resizing constraints inside a frame without auto layout.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[allow(missing_docs)]
+pub struct Constraints {
+    pub horizontal: Constraint,
+    pub vertical: Constraint,
+}
+
+/// The direction an auto layout container arranges its children in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LayoutMode {
+    /// No auto layout: children keep their own positions.
+    #[default]
+    None,
+    /// Children flow left to right.
+    Horizontal,
+    /// Children flow top to bottom.
+    Vertical,
+}
+
+/// Distribution of children along the container's direction.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[allow(missing_docs)]
+pub enum PrimaryAlign {
+    #[default]
+    Min,
+    Center,
+    Max,
+    /// Spread children so the gaps between them are equal; `gap` is ignored.
+    SpaceBetween,
+}
+
+/// Alignment of children across the container's direction.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[allow(missing_docs)]
+pub enum CrossAlign {
+    #[default]
+    Min,
+    Center,
+    Max,
+    /// Horizontal containers only: align text baselines.
+    Baseline,
+}
+
+/// Space between a container's edges and its children, in pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[allow(missing_docs)]
+pub struct Padding {
+    pub top: f64,
+    pub right: f64,
+    pub bottom: f64,
+    pub left: f64,
+}
+
+impl Padding {
+    /// The same padding on all four sides.
+    pub const fn uniform(value: f64) -> Self {
+        Self {
+            top: value,
+            right: value,
+            bottom: value,
+            left: value,
+        }
+    }
+}
+
+/// A container's auto layout settings. With `mode` [`LayoutMode::None`] the
+/// other fields have no effect.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct AutoLayout {
+    /// Flow direction, or none.
+    pub mode: LayoutMode,
+    /// Wrap children onto new lines when they run out of room.
+    #[serde(skip_serializing_if = "is_default")]
+    pub wrap: bool,
+    /// Space between adjacent children along the direction, in pixels.
+    pub gap: f64,
+    /// Space between wrapped lines, in pixels.
+    #[serde(skip_serializing_if = "is_default")]
+    pub cross_gap: f64,
+    /// Space between the container's edges and its children.
+    #[serde(skip_serializing_if = "is_default")]
+    pub padding: Padding,
+    /// Distribution of children along the direction.
+    #[serde(skip_serializing_if = "is_default")]
+    pub primary_align: PrimaryAlign,
+    /// Alignment of children across the direction.
+    #[serde(skip_serializing_if = "is_default")]
+    pub cross_align: CrossAlign,
+    /// Count the container's stroke as part of its padding.
+    #[serde(skip_serializing_if = "is_default")]
+    pub strokes_included: bool,
+    /// Draw the first child on top instead of the last.
+    #[serde(skip_serializing_if = "is_default")]
+    pub first_on_top: bool,
+}
+
+/// How a layer's width or height is decided.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Sizing {
+    /// The stored size.
+    #[default]
+    Fixed,
+    /// Shrink to fit the content (auto layout containers and text).
+    Hug,
+    /// Grow to fill the auto layout parent.
+    Fill,
+}
+
+/// How a layer takes part in its parent's auto layout, and how it sizes itself.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct LayoutItem {
+    /// How the width is decided.
+    #[serde(skip_serializing_if = "is_default")]
+    pub width: Sizing,
+    /// How the height is decided.
+    #[serde(skip_serializing_if = "is_default")]
+    pub height: Sizing,
+    /// Leave the flow and keep an explicit position inside the container.
+    #[serde(skip_serializing_if = "is_default")]
+    pub absolute: bool,
+    /// Lower bound for the width, in pixels.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_width: Option<f64>,
+    /// Upper bound for the width, in pixels.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_width: Option<f64>,
+    /// Lower bound for the height, in pixels.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_height: Option<f64>,
+    /// Upper bound for the height, in pixels.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_height: Option<f64>,
+}
+
+/// A visual grid overlaid on a frame as a design aid. It is never exported.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum LayoutGrid {
+    /// A uniform square grid.
+    Grid {
+        /// Cell size in pixels.
+        size: f64,
+        /// Line color.
+        color: Color,
+    },
+    /// Vertical columns.
+    Columns {
+        /// Number of columns.
+        count: u32,
+        /// Space between columns, in pixels.
+        gutter: f64,
+        /// Space between the frame's edges and the outer columns, in pixels.
+        margin: f64,
+        /// Column fill color.
+        color: Color,
+    },
+    /// Horizontal rows.
+    Rows {
+        /// Number of rows.
+        count: u32,
+        /// Space between rows, in pixels.
+        gutter: f64,
+        /// Space between the frame's edges and the outer rows, in pixels.
+        margin: f64,
+        /// Row fill color.
+        color: Color,
+    },
+}
+
+/// The axis a guide runs along.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GuideAxis {
+    /// A vertical line at an x position.
+    X,
+    /// A horizontal line at a y position.
+    Y,
+}
+
+/// A ruler guide on a page or frame, in that layer's local coordinates.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Guide {
+    /// The axis the position is measured on.
+    pub axis: GuideAxis,
+    /// Offset along that axis, in pixels.
+    pub position: f64,
+}

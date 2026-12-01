@@ -1,0 +1,557 @@
+use std::collections::{BTreeSet, HashSet};
+use std::ops::Deref;
+use std::sync::Arc;
+
+use imbl::HashMap;
+use kurbo::{Affine, Rect};
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+use crate::{Node, NodeId, NodeKind, NodePatch};
+
+/// Why a set of nodes could not be assembled into a [`Document`].
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum DocumentError {
+    /// No node of kind [`NodeKind::Document`] was given.
+    #[error("the file has no document root")]
+    NoRoot,
+    /// More than one node of kind [`NodeKind::Document`] was given.
+    #[error("the file has more than one document root")]
+    MultipleRoots,
+    /// Two nodes share an id.
+    #[error("two layers share the id {0}")]
+    DuplicateId(NodeId),
+}
+
+/// A design file in memory: a tree of [`Node`]s under a single root, whose
+/// children are the pages.
+///
+/// Reading is direct ([`Document::node`], [`Document::children`], …). Writing
+/// goes through [`Document::edit`], which records a [`Change`] that
+/// [`Document::revert`] can undo.
+///
+/// Cloning is cheap: clones share their nodes until one of them is edited, so
+/// a clone is a consistent snapshot to hand to another thread.
+#[derive(Clone, Debug)]
+pub struct Document {
+    nodes: HashMap<NodeId, Arc<Node>>,
+    root: NodeId,
+    next_id: u64,
+}
+
+impl Default for Document {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Document {
+    /// An empty document with one page named `Page 1`.
+    pub fn new() -> Self {
+        let root = NodeId(0);
+        let mut document = Self {
+            nodes: HashMap::new(),
+            root,
+            next_id: 1,
+        };
+        let mut root_node = Node::new(NodeKind::Document);
+        root_node.id = root;
+        document.nodes.insert(root, Arc::new(root_node));
+
+        let mut edit = document.edit();
+        let mut page = Node::new(NodeKind::Page);
+        page.name = "Page 1".to_owned();
+        edit.append(page, root);
+        edit.finish();
+        document
+    }
+
+    /// Assembles a document from loaded nodes, using each node's `children`
+    /// list to rebuild the tree.
+    ///
+    /// Damaged input is repaired rather than rejected: child ids that do not
+    /// exist are dropped, a node listed under two parents stays with the
+    /// first, and nodes not reachable from the root are discarded.
+    ///
+    /// # Errors
+    ///
+    /// Fails if there is not exactly one node of kind
+    /// [`NodeKind::Document`], or if two nodes share an id.
+    pub fn from_nodes(nodes: impl IntoIterator<Item = Node>) -> Result<Self, DocumentError> {
+        let mut loaded = std::collections::HashMap::new();
+        let mut root = None;
+        let mut next_id = 1;
+        for mut node in nodes {
+            let id = node.id;
+            node.parent = None;
+            next_id = next_id.max(id.0 + 1);
+            if node.kind == NodeKind::Document && root.replace(id).is_some() {
+                return Err(DocumentError::MultipleRoots);
+            }
+            if loaded.insert(id, node).is_some() {
+                return Err(DocumentError::DuplicateId(id));
+            }
+        }
+        let root = root.ok_or(DocumentError::NoRoot)?;
+
+        let mut reachable = vec![root];
+        let mut claimed = HashSet::from([root]);
+        let mut next = 0;
+        while let Some(&id) = reachable.get(next) {
+            next += 1;
+            let listed = loaded
+                .get_mut(&id)
+                .map(|node| std::mem::take(&mut node.children))
+                .unwrap_or_default();
+            let mut children = Vec::with_capacity(listed.len());
+            for child in listed {
+                if let Some(child_node) = loaded.get_mut(&child)
+                    && claimed.insert(child)
+                {
+                    child_node.parent = Some(id);
+                    children.push(child);
+                }
+            }
+            reachable.extend(&children);
+            if let Some(node) = loaded.get_mut(&id) {
+                node.children = children;
+            }
+        }
+
+        let nodes = reachable
+            .into_iter()
+            .filter_map(|id| Some((id, Arc::new(loaded.remove(&id)?))))
+            .collect();
+        Ok(Self {
+            nodes,
+            root,
+            next_id,
+        })
+    }
+
+    /// The id of the document root.
+    pub fn root(&self) -> NodeId {
+        self.root
+    }
+
+    /// The node with the given id, if it exists.
+    pub fn node(&self, id: NodeId) -> Option<&Node> {
+        self.nodes.get(&id).map(Arc::as_ref)
+    }
+
+    /// Whether a node with the given id exists.
+    pub fn contains(&self, id: NodeId) -> bool {
+        self.nodes.contains_key(&id)
+    }
+
+    /// The number of nodes, including the root and pages.
+    pub fn len(&self) -> usize {
+        self.nodes.len()
+    }
+
+    /// Always false: a document has at least its root.
+    pub fn is_empty(&self) -> bool {
+        self.nodes.is_empty()
+    }
+
+    /// The pages, in order.
+    pub fn pages(&self) -> &[NodeId] {
+        self.children(self.root)
+    }
+
+    /// The children of a node, bottom of the stacking order first. Empty if
+    /// the node does not exist.
+    pub fn children(&self, id: NodeId) -> &[NodeId] {
+        self.node(id).map(Node::children).unwrap_or_default()
+    }
+
+    /// The parent of a node; `None` for the root or a missing node.
+    pub fn parent(&self, id: NodeId) -> Option<NodeId> {
+        self.node(id)?.parent
+    }
+
+    /// The position of a node among its siblings.
+    pub fn index_in_parent(&self, id: NodeId) -> Option<usize> {
+        self.children(self.parent(id)?)
+            .iter()
+            .position(|sibling| *sibling == id)
+    }
+
+    /// The ancestors of a node, nearest first, ending with the root.
+    pub fn ancestors(&self, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+        std::iter::successors(self.parent(id), |ancestor| self.parent(*ancestor))
+    }
+
+    /// Whether `ancestor` is above `id` in the tree. A node is not its own
+    /// ancestor.
+    pub fn is_ancestor(&self, ancestor: NodeId, id: NodeId) -> bool {
+        self.ancestors(id).any(|candidate| candidate == ancestor)
+    }
+
+    /// Every node below `id`, parents before their children, siblings in
+    /// stacking order.
+    pub fn descendants(&self, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+        let mut pending: Vec<NodeId> = self.children(id).iter().rev().copied().collect();
+        std::iter::from_fn(move || {
+            let next = pending.pop()?;
+            pending.extend(self.children(next).iter().rev().copied());
+            Some(next)
+        })
+    }
+
+    /// The page a node is on. A page is on itself; the root is on no page.
+    pub fn page_of(&self, id: NodeId) -> Option<NodeId> {
+        std::iter::once(id)
+            .chain(self.ancestors(id))
+            .find(|candidate| self.parent(*candidate) == Some(self.root))
+    }
+
+    /// Maps a node's local coordinates to page coordinates. Identity for a
+    /// missing node.
+    pub fn world_transform(&self, id: NodeId) -> Affine {
+        std::iter::once(id)
+            .chain(self.ancestors(id))
+            .filter_map(|id| self.node(id))
+            .fold(Affine::IDENTITY, |transform, node| {
+                node.transform * transform
+            })
+    }
+
+    /// The axis-aligned bounding box of a node's box in page coordinates,
+    /// ignoring strokes, effects and children that overflow.
+    pub fn world_bounds(&self, id: NodeId) -> Rect {
+        let local = self.node(id).map(Node::local_bounds).unwrap_or_default();
+        self.world_transform(id).transform_rect_bbox(local)
+    }
+
+    /// Starts a group of changes. Call [`Edit::finish`] to get the [`Change`]
+    /// that records them.
+    pub fn edit(&mut self) -> Edit<'_> {
+        Edit {
+            document: self,
+            ops: Vec::new(),
+            inverse: Vec::new(),
+        }
+    }
+
+    /// Applies recorded operations and returns what actually changed.
+    ///
+    /// Operations that no longer make sense (the node is gone, the parent is
+    /// gone, a move would create a cycle) are skipped, so replaying history
+    /// after someone else's edits never fails.
+    pub fn apply(&mut self, ops: &[Op]) -> Change {
+        let mut edit = self.edit();
+        for op in ops {
+            edit.record(op.clone());
+        }
+        edit.finish()
+    }
+
+    /// Undoes a change and returns the change that did so; reverting *that*
+    /// redoes the original. Parts that no longer apply are skipped.
+    pub fn revert(&mut self, change: &Change) -> Change {
+        self.apply(&change.inverse)
+    }
+
+    fn node_mut(&mut self, id: NodeId) -> Option<&mut Node> {
+        self.nodes.get_mut(&id).map(Arc::make_mut)
+    }
+
+    /// Applies one operation leniently. Returns the operation as it took
+    /// effect and pushes the operations that undo it, or returns `None` and
+    /// leaves the document unchanged if the operation does not apply.
+    fn apply_op(&mut self, op: &Op, inverse: &mut Vec<Op>) -> Option<Op> {
+        match op {
+            Op::Insert {
+                node,
+                parent,
+                index,
+            } => {
+                let id = node.id;
+                if self.contains(id) || !self.contains(*parent) {
+                    return None;
+                }
+                let siblings = &mut self.node_mut(*parent)?.children;
+                let index = (*index).min(siblings.len());
+                siblings.insert(index, id);
+
+                let mut node = node.clone();
+                node.parent = Some(*parent);
+                node.children.clear();
+                self.next_id = self.next_id.max(id.0 + 1);
+                self.nodes.insert(id, Arc::new((*node).clone()));
+                inverse.push(Op::Remove { id });
+                Some(Op::Insert {
+                    node,
+                    parent: *parent,
+                    index,
+                })
+            }
+            Op::Remove { id } => {
+                if *id == self.root || !self.contains(*id) {
+                    return None;
+                }
+                let mut subtree = vec![*id];
+                subtree.extend(self.descendants(*id));
+                // Children go before their parents and later siblings before
+                // earlier ones, so each recorded index is valid on replay.
+                for id in subtree.into_iter().rev() {
+                    let Some(node) = self.nodes.remove(&id) else {
+                        continue;
+                    };
+                    let mut node = Arc::unwrap_or_clone(node);
+                    node.children.clear();
+                    let Some(parent) = node.parent else { continue };
+                    let Some(siblings) = self.node_mut(parent).map(|parent| &mut parent.children)
+                    else {
+                        continue;
+                    };
+                    let index = siblings
+                        .iter()
+                        .position(|sibling| *sibling == id)
+                        .unwrap_or(siblings.len());
+                    siblings.retain(|sibling| *sibling != id);
+                    inverse.push(Op::Insert {
+                        node: Box::new(node),
+                        parent,
+                        index,
+                    });
+                }
+                Some(op.clone())
+            }
+            Op::Move { id, parent, index } => {
+                let (id, parent) = (*id, *parent);
+                if id == self.root
+                    || id == parent
+                    || !self.contains(parent)
+                    || self.is_ancestor(id, parent)
+                {
+                    return None;
+                }
+                let old_parent = self.parent(id)?;
+                let old_index = self.index_in_parent(id)?;
+                self.node_mut(old_parent)?.children.remove(old_index);
+                let siblings = &mut self.node_mut(parent)?.children;
+                let index = (*index).min(siblings.len());
+                siblings.insert(index, id);
+                self.node_mut(id)?.parent = Some(parent);
+                if old_parent == parent && old_index == index {
+                    return None;
+                }
+                inverse.push(Op::Move {
+                    id,
+                    parent: old_parent,
+                    index: old_index,
+                });
+                Some(Op::Move { id, parent, index })
+            }
+            Op::Patch { id, patch } => {
+                let before = self.node(*id)?;
+                let mut after = before.clone();
+                after.apply(patch);
+                let forward = before.diff(&after);
+                if forward.is_empty() {
+                    return None;
+                }
+                let backward = after.diff(before);
+                self.nodes.insert(*id, Arc::new(after));
+                inverse.push(Op::Patch {
+                    id: *id,
+                    patch: Box::new(backward),
+                });
+                Some(Op::Patch {
+                    id: *id,
+                    patch: Box::new(forward),
+                })
+            }
+        }
+    }
+}
+
+/// One primitive, reversible operation on the document tree. Every edit, however
+/// large, is recorded as a list of these.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum Op {
+    /// Adds a node (without children) under `parent` at `index`.
+    Insert {
+        /// The node to add, carrying its id.
+        node: Box<Node>,
+        /// The node that becomes its parent.
+        parent: NodeId,
+        /// Position among the parent's children; clamped to the end.
+        index: usize,
+    },
+    /// Removes a node and everything below it.
+    Remove {
+        /// The node to remove.
+        id: NodeId,
+    },
+    /// Moves a node, with everything below it, to a new parent or position.
+    Move {
+        /// The node to move.
+        id: NodeId,
+        /// The new parent; may be the current one.
+        parent: NodeId,
+        /// Position among the new parent's children once the node has left
+        /// its old position; clamped to the end.
+        index: usize,
+    },
+    /// Assigns property values to a node.
+    Patch {
+        /// The node to change.
+        id: NodeId,
+        /// The values to assign.
+        patch: Box<NodePatch>,
+    },
+}
+
+impl Op {
+    /// The node this operation acts on.
+    pub fn node_id(&self) -> NodeId {
+        match self {
+            Op::Insert { node, .. } => node.id,
+            Op::Remove { id } | Op::Move { id, .. } | Op::Patch { id, .. } => *id,
+        }
+    }
+}
+
+/// A record of what an [`Edit`] did, with what is needed to undo it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Change {
+    ops: Vec<Op>,
+    inverse: Vec<Op>,
+}
+
+impl Change {
+    /// Whether nothing changed.
+    pub fn is_empty(&self) -> bool {
+        self.ops.is_empty()
+    }
+
+    /// The operations that took effect, in order.
+    pub fn ops(&self) -> &[Op] {
+        &self.ops
+    }
+
+    /// The ids of every node the change created, removed, moved or patched.
+    /// Nodes below a removed node are not listed.
+    pub fn touched(&self) -> BTreeSet<NodeId> {
+        self.ops.iter().map(Op::node_id).collect()
+    }
+
+    /// Appends a change that happened right after this one, so both revert
+    /// as a single step.
+    pub fn extend(&mut self, later: Change) {
+        self.ops.extend(later.ops);
+        self.inverse.splice(0..0, later.inverse);
+    }
+}
+
+/// A group of changes in progress, started by [`Document::edit`].
+///
+/// Reads go straight through to the document (an `Edit` dereferences to
+/// [`Document`]) and see the changes made so far. Every method is a no-op when
+/// its target does not exist, so callers need no existence checks.
+pub struct Edit<'a> {
+    document: &'a mut Document,
+    ops: Vec<Op>,
+    inverse: Vec<Op>,
+}
+
+impl Deref for Edit<'_> {
+    type Target = Document;
+
+    fn deref(&self) -> &Document {
+        self.document
+    }
+}
+
+impl Edit<'_> {
+    /// Adds `node` under `parent` at `index` (clamped to the end) and returns
+    /// its new id. The node's own id and children are ignored. Returns `None`
+    /// if `parent` does not exist.
+    pub fn insert(&mut self, mut node: Node, parent: NodeId, index: usize) -> Option<NodeId> {
+        let id = NodeId(self.document.next_id);
+        node.id = id;
+        self.record(Op::Insert {
+            node: Box::new(node),
+            parent,
+            index,
+        })
+        .then_some(id)
+    }
+
+    /// Adds `node` as the last child of `parent`: on top of its siblings.
+    /// See [`Edit::insert`].
+    pub fn append(&mut self, node: Node, parent: NodeId) -> Option<NodeId> {
+        self.insert(node, parent, usize::MAX)
+    }
+
+    /// Copies the node `id` of `source`, with everything below it, under
+    /// `parent` at `index`, giving every copy a new id. Returns the id of the
+    /// copy of `id`. `source` may be a clone of this document.
+    pub fn copy_from(
+        &mut self,
+        source: &Document,
+        id: NodeId,
+        parent: NodeId,
+        index: usize,
+    ) -> Option<NodeId> {
+        let copy = self.insert(source.node(id)?.clone(), parent, index)?;
+        for child in source.children(id) {
+            self.copy_from(source, *child, copy, usize::MAX);
+        }
+        Some(copy)
+    }
+
+    /// Changes a node's properties in place.
+    pub fn update(&mut self, id: NodeId, change: impl FnOnce(&mut Node)) {
+        let Some(before) = self.document.node(id) else {
+            return;
+        };
+        let mut after = before.clone();
+        change(&mut after);
+        let patch = before.diff(&after);
+        self.patch(id, patch);
+    }
+
+    /// Assigns the property values in `patch` to a node.
+    pub fn patch(&mut self, id: NodeId, patch: NodePatch) {
+        self.record(Op::Patch {
+            id,
+            patch: Box::new(patch),
+        });
+    }
+
+    /// Removes a node and everything below it. The root cannot be removed.
+    pub fn remove(&mut self, id: NodeId) {
+        self.record(Op::Remove { id });
+    }
+
+    /// Moves a node, with everything below it, under `parent` at `index`
+    /// (its position once the node has left its old place; clamped to the
+    /// end). Does nothing if that would put a node inside itself.
+    pub fn move_to(&mut self, id: NodeId, parent: NodeId, index: usize) {
+        self.record(Op::Move { id, parent, index });
+    }
+
+    /// Ends the edit and returns the record of what changed.
+    pub fn finish(mut self) -> Change {
+        self.inverse.reverse();
+        Change {
+            ops: self.ops,
+            inverse: self.inverse,
+        }
+    }
+
+    fn record(&mut self, op: Op) -> bool {
+        match self.document.apply_op(&op, &mut self.inverse) {
+            Some(applied) => {
+                self.ops.push(applied);
+                true
+            }
+            None => false,
+        }
+    }
+}
