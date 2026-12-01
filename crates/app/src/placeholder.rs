@@ -8,12 +8,8 @@ use gpui::{
 
 use crate::{
     actor::{Actor, SelectionMode},
-    components::field::FieldLabel,
     icons::Icon,
-    seams::{
-        CommandInfo, HistoryEntry, HistoryItem, InspectorField, InspectorPaint, InspectorSection,
-        InspectorValue, Layer, Presence, SectionAction, ThreadMessage,
-    },
+    seams::{HistoryEntry, HistoryItem, Layer, Presence, ThreadMessage},
 };
 
 /// The agent in the placeholder file.
@@ -181,79 +177,6 @@ pub fn thread() -> Vec<ThreadMessage> {
             time: "12:04".into(),
             text: "Make the call to action match the header button.".into(),
             changes: None,
-        },
-    ]
-}
-
-fn number(property: &str, label: impl Into<FieldLabel>, value: f64) -> InspectorField {
-    InspectorField {
-        property: property.to_string().into(),
-        label: label.into(),
-        value: InspectorValue::Number(value),
-        unit: None,
-        held_by: None,
-    }
-}
-
-fn section_action(icon: Icon, id: &str, label: &str, shortcut: Option<&str>) -> SectionAction {
-    SectionAction {
-        icon,
-        command: CommandInfo {
-            id: id.to_string().into(),
-            label: label.to_string().into(),
-            arguments: crate::keymap::NO_ARGUMENTS.into(),
-            shortcut: shortcut.map(|keys| keys.to_string().into()),
-            enabled: true,
-        },
-    }
-}
-
-/// The inspector for the selected "Sign in" button.
-pub fn inspector() -> Vec<InspectorSection> {
-    let mut y = number("y", "Y", 24.);
-    y.held_by = Some(claude());
-    let mut rotation = number("rotation", "°", 0.);
-    rotation.unit = Some("°".into());
-    let mut opacity = number("opacity", "%", 100.);
-    opacity.unit = Some("%".into());
-    let mut height = number("height", "H", 0.);
-    height.value = InspectorValue::Mixed;
-    vec![
-        InspectorSection {
-            title: "Position".into(),
-            actions: vec![],
-            rows: vec![
-                vec![number("x", "X", 1096.), y],
-                vec![rotation, number("radius", Icon::CornerRadius, 6.)],
-            ],
-            paints: vec![],
-        },
-        InspectorSection {
-            title: "Layout".into(),
-            actions: vec![section_action(
-                Icon::AutoLayoutVertical,
-                "layout.add_auto_layout",
-                "Add auto layout",
-                Some("shift-a"),
-            )],
-            rows: vec![vec![number("width", "W", 96.), height]],
-            paints: vec![],
-        },
-        InspectorSection {
-            title: "Layer".into(),
-            actions: vec![],
-            rows: vec![vec![opacity]],
-            paints: vec![],
-        },
-        InspectorSection {
-            title: "Fill".into(),
-            actions: vec![section_action(Icon::Plus, "fill.add", "Add fill", None)],
-            rows: vec![],
-            paints: vec![InspectorPaint {
-                color: gpui::rgb(0x2C5BE0).into(),
-                hex: "2C5BE0".into(),
-                opacity: 100.,
-            }],
         },
     ]
 }

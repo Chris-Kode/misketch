@@ -13,6 +13,7 @@ pub mod color;
 #[cfg(debug_assertions)]
 pub mod demo;
 pub mod edits;
+pub mod gallery;
 pub mod presence;
 pub mod sections;
 pub mod selection;
@@ -49,10 +50,12 @@ pub trait Section: Render + Sized + 'static {
     ) -> bool;
 }
 
+type ShowSection = dyn Fn(&Inspection, &mut Window, &mut App) -> bool;
+
 /// A section, type-erased so the panel can hold a list of them.
 pub struct SectionSlot {
     view: AnyView,
-    show: Box<dyn Fn(&Inspection, &mut Window, &mut App) -> bool>,
+    show: Box<ShowSection>,
     visible: bool,
 }
 
