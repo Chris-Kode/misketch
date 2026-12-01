@@ -22,6 +22,14 @@ pub fn to_hsla(color: Color) -> Hsla {
     to_hsva(color).to_hsla()
 }
 
+/// A drawing color as a file color (the theme's canvas color, for a page
+/// that has none of its own).
+pub fn from_hsla(color: Hsla) -> Color {
+    let rgba = gpui::Rgba::from(color);
+    let byte = |channel: f32| (channel.clamp(0., 1.) * 255.).round() as u8;
+    Color::rgba(byte(rgba.r), byte(rgba.g), byte(rgba.b), byte(rgba.a))
+}
+
 /// `RRGGBB`, without alpha, as fields show it.
 pub fn hex(color: Color) -> String {
     to_hsva(color).hex()

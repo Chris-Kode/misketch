@@ -19,6 +19,7 @@ use super::{
     expression::{self, NumberEdit},
     swatch::Swatch,
     text_input::{TextInput, TextInputEvent},
+    tooltip::Tooltip,
 };
 use crate::{
     actor::{Actor, NameTag},
@@ -29,6 +30,7 @@ use crate::{
 actions!(field, [StepUp, StepDown, StepUpLarge, StepDownLarge]);
 
 const KEY_CONTEXT: &str = "Field";
+const FIELD_GROUP: &str = "field";
 const LARGE_STEP: f64 = 10.;
 
 /// Binds the stepping keys. Call once at startup.
@@ -88,6 +90,11 @@ pub enum FieldEvent {
     Commit(FieldChange),
     /// Esc during a scrub: undo the previews and keep the value from before.
     Cancel,
+    /// The person asked to bind a variable (the variable button of a
+    /// bindable field, or a bound field's token).
+    BindVariable,
+    /// The person asked to unbind the field's variable.
+    UnbindVariable,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -119,6 +126,8 @@ pub struct Field {
     held_by: Option<Actor>,
     /// Focused during a scrub, so Esc reaches the field and cancels it.
     scrub_focus: FocusHandle,
+    bindable: bool,
+    variable: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -180,6 +189,8 @@ impl Field {
             scrub: None,
             held_by: None,
             scrub_focus: cx.focus_handle(),
+            bindable: false,
+            variable: None,
             _subscriptions: vec![events, redraw_on_focus],
         }
     }
@@ -189,6 +200,23 @@ impl Field {
         self.unit = Some(unit.into());
         self.show_value(cx);
         self
+    }
+
+    /// Offers a variable button on hover (DESIGN.md §2: binding is a
+    /// command like any other), which emits [`FieldEvent::BindVariable`].
+    pub fn bindable(mut self) -> Self {
+        self.bindable = true;
+        self
+    }
+
+    /// Shows the variable the value comes from, by name in the token
+    /// treatment (DESIGN.md §4.3), instead of the value; `None` shows the
+    /// value again.
+    pub fn set_variable(&mut self, variable: Option<SharedString>, cx: &mut Context<Self>) {
+        if self.variable != variable {
+            self.variable = variable;
+            cx.notify();
+        }
     }
 
     /// What is typed in the field right now (committed or not).
@@ -427,6 +455,54 @@ impl Field {
     }
 }
 
+impl Field {
+    /// The name of the bound variable in the token treatment: mono, on
+    /// `--surface-active`; pressing it picks another variable, and the
+    /// button after it unbinds.
+    fn render_token(&self, name: SharedString, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = *Theme::of(cx).colors();
+        div()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .items_center()
+            .gap(metrics::SPACE_1)
+            .pl(metrics::SPACE_1)
+            .child(
+                div()
+                    .id("variable-token")
+                    .min_w_0()
+                    .truncate()
+                    .px(metrics::SPACE_1)
+                    .rounded(radius::R1)
+                    .bg(colors.surface_active)
+                    .type_style(TypeStyle::Label)
+                    .text_color(colors.text)
+                    .cursor_pointer()
+                    .when(self.held_by.is_none(), |this| {
+                        this.on_click(cx.listener(|_, _, _, cx| cx.emit(FieldEvent::BindVariable)))
+                    })
+                    .child(name),
+            )
+            .child(div().flex_1())
+            .when(self.held_by.is_none(), |this| {
+                this.child(
+                    div()
+                        .id("unbind-variable")
+                        .flex()
+                        .items_center()
+                        .pr(metrics::SPACE_1)
+                        .text_color(colors.text_2)
+                        .hover(|style| style.text_color(colors.text))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(FieldEvent::UnbindVariable)))
+                        .tooltip(Tooltip::builder("Detach variable", None))
+                        .child(Icon::Unlink.element()),
+                )
+            })
+    }
+}
+
 impl Render for Field {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx);
@@ -446,6 +522,7 @@ impl Render for Field {
             FieldLabel::Swatch(color) => Swatch::new(*color).into_any_element(),
         };
         div()
+            .group(FIELD_GROUP)
             .key_context(KEY_CONTEXT)
             .on_action(cx.listener(Self::step_up))
             .on_action(cx.listener(Self::step_down))
@@ -487,20 +564,48 @@ impl Render for Field {
                     })
                     .child(label),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .pr(metrics::SPACE_2)
-                    .pl(metrics::SPACE_1)
-                    .type_style(if self.mono {
-                        TypeStyle::Value
-                    } else {
-                        TypeStyle::Ui
-                    })
-                    .text_color(colors.text)
-                    .child(self.input.clone()),
-            )
+            .map(|this| match self.variable.clone() {
+                Some(name) => this.child(self.render_token(name, cx)),
+                None => this
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .pr(metrics::SPACE_2)
+                            .pl(metrics::SPACE_1)
+                            .type_style(if self.mono {
+                                TypeStyle::Value
+                            } else {
+                                TypeStyle::Ui
+                            })
+                            .text_color(colors.text)
+                            .child(self.input.clone()),
+                    )
+                    .when(self.bindable && held.is_none(), |this| {
+                        this.child(
+                            div()
+                                .id("bind-variable")
+                                .absolute()
+                                .right(metrics::HAIRLINE)
+                                .top_0()
+                                .h_full()
+                                .flex()
+                                .items_center()
+                                .px(metrics::SPACE_1)
+                                .bg(colors.surface_raised)
+                                .text_color(colors.text_2)
+                                .opacity(0.)
+                                .group_hover(FIELD_GROUP, |style| style.opacity(1.))
+                                .hover(|style| style.text_color(colors.text))
+                                .cursor_pointer()
+                                .on_click(
+                                    cx.listener(|_, _, _, cx| cx.emit(FieldEvent::BindVariable)),
+                                )
+                                .tooltip(Tooltip::builder("Bind variable", None))
+                                .child(Icon::Variable.element()),
+                        )
+                    }),
+            })
             .when_some(held, |this, actor| {
                 this.child(
                     // Clipped to the field's own width, so a long tag never

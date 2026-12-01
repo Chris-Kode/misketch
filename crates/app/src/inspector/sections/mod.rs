@@ -17,6 +17,7 @@ mod stroke;
 mod style_slot;
 mod text;
 mod transform;
+mod variable_modes;
 
 use gpui::{
     Anchor, AnyElement, App, Context, Div, ElementId, IntoElement, MouseButton, MouseDownEvent,
@@ -43,6 +44,7 @@ pub fn all(edits: &Edits, window: &mut Window, cx: &mut App) -> Vec<SectionSlot>
         SectionSlot::new::<constraints::ConstraintsSection>(edits, window, cx),
         SectionSlot::new::<auto_layout::AutoLayoutSection>(edits, window, cx),
         SectionSlot::new::<layer::LayerSection>(edits, window, cx),
+        SectionSlot::new::<variable_modes::VariableModesSection>(edits, window, cx),
         SectionSlot::new::<fill::FillSection>(edits, window, cx),
         SectionSlot::new::<stroke::StrokeSection>(edits, window, cx),
         SectionSlot::new::<effects::EffectsSection>(edits, window, cx),
@@ -72,7 +74,11 @@ impl<'a, 'b, V: 'static> Controls<'a, 'b, V> {
         property: Property<f64>,
     ) -> NumberControl {
         let label = label.into();
-        let field = self.cx.new(|cx| Field::number(label, 0., self.window, cx));
+        let bindable = property.variable().is_some();
+        let field = self.cx.new(|cx| {
+            let field = Field::number(label, 0., self.window, cx);
+            if bindable { field.bindable() } else { field }
+        });
         NumberControl::new(field, property, self.edits, self.window, self.cx)
     }
 
@@ -86,10 +92,12 @@ impl<'a, 'b, V: 'static> Controls<'a, 'b, V> {
         property: Property<f64>,
     ) -> NumberControl {
         let label = label.into();
+        let bindable = property.variable().is_some();
         let field = self.cx.new(|cx| {
-            Field::number(label, 0., self.window, cx)
+            let field = Field::number(label, 0., self.window, cx)
                 .unit(unit, cx)
-                .range(min, max)
+                .range(min, max);
+            if bindable { field.bindable() } else { field }
         });
         NumberControl::new(field, property, self.edits, self.window, self.cx)
     }
@@ -101,9 +109,11 @@ impl<'a, 'b, V: 'static> Controls<'a, 'b, V> {
         property: Property<SharedString>,
     ) -> TextControl {
         let label = label.into();
-        let field = self
-            .cx
-            .new(|cx| Field::text(label, "", self.window, cx).mono());
+        let bindable = property.variable().is_some();
+        let field = self.cx.new(|cx| {
+            let field = Field::text(label, "", self.window, cx).mono();
+            if bindable { field.bindable() } else { field }
+        });
         TextControl::new(field, property, self.edits, self.window, self.cx)
     }
 

@@ -10,8 +10,8 @@
 
 use gpui::{Context, Entity, IntoElement, SharedString, Subscription, Window, div, prelude::*};
 use misketch_core::{
-    LetterSpacing, LineHeight, Node, NodeKind, StyleSlot, TextAlign, TextAutoResize, TextCase,
-    TextDecoration, TextStyle, TextVerticalAlign,
+    BoundProperty, LetterSpacing, LineHeight, Node, NodeKind, StyleSlot, TextAlign, TextAutoResize,
+    TextCase, TextDecoration, TextStyle, TextVerticalAlign,
     text::fonts::{self, FontFace},
 };
 use misketch_editor::{Properties, TextStyleArgs};
@@ -247,7 +247,8 @@ impl Section for TextSection {
                     font_size: Some(*size),
                     ..TextStyleArgs::default()
                 },
-            ),
+            )
+            .bindable(BoundProperty::FontSize),
         );
         let line_height = controls.number_in(
             "LH",
@@ -265,7 +266,8 @@ impl Section for TextSection {
                     }),
                     ..TextStyleArgs::default()
                 },
-            ),
+            )
+            .bindable(BoundProperty::LineHeight),
         );
         let letter_spacing = controls.number_in(
             "LS",
@@ -282,7 +284,8 @@ impl Section for TextSection {
                     }),
                     ..TextStyleArgs::default()
                 },
-            ),
+            )
+            .bindable(BoundProperty::LetterSpacing),
         );
         let paragraph_spacing = controls.number_in(
             "PS",
@@ -294,7 +297,8 @@ impl Section for TextSection {
                     paragraph_spacing: Some(*value),
                     ..TextStyleArgs::default()
                 },
-            ),
+            )
+            .bindable(BoundProperty::ParagraphSpacing),
         );
         let auto_resize = controls.select(
             vec![

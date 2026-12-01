@@ -7,7 +7,7 @@
 use gpui::{
     AnyElement, Context, Entity, IntoElement, SharedString, Subscription, Window, div, prelude::*,
 };
-use misketch_core::{Color, Node, NodeKind, Paint, PaintKind};
+use misketch_core::{BoundProperty, Color, Node, NodeKind, Paint, PaintKind};
 use misketch_editor::{PaintInput, Properties};
 
 use super::{Controls, paint_popover::PaintPopover, side_popover};
@@ -77,6 +77,14 @@ impl PaintList {
             change(&mut paints);
             Some(self.properties(paints))
         })
+    }
+
+    /// How the color of the paint at `index` is bound to a variable.
+    pub fn color_binding(self, index: usize) -> BoundProperty {
+        match self {
+            PaintList::Fills => BoundProperty::FillColor { paint: index },
+            PaintList::Strokes => BoundProperty::StrokeColor { paint: index },
+        }
     }
 
     /// A property of the paint at `index` (counted from the bottom).
@@ -283,7 +291,8 @@ impl<V: 'static> PaintsEditor<V> {
                         *color = parsed;
                     }
                 },
-            ),
+            )
+            .bindable(list.color_binding(index)),
         );
         let opacity = controls.number_in(
             "",

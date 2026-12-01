@@ -61,6 +61,7 @@ pub fn build(session: &Entity<Session>, cx: &mut App) {
         };
         let key = |name: &str| created["keys"][name].clone();
         let styles = styles(session, cx);
+        variables(session, cx);
         let selection: Vec<Value> = match what.as_str() {
             "rectangle" | "presence" | "styled" => vec![key("rectangle")],
             "mixed" => vec![key("rectangle"), key("star"), key("gradient")],
@@ -171,4 +172,37 @@ fn styles(session: &mut Session, cx: &mut gpui::Context<Session>) -> Vec<Value> 
         );
     }
     ids
+}
+
+/// A color collection with light and dark modes, and a spacing variable.
+fn variables(session: &mut Session, cx: &mut gpui::Context<Session>) {
+    let Ok(colors) = session.run_json("collection.create", json!({ "name": "Colors" }), cx) else {
+        return;
+    };
+    let colors = colors["id"].clone();
+    let _ = session.run_json(
+        "mode.add",
+        json!({ "collection": colors, "name": "Dark" }),
+        cx,
+    );
+    for (name, value) in [
+        ("Brand/Primary", "#1F5EFF"),
+        ("Surface", "#FFFFFF"),
+        ("Ink", "#17140F"),
+    ] {
+        let _ = session.run_json(
+            "variable.create",
+            json!({ "collection": colors, "name": name, "value": { "color": value } }),
+            cx,
+        );
+    }
+    if let Ok(spacing) = session.run_json("collection.create", json!({ "name": "Spacing" }), cx) {
+        for (name, value) in [("space/md", 16.), ("radius/sm", 4.)] {
+            let _ = session.run_json(
+                "variable.create",
+                json!({ "collection": spacing["id"], "name": name, "value": { "number": value } }),
+                cx,
+            );
+        }
+    }
 }

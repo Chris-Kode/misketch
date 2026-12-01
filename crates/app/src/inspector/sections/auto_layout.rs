@@ -5,7 +5,9 @@
 //! with min and max, and absolute position.
 
 use gpui::{Context, IntoElement, Window, div, prelude::*};
-use misketch_core::{CrossAlign, LayoutMode, Node, NodeKind, Padding, PrimaryAlign, Sizing};
+use misketch_core::{
+    BoundProperty, CrossAlign, LayoutMode, Node, NodeKind, Padding, PrimaryAlign, Sizing,
+};
 use misketch_editor::{
     AutoLayoutArgs, PaddingInput, Properties, SizingArgs,
     commands::{AutoLayoutAdd, AutoLayoutRemove},
@@ -245,7 +247,8 @@ impl Section for AutoLayoutSection {
                     gap: Some(*gap),
                     ..AutoLayoutArgs::default()
                 },
-            ),
+            )
+            .bindable(BoundProperty::Gap),
         );
         let cross_gap = controls.number_in(
             "R",
@@ -257,7 +260,8 @@ impl Section for AutoLayoutSection {
                     cross_gap: Some(*gap),
                     ..AutoLayoutArgs::default()
                 },
-            ),
+            )
+            .bindable(BoundProperty::CrossGap),
         );
         let padding = [("H", true), ("V", false)].map(|(label, horizontal)| {
             controls.number_in(label, "", (0., f64::MAX), padding_pair(horizontal))
@@ -269,7 +273,16 @@ impl Section for AutoLayoutSection {
             ("L", |padding| &mut padding.left),
         ];
         let sides = sides
-            .map(|(label, side)| controls.number_in(label, "", (0., f64::MAX), padding_side(side)));
+            .into_iter()
+            .enumerate()
+            .map(|(index, (label, side))| {
+                // Sides are bound in Figma's order: top, right, bottom, left.
+                let property = padding_side(side).bindable(BoundProperty::Padding(index));
+                controls.number_in(label, "", (0., f64::MAX), property)
+            })
+            .collect::<Vec<_>>()
+            .try_into()
+            .unwrap_or_else(|_| unreachable!("four sides in, four fields out"));
         let sizes = || {
             vec![
                 Opt::new(Sizing::Fixed, "Fixed"),

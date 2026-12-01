@@ -5,11 +5,11 @@
 
 use std::{cell::RefCell, rc::Rc};
 
-use gpui::{App, Context, Entity, Window};
-use misketch_core::Node;
+use gpui::{AnyElement, App, Context, Entity, Window};
+use misketch_core::{BoundProperty, Node};
 use misketch_editor::{Command, Properties, Targets, commands::LayerSet};
 
-use super::selection::Selection;
+use super::{selection::Selection, variable_picker::VariablePicker};
 use crate::session::Session;
 
 type WriteFn = dyn Fn(&Selection, &mut Session, &mut Context<Session>);
@@ -89,6 +89,8 @@ struct State {
 pub struct Edits {
     session: Entity<Session>,
     state: Rc<RefCell<State>>,
+    variables: VariablePicker,
+    variables_dialog: Rc<std::cell::Cell<bool>>,
 }
 
 impl Edits {
@@ -97,12 +99,36 @@ impl Edits {
         Self {
             session,
             state: Rc::default(),
+            variables: VariablePicker::default(),
+            variables_dialog: Rc::default(),
         }
     }
 
     /// The session the edits go to.
     pub fn session(&self) -> &Entity<Session> {
         &self.session
+    }
+
+    /// Opens the variable picker at the pointer, to bind `property` of the
+    /// selection to a variable.
+    pub fn pick_variable(&self, property: BoundProperty, window: &mut Window, cx: &mut App) {
+        self.variables.open(property, self, window, cx);
+    }
+
+    /// The variable picker, while it is open. The panel draws it.
+    pub fn variable_picker(&self, window: &Window) -> Option<AnyElement> {
+        self.variables.render(window)
+    }
+
+    /// Asks the panel to show the variables dialog (or to close it).
+    pub fn show_variables_dialog(&self, open: bool, window: &mut Window) {
+        self.variables_dialog.set(open);
+        window.refresh();
+    }
+
+    /// Whether the variables dialog should be showing.
+    pub fn wants_variables_dialog(&self) -> bool {
+        self.variables_dialog.get()
     }
 
     /// Shows `write` while a scrub or drag is in progress. The first preview
