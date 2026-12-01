@@ -8,6 +8,7 @@
 //! [`CommandSource`]. The editor replaces the placeholder document by
 //! feeding the panels the same data types.
 
+mod assets;
 mod canvas;
 mod dialogs;
 mod history;
@@ -19,14 +20,15 @@ mod top_bar;
 
 use std::{path::Path, time::Instant};
 
-use misketch_core::ProjectError;
+use misketch_core::{NodeId, ProjectError};
 
 use gpui::{
-    App, Context, DismissEvent, Entity, FocusHandle, Focusable, IntoElement, Pixels, SharedString,
-    Subscription, Window, WindowHandle, div, prelude::*, px, relative,
+    App, Bounds, Context, DismissEvent, DragMoveEvent, Entity, FocusHandle, Focusable, IntoElement,
+    Pixels, SharedString, Subscription, Window, WindowHandle, div, prelude::*, px, relative,
 };
 
 use self::{
+    assets::{AssetsPanel, DraggedComponent},
     canvas::{CanvasEvent, CanvasView},
     history::HistoryPanel,
     inspector::InspectorPanel,
@@ -164,6 +166,9 @@ pub struct Workspace {
     left_width: Pixels,
     layers_share: f32,
     layers: Entity<LayersPanel>,
+    assets: Entity<AssetsPanel>,
+    showing_assets: bool,
+    canvas_bounds: Option<Bounds<Pixels>>,
     history: Entity<HistoryPanel>,
     inspector: Entity<InspectorPanel>,
     thread: Entity<ThreadPanel>,
@@ -192,6 +197,7 @@ impl Workspace {
         let project: SharedString = session.read(cx).name().to_string().into();
         crate::recent_projects::record(session.read(cx).folder());
         let layers = cx.new(|cx| LayersPanel::new(session.clone(), window, cx));
+        let assets = cx.new(|cx| AssetsPanel::new(session.clone(), window, cx));
         let history = cx.new(|cx| HistoryPanel::new(session.clone(), window, cx));
         let inspector = cx.new(|cx| InspectorPanel::new(session.clone(), window, cx));
         let thread = cx.new(|cx| ThreadPanel::new(session.clone(), window, cx));
@@ -233,6 +239,9 @@ impl Workspace {
             left_width: metrics::LEFT_PANEL_WIDTH,
             layers_share: 0.62,
             layers,
+            assets,
+            showing_assets: false,
+            canvas_bounds: None,
             history,
             inspector,
             thread,
@@ -281,6 +290,14 @@ impl Workspace {
             "view.next_region" => self.cycle_region(1, window, cx),
             "view.previous_region" => self.cycle_region(-1, window, cx),
             "view.share" => self.open_share_dialog(window, cx),
+            "panels.layers" | "panels.assets" => {
+                self.showing_assets = id == "panels.assets";
+                if !self.panels_visible {
+                    self.toggle_panels(window, cx);
+                }
+                self.focus_region(Region::Layers, window, cx);
+                cx.notify();
+            }
             // Esc first stops following, then clears the selection.
             "selection.clear" if self.canvas.read(cx).is_following() => {
                 self.run_editor_command("view.follow", serde_json::json!({}), cx)
@@ -442,6 +459,7 @@ impl Workspace {
 
     fn region_handle(&self, region: Region, cx: &App) -> FocusHandle {
         match region {
+            Region::Layers if self.showing_assets => self.assets.focus_handle(cx),
             Region::Layers => self.layers.focus_handle(cx),
             Region::History => self.history.focus_handle(cx),
             Region::Canvas => self.canvas.focus_handle(cx),
@@ -532,6 +550,24 @@ impl Workspace {
         self.open_dialog(dialog, window, cx);
     }
 
+    /// Places an instance of `component` centered on the pointer, which is
+    /// over the canvas.
+    fn drop_component(&mut self, component: NodeId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(bounds) = self.canvas_bounds else {
+            return;
+        };
+        let editor = self.session.read(cx).editor();
+        let Some(viewport) = editor.actor(editor.you()).map(|you| you.viewport) else {
+            return;
+        };
+        let size = editor.document().world_bounds(component);
+        let pointer = window.mouse_position() - bounds.center();
+        let x = viewport.center.x + f64::from(pointer.x) / viewport.zoom - size.width() / 2.;
+        let y = viewport.center.y + f64::from(pointer.y) / viewport.zoom - size.height() / 2.;
+        let place = assets::insert_instance(component, Some((x.round(), y.round())));
+        self.run(&place, window, cx);
+    }
+
     fn open_share_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let people = cx.new(|cx| top_bar::ShareList::new(self.session.clone(), window, cx));
         let dialog = cx.new(|cx| {
@@ -598,8 +634,30 @@ impl Workspace {
                     .h(relative(share))
                     .min_h(metrics::ROW_HEIGHT * 3.)
                     .relative()
-                    .child(PanelSection::new("Layers").first().flush())
-                    .child(div().flex_1().min_h_0().child(self.layers.clone()))
+                    .child(
+                        PanelSection::new("Layers")
+                            .modes(&["Layers", "Assets"], usize::from(self.showing_assets), {
+                                let workspace = cx.entity();
+                                move |mode, window, cx| {
+                                    let id = if mode == 1 {
+                                        "panels.assets"
+                                    } else {
+                                        "panels.layers"
+                                    };
+                                    workspace
+                                        .update(cx, |this, cx| this.run_command(id, window, cx))
+                                }
+                            })
+                            .first()
+                            .flush(),
+                    )
+                    .child(div().flex_1().min_h_0().map(|this| {
+                        if self.showing_assets {
+                            this.child(self.assets.clone())
+                        } else {
+                            this.child(self.layers.clone())
+                        }
+                    }))
                     .children(self.render_region_ring(Region::Layers, window, cx)),
             )
             .child(Splitter::horizontal("layers-history").on_drag(cx.listener(
@@ -769,7 +827,16 @@ impl Render for Workspace {
                 this.open_tool_variants(*tool, window, cx)
             }));
         let canvas_region = div()
+            .id("canvas-region")
             .relative()
+            .on_drag_move(
+                cx.listener(|this, event: &DragMoveEvent<DraggedComponent>, _, _| {
+                    this.canvas_bounds = Some(event.bounds);
+                }),
+            )
+            .on_drop(cx.listener(|this, dragged: &DraggedComponent, window, cx| {
+                this.drop_component(dragged.component, window, cx)
+            }))
             .flex_1()
             .min_w_0()
             .h_full()

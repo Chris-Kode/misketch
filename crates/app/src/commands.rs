@@ -58,6 +58,8 @@ const SHELL: &[(&str, &str, &str, Option<&str>)] = &[
         Some("shift-f6"),
     ),
     ("view.share", "Share…", NO_ARGUMENTS, None),
+    ("panels.layers", "Show layers", NO_ARGUMENTS, Some("alt-1")),
+    ("panels.assets", "Show assets", NO_ARGUMENTS, Some("alt-2")),
     (
         "theme.set",
         "Use system appearance",

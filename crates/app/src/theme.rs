@@ -278,6 +278,8 @@ pub mod metrics {
     pub const PANEL_PADDING: Pixels = SPACE_3;
     /// Gap between groups inside a panel section.
     pub const GROUP_GAP: Pixels = SPACE_2;
+    /// The thumbnail well of an asset tile (DESIGN.md §8).
+    pub const ASSET_THUMBNAIL: Pixels = px(64.);
     /// Layer indent per tree level.
     pub const INDENT: Pixels = SPACE_4;
 
