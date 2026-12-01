@@ -198,6 +198,12 @@ icons! {
         r#"<path d="M2.25 8H13.75M8 1.75V5.25M8 10.75V14.25M6 3.5L8 5.25L10 3.5M6 12.5L8 10.75L10 12.5"/>"#;
     TextAlignBottom => "text-align-bottom", "Align text to the bottom.",
         r#"<path d="M2.25 13.25H13.75M8 2.75V10.25M5.25 7.5L8 10.25L10.75 7.5"/>"#;
+    Style => "style", "Styles: apply, create or detach a shared style.",
+        r#"<circle cx="5" cy="5" r="1.75"/><circle cx="11" cy="5" r="1.75"/><circle cx="5" cy="11" r="1.75"/><circle cx="11" cy="11" r="1.75"/>"#;
+    Variable => "variable", "Variables: bind a value to a variable.",
+        r#"<path d="M5.25 2.75C3.75 2.75 3.75 4.25 3.75 5.5S2.75 8 2.25 8C2.75 8 3.75 9.25 3.75 10.5S3.75 13.25 5.25 13.25M10.75 2.75C12.25 2.75 12.25 4.25 12.25 5.5S13.25 8 13.75 8C13.25 8 12.25 9.25 12.25 10.5S12.25 13.25 10.75 13.25"/>"#;
+    Grid => "grid", "Layout grids.",
+        r#"<path d="M2.75 2.75H13.25V13.25H2.75ZM6.25 2.75V13.25M9.75 2.75V13.25"/>"#;
 }
 
 impl Icon {

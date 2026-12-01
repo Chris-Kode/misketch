@@ -61,6 +61,8 @@ const SHELL: &[(&str, &str, &str, Option<&str>)] = &[
     ("file.import", "Import…", NO_ARGUMENTS, None),
     ("panels.layers", "Show layers", NO_ARGUMENTS, Some("alt-1")),
     ("panels.assets", "Show assets", NO_ARGUMENTS, Some("alt-2")),
+    ("agent.stop", "Stop Claude", NO_ARGUMENTS, None),
+    ("mcp.settings", "MCP servers…", NO_ARGUMENTS, None),
     (
         "theme.set",
         "Use system appearance",

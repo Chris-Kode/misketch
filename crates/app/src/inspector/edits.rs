@@ -49,6 +49,15 @@ impl Write {
         }))
     }
 
+    /// Does several things in one change: `change` gets the selection as it
+    /// was when the gesture began and runs commands on the session (create
+    /// a style, then apply it).
+    pub fn steps(
+        change: impl Fn(&Selection, &mut Session, &mut Context<Session>) + 'static,
+    ) -> Self {
+        Self(Rc::new(change))
+    }
+
     /// Runs `command` as it is.
     pub fn command<C: Command + Clone>(command: C) -> Self {
         Self(Rc::new(move |_, session, cx| {

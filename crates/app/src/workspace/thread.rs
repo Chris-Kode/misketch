@@ -195,7 +195,15 @@ impl ThreadPanel {
                                     .type_style(TypeStyle::Label)
                                     .text_color(colors.text_2)
                                     .child(clock(message.time)),
-                            ),
+                            )
+                            .when(message.comment.is_some(), |this| {
+                                this.child(
+                                    div()
+                                        .type_style(TypeStyle::Label)
+                                        .text_color(colors.text_2)
+                                        .child("· in a comment"),
+                                )
+                            }),
                     )
                     .when_some(text, |this, text| {
                         this.child(

@@ -3,10 +3,10 @@
 //! for shadows; radius for blurs) and remove.
 
 use gpui::{Context, Entity, IntoElement, SharedString, Window, div, prelude::*};
-use misketch_core::{Blur, Color, Effect, Shadow};
+use misketch_core::{Blur, Color, Effect, Shadow, StyleSlot};
 use misketch_editor::Properties;
 
-use super::{Controls, cell, held_row, row, side_popover};
+use super::{Controls, cell, held_row, row, side_popover, style_slot::StyleSlotControl};
 use crate::{
     components::{IconButton, PanelSection},
     icons::Icon,
@@ -299,6 +299,7 @@ pub struct EffectsSection {
     listed: Listed,
     rows: Vec<EffectRow>,
     open: Option<usize>,
+    style: StyleSlotControl<EffectsSection>,
 }
 
 impl Section for EffectsSection {
@@ -308,6 +309,7 @@ impl Section for EffectsSection {
             listed: Listed::Hidden,
             rows: Vec::new(),
             open: None,
+            style: StyleSlotControl::new(StyleSlot::Effects, edits, |section| &mut section.style),
         }
     }
 
@@ -317,6 +319,7 @@ impl Section for EffectsSection {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.style.show(inspection);
         self.listed = match inspection
             .selection
             .common(|node| Some(node.effects.clone()))
@@ -470,7 +473,14 @@ impl Render for EffectsSection {
                 };
                 edits.commit(write, cx);
             });
-        let section = PanelSection::new("Effects").action(add);
+        // A layer using an effect style shows the style instead.
+        let button = self.style.button(cx);
+        let style = self.style.render(window, cx);
+        let mut section = PanelSection::new("Effects").action(button);
+        if self.style.applied().is_some() {
+            return section.child(style);
+        }
+        section = section.action(add).child(style);
         match &self.listed {
             Listed::Hidden => section,
             Listed::Mixed => section.child(

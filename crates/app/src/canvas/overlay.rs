@@ -10,7 +10,7 @@ use gpui::{
     App, BorderStyle, Bounds, ContentMask, Corners, Edges, Hsla, PathBuilder, Pixels, SharedString,
     TextAlign, TextRun, Window, fill, point, px, quad, size,
 };
-use misketch_core::geometry::{Point, Rect};
+use misketch_core::geometry::{BezPath, PathEl, Point, Rect};
 use misketch_editor::snap::Segment;
 
 use super::selection_box::SelectionBox;
@@ -48,6 +48,20 @@ pub struct TextMarks {
     pub composing: Vec<Segment>,
 }
 
+/// A vector layer's points while drawing it with the pen or editing it, in
+/// page coordinates.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct VectorMarks {
+    /// The path itself, outlined in `--accent`.
+    pub path: BezPath,
+    /// Each anchor, and whether it is selected (filled).
+    pub anchors: Vec<(Point, bool)>,
+    /// Handle lines, from an anchor to the handle's end (drawn with a dot).
+    pub handles: Vec<Segment>,
+    /// The pen's next segment, from the last point to the pointer.
+    pub preview: Option<Segment>,
+}
+
 /// Everything a tool wants drawn over the canvas this frame, in page
 /// coordinates. Empty by default.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -76,6 +90,8 @@ pub struct Overlay {
     pub measures: Vec<Measure>,
     /// Caret and selection while editing text.
     pub text: Option<TextMarks>,
+    /// Points and handles while drawing or editing a vector.
+    pub vector: Option<VectorMarks>,
 }
 
 impl Overlay {
@@ -123,6 +139,9 @@ impl Overlay {
                 window,
                 cx,
             );
+        }
+        if let Some(vector) = &self.vector {
+            painter.vector_marks(vector, window);
         }
         if let Some(selection) = &self.selection {
             painter.polygon(&selection.corners(), colors.accent, window);
@@ -266,6 +285,68 @@ impl<'a> Painter<'a> {
         window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
             let _ = line.paint(origin, font.line_height, TextAlign::Left, None, window, cx);
         });
+    }
+
+    fn vector_marks(&self, marks: &VectorMarks, window: &mut Window) {
+        let to = |point: Point| self.projection.to_window(point);
+        let mut builder = PathBuilder::stroke(metrics::HAIRLINE);
+        for element in marks.path.elements() {
+            match *element {
+                PathEl::MoveTo(point) => builder.move_to(to(point)),
+                PathEl::LineTo(point) => builder.line_to(to(point)),
+                PathEl::QuadTo(control, point) => builder.curve_to(to(point), to(control)),
+                PathEl::CurveTo(a, b, point) => builder.cubic_bezier_to(to(point), to(a), to(b)),
+                PathEl::ClosePath => builder.close(),
+            }
+        }
+        if let Ok(path) = builder.build() {
+            window.paint_path(path, self.colors.accent);
+        }
+        if let Some(preview) = &marks.preview {
+            self.segment(preview, self.colors.accent, window);
+        }
+        for handle in &marks.handles {
+            self.segment(handle, self.colors.accent, window);
+            self.dot(handle.to, window);
+        }
+        for (anchor, selected) in &marks.anchors {
+            self.point(*anchor, *selected, window);
+        }
+    }
+
+    /// A vector anchor: a square half a handle's size, filled when selected.
+    fn point(&self, at: Point, selected: bool, window: &mut Window) {
+        let center = self.crisp(self.projection.to_window(at));
+        let side = metrics::HANDLE * 0.75;
+        let bounds = Bounds::new(center - point(side / 2., side / 2.), size(side, side));
+        let fill = if selected {
+            self.colors.accent
+        } else {
+            self.colors.surface_raised
+        };
+        window.paint_quad(quad(
+            bounds,
+            Corners::default(),
+            fill,
+            Edges::all(metrics::HAIRLINE),
+            self.colors.accent,
+            BorderStyle::Solid,
+        ));
+    }
+
+    /// A handle's end: a small round dot.
+    fn dot(&self, at: Point, window: &mut Window) {
+        let center = self.projection.to_window(at);
+        let side = metrics::HANDLE / 2.;
+        let bounds = Bounds::new(center - point(side / 2., side / 2.), size(side, side));
+        window.paint_quad(quad(
+            bounds,
+            Corners::all(side / 2.),
+            self.colors.surface_raised,
+            Edges::all(metrics::HAIRLINE),
+            self.colors.accent,
+            BorderStyle::Solid,
+        ));
     }
 
     fn text_marks(&self, marks: &TextMarks, window: &mut Window) {
