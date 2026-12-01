@@ -13,7 +13,7 @@ use misketch_editor::commands::{
 use misketch_editor::snap::{self, Segment, Snap};
 use misketch_editor::{Properties, Targets};
 
-use super::{Pointer, Tool, ToolContext, ToolView};
+use super::{Pointer, Snapping, Tool, ToolContext, ToolView};
 use crate::canvas::measure;
 use crate::canvas::overlay::{Badge, Overlay};
 use crate::canvas::picking::Picker;
@@ -407,6 +407,7 @@ struct MoveDrag {
     start: Point,
     start_bounds: Rect,
     candidates: Vec<Rect>,
+    snapping: Snapping,
     applied: Vec2,
     snap: Snap,
     /// The parent of the dragged layers when they all share one.
@@ -424,7 +425,8 @@ impl MoveDrag {
         let first = parents.next();
         let parent = first.filter(|first| parents.all(|other| other == *first));
         Some(Self {
-            candidates: snap::candidates(document, &layers),
+            candidates: layer_candidates(cx, &layers),
+            snapping: cx.snapping(),
             layers,
             start: start.page,
             start_bounds,
@@ -452,7 +454,11 @@ impl MoveDrag {
             projection.page_length(gpui::px(SNAP_DISTANCE)),
         );
         delta += self.snap.offset;
-        let to_pixels = snap::snap_to_pixels(self.start_bounds + delta);
+        let to_pixels = if self.snapping.pixels {
+            snap::snap_to_pixels(self.start_bounds + delta)
+        } else {
+            Vec2::ZERO
+        };
         if self.snap.offset.x == 0.0 {
             delta.x += to_pixels.x;
         }
@@ -531,6 +537,16 @@ impl MoveDrag {
     }
 }
 
+/// What dragged layers can snap to: their siblings and parent, unless
+/// snapping to layers is off in preferences.
+fn layer_candidates(cx: &ToolContext, layers: &[NodeId]) -> Vec<Rect> {
+    if cx.snapping().layers {
+        snap::candidates(cx.document(), layers)
+    } else {
+        Vec::new()
+    }
+}
+
 /// Whether a container lays its children out (auto layout).
 fn flows(document: &Document, container: NodeId) -> bool {
     document.node(container).is_some_and(|node| {
@@ -556,6 +572,7 @@ struct ResizeDrag {
     start_box: SelectionBox,
     layers: Vec<ResizeStart>,
     candidates: Vec<Rect>,
+    snapping: Snapping,
     guides: Vec<Segment>,
 }
 
@@ -578,7 +595,8 @@ impl ResizeDrag {
         Some(Self {
             handle,
             start_box,
-            candidates: snap::candidates(document, &selection),
+            candidates: layer_candidates(cx, &selection),
+            snapping: cx.snapping(),
             layers,
             guides: Vec::new(),
         })
@@ -664,8 +682,10 @@ impl ResizeDrag {
                         .filter(|guide| guide.from.x == guide.to.x),
                 );
                 x + snap.offset.x
-            } else {
+            } else if self.snapping.pixels {
                 x.round()
+            } else {
+                x
             };
             if self.handle.x > 0 {
                 page.x1 = moved;
@@ -683,8 +703,10 @@ impl ResizeDrag {
                         .filter(|guide| guide.from.y == guide.to.y),
                 );
                 y + snap.offset.y
-            } else {
+            } else if self.snapping.pixels {
                 y.round()
+            } else {
+                y
             };
             if self.handle.y > 0 {
                 page.y1 = moved;
