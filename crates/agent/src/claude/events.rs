@@ -12,7 +12,9 @@ const SUMMARY_CHARS: usize = 300;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     /// Claude Code started and connected its MCP servers. Sent once per
-    /// session.
+    /// session, when the first turn begins (Claude Code reports nothing
+    /// before the first message). A session that fails to resume ends with
+    /// [`Event::TurnFinished`] and [`Event::Exited`] without it.
     Started(SessionInfo),
     /// A piece of the reply text being written. Pieces arrive in order and
     /// add up to the next [`Event::Text`].
