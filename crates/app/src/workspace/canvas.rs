@@ -1,42 +1,94 @@
-//! The canvas region: the only region with color. It owns the viewport and
-//! turns trackpad gestures into it (two-finger pan, pinch and ⌘-scroll zoom
-//! around the pointer), shows the renderer's pixels through
-//! [`CanvasContent`], other actors' cursors and selections with gliding
-//! cursors, and the follow-mode frame.
+//! The canvas region: the only region with color (DESIGN.md §6).
+//!
+//! The view paints the session's tiles, the active tool's overlay, frame
+//! titles, the pixel grid and other actors, and routes input:
+//!
+//! - pointer moves are coalesced to one tool update per frame, so a drag
+//!   runs at most one command per frame however fast events arrive;
+//! - two-finger scroll pans, pinch and ⌘-scroll zoom around the pointer,
+//!   space-drag pans with any tool; these move the view at once, never
+//!   animated;
+//! - the view is your actor's viewport in the editor: direct gestures write
+//!   it with `view.set` once per frame, and moves made by commands (zoom to
+//!   fit, follow, zoom to selection) arrive as actor changes and animate
+//!   over `--duration-3`.
 
-use std::{collections::HashMap, rc::Rc};
+use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Bounds, Context, EventEmitter, FocusHandle, Focusable, IntoElement, PinchEvent, Pixels,
-    Point, ScrollEvent, SharedString, Window, canvas, div, prelude::*,
+    App, Bounds, Context, DispatchPhase, Entity, EventEmitter, FocusHandle, Focusable, Hitbox,
+    HitboxBehavior, IntoElement, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers,
+    ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent,
+    Pixels, Point as ScreenPoint, ScrollEvent, Subscription, Window, canvas, div, prelude::*,
+};
+use misketch_core::NodeId;
+use misketch_editor::commands::{
+    SelectionChildren, SelectionParent, SelectionSet, ViewFollow, ViewSet, ViewZoomToFit,
 };
 
 use crate::{
-    actor::{Actor, ActorCursor, CursorGlide, NameTag, SelectionOutline},
-    seams::{CanvasContent, Presence, Viewport},
+    actor::Actor,
+    canvas::{
+        grid::PixelGrid,
+        overlay::Overlay,
+        presence::Presence,
+        selection_box::SelectionBox,
+        tiles::TileLayer,
+        titles::FrameTitles,
+        tools::{self, HandTool, Pointer, Requests, TextEditing, Tool, ToolContext, ToolView},
+        viewport::{Projection, View, ViewMotion},
+    },
+    components::text_input,
+    keymap::RunCommand,
+    seams,
+    session::{Session, SessionEvent},
     theme::{Theme, metrics},
+    toolbar::Tool as ToolKind,
 };
 
 /// How much one pixel of vertical ⌘-scroll changes the zoom, as a factor
 /// exponent: scrolling 200px doubles or halves it.
-const SCROLL_ZOOM_RATE: f32 = std::f32::consts::LN_2 / 200.;
+const SCROLL_ZOOM_RATE: f64 = std::f64::consts::LN_2 / 200.;
+/// How many frames the paint statistics cover.
+const STATS_WINDOW: usize = 60;
 
-/// What the canvas region tells its owner.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// What the canvas tells its owner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CanvasEvent {
-    /// The viewport moved or zoomed (the zoom label follows it).
-    ViewportChanged(Viewport),
+    /// A creation tool finished its shape: the toolbar returns to move.
+    ToolFinished,
 }
 
-/// The canvas region's view: viewport, content, presence and follow mode.
+/// The canvas region's view. See the module documentation.
 pub struct CanvasView {
+    session: Entity<Session>,
     focus_handle: FocusHandle,
-    content: Rc<dyn CanvasContent>,
-    viewport: Viewport,
-    bounds: Bounds<Pixels>,
-    presence: Vec<Presence>,
-    glides: HashMap<SharedString, CursorGlide>,
-    following: Option<Actor>,
+    /// The view shown when no animation runs.
+    view: View,
+    motion: Option<ViewMotion>,
+    /// The view the editor last held for you, to tell your own writes from
+    /// moves made by commands.
+    written: Option<View>,
+    page: NodeId,
+    following: bool,
+    region: Bounds<Pixels>,
+    scale_factor: f32,
+    tool_kind: ToolKind,
+    tool: Box<dyn Tool>,
+    editing: Option<TextEditing>,
+    /// The hand borrowed by space-drag or the middle button.
+    hand: Option<HandTool>,
+    space_held: bool,
+    pointer: Option<Pointer>,
+    move_pending: bool,
+    view_dirty: bool,
+    tiles: TileLayer,
+    grid: PixelGrid,
+    titles: FrameTitles,
+    presence: Presence,
+    list_hover: Option<NodeId>,
+    stats: PaintStats,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl EventEmitter<CanvasEvent> for CanvasView {}
@@ -48,143 +100,765 @@ impl Focusable for CanvasView {
 }
 
 impl CanvasView {
-    /// A canvas drawing `content` at 100%.
-    pub fn new(content: Rc<dyn CanvasContent>, cx: &mut Context<Self>) -> Self {
-        Self {
+    /// The canvas of `session`, showing your actor's page and viewport.
+    pub fn new(session: Entity<Session>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let subscription = cx.subscribe(&session, |this, session, event: &SessionEvent, cx| {
+            match event {
+                SessionEvent::Actor(_) => this.follow_editor(&session, cx),
+                SessionEvent::Pixels
+                | SessionEvent::Document
+                | SessionEvent::Selection(_)
+                | SessionEvent::History => {}
+                SessionEvent::Host(_) | SessionEvent::Saved => return,
+            }
+            cx.notify();
+        });
+        let page = {
+            let editor = session.read(cx).editor();
+            editor
+                .actor(editor.you())
+                .map_or_else(|| editor.document().pages()[0], |you| you.page)
+        };
+        let mut this = Self {
+            session: session.clone(),
             focus_handle: cx.focus_handle(),
-            content,
-            viewport: Viewport::default(),
-            bounds: Bounds::default(),
-            presence: Vec::new(),
-            glides: HashMap::new(),
-            following: None,
+            view: View {
+                center: Default::default(),
+                zoom: 1.0,
+            },
+            motion: None,
+            written: None,
+            page,
+            following: false,
+            region: Bounds::default(),
+            scale_factor: 1.,
+            tool_kind: ToolKind::Move,
+            tool: tools::for_toolbar(ToolKind::Move),
+            editing: None,
+            hand: None,
+            space_held: false,
+            pointer: None,
+            move_pending: false,
+            view_dirty: false,
+            tiles: TileLayer::default(),
+            grid: PixelGrid::default(),
+            titles: FrameTitles::default(),
+            presence: Presence::default(),
+            list_hover: None,
+            stats: PaintStats::default(),
+            _subscriptions: vec![subscription],
+        };
+        #[cfg(debug_assertions)]
+        crate::canvas::demo::populate(&session, cx);
+        this.follow_editor(&session, cx);
+        this
+    }
+
+    /// Switches to the toolbar's `tool`. Ends text editing.
+    pub fn set_tool(&mut self, tool: ToolKind, cx: &mut Context<Self>) {
+        if tool == self.tool_kind && self.editing.is_none() {
+            return;
         }
-    }
-
-    /// The current viewport.
-    pub fn viewport(&self) -> Viewport {
-        self.viewport
-    }
-
-    /// Zooms to `zoom` around the region's center (zoom commands).
-    pub fn zoom_to(&mut self, zoom: f32, cx: &mut Context<Self>) {
-        let center = Point::new(self.bounds.size.width / 2., self.bounds.size.height / 2.);
-        self.set_viewport(self.viewport.zoomed_at(zoom, center), cx);
-    }
-
-    /// Returns to 100% with the document origin at the region's corner.
-    pub fn reset_view(&mut self, cx: &mut Context<Self>) {
-        self.set_viewport(Viewport::default(), cx);
-    }
-
-    /// Shows other actors. Cursors that moved glide to their new position.
-    pub fn set_presence(&mut self, presence: Vec<Presence>, cx: &mut Context<Self>) {
-        for actor in &presence {
-            let target = actor.cursor;
-            self.glides
-                .entry(actor.actor.name.clone())
-                .and_modify(|glide| {
-                    if glide.target() != target {
-                        glide.travel_to(target, cx);
-                    }
-                })
-                .or_insert_with(|| CursorGlide::at(target));
-        }
-        self.glides
-            .retain(|name, _| presence.iter().any(|actor| actor.actor.name == *name));
-        self.presence = presence;
+        self.with_tool(cx, |canvas, tcx| {
+            if let Some(mut editing) = canvas.editing.take() {
+                editing.end(tcx);
+            }
+            canvas.tool.cancel(tcx);
+        });
+        self.tool_kind = tool;
+        self.tool = tools::for_toolbar(tool);
         cx.notify();
     }
 
-    /// Frames the viewport in `actor`'s color while following them, or stops
-    /// following with `None`.
-    pub fn follow(&mut self, actor: Option<Actor>, cx: &mut Context<Self>) {
-        self.following = actor;
-        cx.notify();
-    }
-
-    /// Whether an actor is being followed.
-    pub fn is_following(&self) -> bool {
-        self.following.is_some()
-    }
-
-    fn set_viewport(&mut self, viewport: Viewport, cx: &mut Context<Self>) {
-        if viewport != self.viewport {
-            self.viewport = viewport;
-            cx.emit(CanvasEvent::ViewportChanged(viewport));
+    /// Outlines `layer` as hovered (the layer list's hover), or nothing.
+    #[expect(dead_code, reason = "the layer list's hover is wired by the workspace")]
+    pub fn set_hovered_layer(&mut self, layer: Option<NodeId>, cx: &mut Context<Self>) {
+        if self.list_hover != layer {
+            self.list_hover = layer;
             cx.notify();
         }
     }
 
-    fn on_scroll(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let delta = event.delta.pixel_delta(window.line_height());
-        if event.modifiers.platform || event.modifiers.control {
-            let anchor = event.position - self.bounds.origin;
-            let zoom = self.viewport.zoom * (f32::from(delta.y) * SCROLL_ZOOM_RATE).exp();
-            self.set_viewport(self.viewport.zoomed_at(zoom, anchor), cx);
-        } else {
-            self.set_viewport(self.viewport.panned(delta), cx);
+    /// The current view as the shell's zoom label reads it.
+    pub fn viewport(&self) -> seams::Viewport {
+        seams::Viewport {
+            zoom: self.current_view().zoom as f32,
+            offset: Default::default(),
         }
     }
 
-    fn on_pinch(&mut self, event: &PinchEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let anchor = event.position - self.bounds.origin;
-        let zoom = self.viewport.zoom * (1. + event.delta);
-        self.set_viewport(self.viewport.zoomed_at(zoom, anchor), cx);
+    /// Zooms to `zoom` around the region's center, animated.
+    pub fn zoom_to(&mut self, zoom: f32, cx: &mut Context<Self>) {
+        let size = self.region.size;
+        let center = gpui::point(size.width / 2., size.height / 2.);
+        let target = self.current_view().zoomed_at(f64::from(zoom), center, size);
+        self.animate_to(target, cx);
+        self.view_dirty = true;
+        self.written = None;
+        self.flush_view(cx);
+    }
+
+    /// Zooms to fit the page's content.
+    pub fn reset_view(&mut self, cx: &mut Context<Self>) {
+        self.session.update(cx, |session, cx| {
+            let _ = session.run(ViewZoomToFit {}, cx);
+        });
+    }
+
+    /// Follows `actor`'s viewport (matched by name), or stops following
+    /// with `None`.
+    pub fn follow(&mut self, actor: Option<Actor>, cx: &mut Context<Self>) {
+        let leader = actor.and_then(|actor| {
+            let editor = self.session.read(cx).editor();
+            editor
+                .actors()
+                .find(|candidate| {
+                    candidate.name == actor.name.as_ref() && candidate.id != editor.you()
+                })
+                .map(|candidate| candidate.id)
+        });
+        self.session.update(cx, |session, cx| {
+            let _ = session.run(ViewFollow { actor: leader }, cx);
+        });
+    }
+
+    /// Whether you follow another actor.
+    pub fn is_following(&self) -> bool {
+        self.following
+    }
+
+    fn current_view(&self) -> View {
+        self.motion.map_or(self.view, |motion| motion.current())
+    }
+
+    fn projection(&self) -> Projection {
+        let page = self.page;
+        Projection::new(page, self.current_view(), self.region, self.scale_factor)
+    }
+
+    /// Picks up changes to your actor made by commands: page switches cut,
+    /// viewport moves animate. Also follows other actors' cursors.
+    fn follow_editor(&mut self, session: &Entity<Session>, cx: &mut Context<Self>) {
+        let editor = session.read(cx).editor();
+        self.presence.update(editor, cx);
+        let Some(you) = editor.actor(editor.you()) else {
+            return;
+        };
+        let target = View::of(&you.viewport);
+        let page = you.page;
+        self.following = you.following.is_some();
+        if self.page != page || self.written.is_none() {
+            self.page = page;
+            self.view = target;
+            self.motion = None;
+            self.written = Some(target);
+            return;
+        }
+        let moved = self
+            .written
+            .is_none_or(|written| !same_view(written, target));
+        if moved {
+            self.written = Some(target);
+            self.animate_to(target, cx);
+        }
+    }
+
+    fn animate_to(&mut self, target: View, cx: &mut Context<Self>) {
+        let duration = Theme::of(cx).duration(ViewMotion::DURATION);
+        self.motion = Some(ViewMotion::new(self.current_view(), target, duration));
+        self.view = target;
+        cx.notify();
+    }
+
+    /// Moves the view at once (direct manipulation) and writes it to the
+    /// editor on the next frame.
+    fn set_view_now(&mut self, view: View, window: &mut Window, cx: &mut Context<Self>) {
+        self.motion = None;
+        self.view = view;
+        self.view_dirty = true;
+        self.schedule_flush(window, cx);
+        cx.notify();
+    }
+
+    fn schedule_flush(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.move_pending {
+            return;
+        }
+        self.move_pending = true;
+        let entity = cx.entity().downgrade();
+        window.on_next_frame(move |_, cx| {
+            let _ = entity.update(cx, |this, cx| this.flush(cx));
+        });
+    }
+
+    /// Once per frame: hands the latest pointer to the tool and writes the
+    /// view to the editor.
+    fn flush(&mut self, cx: &mut Context<Self>) {
+        self.move_pending = false;
+        if let Some(pointer) = self.pointer {
+            let started = Instant::now();
+            self.with_tool(cx, |canvas, tcx| canvas.active_tool().moved(&pointer, tcx));
+            self.stats.record_input(started.elapsed());
+        }
+        self.flush_view(cx);
+        cx.notify();
+    }
+
+    fn flush_view(&mut self, cx: &mut Context<Self>) {
+        if !self.view_dirty || self.region.size.width <= Pixels::ZERO {
+            return;
+        }
+        self.view_dirty = false;
+        let viewport =
+            Projection::new(self.page, self.view, self.region, self.scale_factor).actor_viewport();
+        self.written = Some(self.view);
+        self.session.update(cx, |session, cx| {
+            let _ = session.run(
+                ViewSet {
+                    x: Some(viewport.center.x),
+                    y: Some(viewport.center.y),
+                    zoom: Some(viewport.zoom),
+                    screen_width: Some(viewport.size.width),
+                    screen_height: Some(viewport.size.height),
+                },
+                cx,
+            );
+        });
+    }
+
+    fn active_tool(&mut self) -> &mut dyn Tool {
+        if let Some(hand) = &mut self.hand {
+            hand
+        } else if let Some(editing) = &mut self.editing {
+            editing
+        } else {
+            self.tool.as_mut()
+        }
+    }
+
+    /// Runs `work` with a tool context, then carries out what the tool
+    /// asked for.
+    fn with_tool(
+        &mut self,
+        cx: &mut Context<Self>,
+        work: impl FnOnce(&mut Self, &mut ToolContext),
+    ) {
+        let session = self.session.clone();
+        let projection = self.projection();
+        let mut requests = Requests::default();
+        {
+            let mut tool_cx = ToolContext::new(&session, projection, &mut requests, cx);
+            work(self, &mut tool_cx);
+        }
+        self.carry_out(requests, cx);
+    }
+
+    fn carry_out(&mut self, requests: Requests, cx: &mut Context<Self>) {
+        if let Some(view) = requests.view {
+            self.motion = None;
+            self.view = view;
+            self.view_dirty = true;
+        }
+        if (requests.stop_editing || requests.edit_text.is_some())
+            && let Some(mut editing) = self.editing.take()
+        {
+            let layer = editing.layer();
+            self.with_tool(cx, |_, tcx| editing.end(tcx));
+            if requests.edit_text.is_none() {
+                self.session.update(cx, |session, cx| {
+                    let _ = session.run(
+                        SelectionSet {
+                            layers: vec![layer],
+                        },
+                        cx,
+                    );
+                });
+            }
+        }
+        if let Some(layer) = requests.edit_text {
+            let document = self.session.read(cx).editor().document();
+            self.editing = Some(TextEditing::new(layer, document));
+            if self.tool_kind != ToolKind::Move {
+                cx.emit(CanvasEvent::ToolFinished);
+                self.tool_kind = ToolKind::Move;
+                self.tool = tools::for_toolbar(ToolKind::Move);
+            }
+        }
+        if requests.finished {
+            self.tool_kind = ToolKind::Move;
+            self.tool = tools::for_toolbar(ToolKind::Move);
+            cx.emit(CanvasEvent::ToolFinished);
+        }
+        cx.notify();
+    }
+
+    fn pointer_at(
+        &self,
+        position: ScreenPoint<Pixels>,
+        modifiers: Modifiers,
+        clicks: usize,
+    ) -> Pointer {
+        Pointer {
+            position,
+            page: self.projection().to_page(position),
+            modifiers,
+            clicks,
+        }
+    }
+
+    fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus_handle, cx);
+        let mut pointer = self.pointer_at(event.position, event.modifiers, event.click_count);
+        self.pointer = Some(pointer);
+        if event.button == MouseButton::Middle || (self.space_held && self.editing.is_none()) {
+            let mut hand = HandTool::default();
+            self.with_tool(cx, |_, tcx| hand.press(&pointer, tcx));
+            self.hand = Some(hand);
+            return;
+        }
+        if event.button != MouseButton::Left {
+            return;
+        }
+        if self.editing.is_none()
+            && self.tool_kind == ToolKind::Move
+            && let Some(frame) = self.titles.at(event.position)
+        {
+            if event.click_count >= 2 {
+                self.rename_frame(frame, window, cx);
+                return;
+            }
+            // A press on a title grabs the frame as if pressed inside it.
+            self.session.update(cx, |session, cx| {
+                let _ = session.run(
+                    SelectionSet {
+                        layers: vec![frame],
+                    },
+                    cx,
+                );
+            });
+            let document = self.session.read(cx).editor().document();
+            let corner = document.world_bounds(frame).origin();
+            pointer.page = corner + misketch_core::geometry::Vec2::new(0.5, 0.5);
+            pointer.clicks = 1;
+        }
+        self.with_tool(cx, |canvas, tcx| canvas.active_tool().press(&pointer, tcx));
+    }
+
+    fn mouse_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let clicks = self.pointer.map_or(1, |pointer| pointer.clicks);
+        self.pointer = Some(self.pointer_at(event.position, event.modifiers, clicks));
+        self.schedule_flush(window, cx);
+    }
+
+    fn mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let pointer = self.pointer_at(event.position, event.modifiers, event.click_count);
+        self.pointer = Some(pointer);
+        if let Some(mut hand) = self.hand.take() {
+            self.with_tool(cx, |_, tcx| {
+                hand.moved(&pointer, tcx);
+                hand.release(&pointer, tcx);
+            });
+            return;
+        }
+        if event.button != MouseButton::Left {
+            return;
+        }
+        self.with_tool(cx, |canvas, tcx| {
+            let tool = canvas.active_tool();
+            tool.moved(&pointer, tcx);
+            tool.release(&pointer, tcx);
+        });
+    }
+
+    fn scroll(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let delta = event.delta.pixel_delta(window.line_height());
+        let view = self.current_view();
+        let view = if event.modifiers.platform || event.modifiers.control {
+            let anchor = event.position - self.region.origin;
+            let zoom = view.zoom * (f64::from(delta.y) * SCROLL_ZOOM_RATE).exp();
+            view.zoomed_at(zoom, anchor, self.region.size)
+        } else {
+            view.panned(delta)
+        };
+        self.set_view_now(view, window, cx);
+        if let Some(pointer) = &mut self.pointer {
+            pointer.page = Projection::new(self.page, view, self.region, self.scale_factor)
+                .to_page(pointer.position);
+        }
+    }
+
+    fn pinch(&mut self, event: &PinchEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let anchor = event.position - self.region.origin;
+        let view = self.current_view();
+        let view = view.zoomed_at(
+            view.zoom * f64::from(1. + event.delta),
+            anchor,
+            self.region.size,
+        );
+        self.set_view_now(view, window, cx);
+    }
+
+    fn modifiers_changed(
+        &mut self,
+        event: &ModifiersChangedEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(pointer) = &mut self.pointer
+            && pointer.modifiers != event.modifiers
+        {
+            pointer.modifiers = event.modifiers;
+            self.schedule_flush(window, cx);
+        }
+    }
+
+    fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.editing.is_some() {
+            let keystroke = event.keystroke.clone();
+            let mut handled = false;
+            self.with_tool(cx, |canvas, tcx| {
+                handled = canvas.active_tool().key(&keystroke, tcx);
+            });
+            if handled {
+                cx.stop_propagation();
+            }
+            return;
+        }
+        if event.keystroke.key == "space" && !event.is_held {
+            self.space_held = true;
+            cx.notify();
+        }
+    }
+
+    fn key_up(&mut self, event: &KeyUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.key == "space" {
+            self.space_held = false;
+            cx.notify();
+        }
+    }
+
+    /// Commands bound to keys reach the canvas before the workspace runs
+    /// them: the canvas takes the ones that mean something else here.
+    fn command(&mut self, action: &RunCommand, window: &mut Window, cx: &mut Context<Self>) {
+        let id = action.id.as_ref();
+        if self.editing.is_some() {
+            let key = match id {
+                "clipboard.copy" => Some("c"),
+                "clipboard.cut" => Some("x"),
+                "clipboard.paste" => Some("v"),
+                "selection.all" => Some("a"),
+                _ => None,
+            };
+            if let Some(key) = key {
+                let keystroke = Keystroke {
+                    modifiers: Modifiers::secondary_key(cx),
+                    key: key.into(),
+                    key_char: None,
+                };
+                self.with_tool(cx, |canvas, tcx| {
+                    canvas.active_tool().key(&keystroke, tcx);
+                });
+                return;
+            }
+        }
+        match id {
+            "selection.clear" | "view.stop_following" => {
+                let mut cancelled = false;
+                self.with_tool(cx, |canvas, tcx| {
+                    cancelled = canvas.active_tool().cancel(tcx)
+                });
+                if cancelled {
+                    return;
+                }
+                if self.following {
+                    self.follow(None, cx);
+                    return;
+                }
+                if self.step_out(cx) {
+                    return;
+                }
+                cx.propagate();
+            }
+            "selection.children" => {
+                let text = {
+                    let editor = self.session.read(cx).editor();
+                    let selection = editor
+                        .actor(editor.you())
+                        .map(|actor| actor.selection.clone());
+                    match selection.as_deref() {
+                        Some([single]) if tools::is_text(editor.document(), *single) => {
+                            Some(*single)
+                        }
+                        _ => None,
+                    }
+                };
+                match text {
+                    Some(layer) => self.carry_out(
+                        Requests {
+                            edit_text: Some(layer),
+                            ..Requests::default()
+                        },
+                        cx,
+                    ),
+                    None => {
+                        self.session.update(cx, |session, cx| {
+                            let _ = session.run(SelectionChildren::default(), cx);
+                        });
+                    }
+                }
+            }
+            _ => {
+                let _ = window;
+                cx.propagate();
+            }
+        }
+    }
+
+    /// Esc with a nested selection selects its parent. Returns whether it
+    /// did.
+    fn step_out(&mut self, cx: &mut Context<Self>) -> bool {
+        let nested = {
+            let editor = self.session.read(cx).editor();
+            let document = editor.document();
+            editor.actor(editor.you()).is_some_and(|actor| {
+                actor
+                    .selection
+                    .first()
+                    .and_then(|first| document.parent(*first))
+                    .is_some_and(|parent| parent != actor.page)
+            })
+        };
+        if nested {
+            self.session.update(cx, |session, cx| {
+                let _ = session.run(SelectionParent::default(), cx);
+            });
+        }
+        nested
+    }
+
+    /// Renames a frame from its title. In-place title editing is not built
+    /// yet; the command bar's rename (`layer.rename`) covers it meanwhile.
+    fn rename_frame(&mut self, frame: NodeId, _: &mut Window, cx: &mut Context<Self>) {
+        self.session.update(cx, |session, cx| {
+            let _ = session.run(
+                SelectionSet {
+                    layers: vec![frame],
+                },
+                cx,
+            );
+        });
+    }
+
+    /// Paints pixels, grid, titles and overlay, and registers input
+    /// listeners. Runs once per frame.
+    fn paint_canvas(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        hitbox: Hitbox,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let started = Instant::now();
+        let scale_factor = window.scale_factor();
+        if bounds != self.region || scale_factor != self.scale_factor {
+            self.region = bounds;
+            self.scale_factor = scale_factor;
+            self.view_dirty = true;
+            self.schedule_flush(window, cx);
+        }
+        if let Some(motion) = self.motion {
+            if motion.is_finished() {
+                self.motion = None;
+            } else {
+                window.request_animation_frame();
+            }
+        }
+        if self.presence.is_moving() {
+            window.request_animation_frame();
+        }
+        let projection = self.projection();
+        let frame = self.session.update(cx, |session, _| {
+            session.frame(&projection.render_viewport())
+        });
+        window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
+            self.tiles.paint(&frame, &projection, window);
+            let rule = Theme::of(cx).colors().rule;
+            self.grid.paint(&projection, rule, window);
+            let session = self.session.read(cx);
+            let editor = session.editor();
+            let document = editor.document().clone();
+            let overlay = self.overlay(&projection, cx);
+            self.titles.paint(&document, &projection, None, window, cx);
+            overlay.paint(&projection, window, cx);
+        });
+
+        let cursor = if self.hand.is_some() || (self.space_held && self.editing.is_none()) {
+            if self.hand.as_ref().is_some_and(|hand| hand.is_busy()) {
+                gpui::CursorStyle::ClosedHand
+            } else {
+                gpui::CursorStyle::OpenHand
+            }
+        } else {
+            let editor = self.session.read(cx).editor();
+            let view = ToolView {
+                editor,
+                projection: &projection,
+                pointer: self.pointer,
+            };
+            match &self.editing {
+                Some(editing) => editing.cursor(&view),
+                None => self.tool.cursor(&view),
+            }
+        };
+        window.set_cursor_style(cursor, &hitbox);
+        self.listen(hitbox, window, cx);
+        self.stats.record(started.elapsed(), self.tiles.len());
+    }
+
+    fn overlay(&self, projection: &Projection, cx: &App) -> Overlay {
+        let editor = self.session.read(cx).editor();
+        let document = editor.document();
+        let view = ToolView {
+            editor,
+            projection,
+            pointer: self
+                .pointer
+                .filter(|pointer| self.region.contains(&pointer.position)),
+        };
+        let selection = view.selection();
+        let mut overlay = Overlay {
+            selection: SelectionBox::of(document, selection),
+            members: if selection.len() > 1 {
+                selection
+                    .iter()
+                    .filter_map(|layer| SelectionBox::of(document, &[*layer]))
+                    .map(|bounds| bounds.corners())
+                    .collect()
+            } else {
+                Vec::new()
+            },
+            ..Overlay::default()
+        };
+        if let Some(layer) = self.list_hover
+            && let Some(bounds) = SelectionBox::of(document, &[layer])
+        {
+            overlay.hover.push(bounds.corners());
+        }
+        match &self.editing {
+            Some(editing) => editing.overlay(&mut overlay, &view),
+            None if self.hand.is_none() => self.tool.overlay(&mut overlay, &view),
+            None => {}
+        }
+        overlay
+    }
+
+    /// Registers this frame's input listeners. Moves and releases are heard
+    /// anywhere in the window while a gesture is in progress, so a drag
+    /// that leaves the canvas still ends.
+    fn listen(&mut self, hitbox: Hitbox, window: &mut Window, cx: &mut Context<Self>) {
+        let entity = cx.entity().downgrade();
+        let down_hitbox = hitbox.clone();
+        let target = entity.clone();
+        window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+            if phase == DispatchPhase::Bubble && down_hitbox.is_hovered(window) {
+                let _ = target.update(cx, |this, cx| this.mouse_down(event, window, cx));
+            }
+        });
+        let move_hitbox = hitbox.clone();
+        let target = entity.clone();
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+            if phase != DispatchPhase::Bubble {
+                return;
+            }
+            let hovered = move_hitbox.is_hovered(window);
+            let _ = target.update(cx, |this, cx| {
+                if hovered || this.is_busy() {
+                    this.mouse_move(event, window, cx);
+                } else if this.pointer.take().is_some() {
+                    cx.notify();
+                }
+            });
+        });
+        let target = entity.clone();
+        window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+            if phase == DispatchPhase::Bubble {
+                let _ = target.update(cx, |this, cx| {
+                    if this.is_busy() {
+                        this.mouse_up(event, window, cx);
+                    }
+                });
+            }
+        });
+        let scroll_hitbox = hitbox.clone();
+        let target = entity.clone();
+        window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+            if phase == DispatchPhase::Bubble && scroll_hitbox.should_handle_scroll(window) {
+                let _ = target.update(cx, |this, cx| this.scroll(event, window, cx));
+            }
+        });
+        let target = entity.clone();
+        window.on_mouse_event(move |event: &PinchEvent, phase, window, cx| {
+            if phase == DispatchPhase::Bubble && hitbox.is_hovered(window) {
+                let _ = target.update(cx, |this, cx| this.pinch(event, window, cx));
+            }
+        });
+        window.on_modifiers_changed(move |event, window, cx| {
+            let _ = entity.update(cx, |this, cx| this.modifiers_changed(event, window, cx));
+        });
+    }
+
+    fn is_busy(&self) -> bool {
+        self.hand.is_some()
+            || self
+                .editing
+                .as_ref()
+                .is_some_and(|editing| editing.is_busy())
+            || self.tool.is_busy()
     }
 }
 
 impl Render for CanvasView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = *Theme::of(cx).colors();
-        if self.glides.values().any(CursorGlide::is_moving) {
-            window.request_animation_frame();
-        }
-        let viewport = self.viewport;
-        let selections = self.presence.iter().filter_map(|presence| {
-            let (bounds, mode) = presence.selection?;
-            Some(SelectionOutline::new(
-                &presence.actor,
-                viewport.bounds_to_region(bounds),
-                mode,
+        let entity = cx.entity();
+        let projection = self.projection();
+        let editor = self.session.read(cx).editor();
+        let presence = self.presence.elements(editor, &projection);
+        let following = editor.actor(editor.you()).and_then(|you| {
+            let leader = editor.actor(you.following?)?;
+            Some(crate::canvas::presence::shown_actor(
+                leader.kind,
+                &leader.name,
+                leader.color,
             ))
         });
-        let cursors = self.presence.iter().map(|presence| {
-            let position = self
-                .glides
-                .get(&presence.actor.name)
-                .map(CursorGlide::position)
-                .unwrap_or(presence.cursor);
-            ActorCursor::new(&presence.actor, viewport.to_region(position))
-                .status(presence.status.clone())
-                .idle(presence.idle)
-        });
-        let entity = cx.entity();
+        let _ = window;
         div()
             .id("canvas")
+            .key_context("Canvas")
+            .when(self.editing.is_some(), |this| {
+                this.key_context(text_input::KEY_CONTEXT)
+            })
             .track_focus(&self.focus_handle)
             .relative()
             .size_full()
             .overflow_hidden()
             .bg(colors.canvas)
-            .on_mouse_down(
-                gpui::MouseButton::Left,
-                cx.listener(|this, _, window, cx| window.focus(&this.focus_handle, cx)),
-            )
-            .on_scroll(cx.listener(Self::on_scroll))
-            .on_pinch(cx.listener(Self::on_pinch))
+            .on_key_down(cx.listener(Self::key_down))
+            .on_key_up(cx.listener(Self::key_up))
+            .on_action(cx.listener(Self::command))
             .child(
                 canvas(
-                    move |bounds, _, cx| entity.update(cx, |view, _| view.bounds = bounds),
-                    |_, _, _, _| {},
+                    |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+                    move |bounds, hitbox, window, cx| {
+                        entity.update(cx, |view, cx| view.paint_canvas(bounds, hitbox, window, cx))
+                    },
                 )
                 .absolute()
                 .size_full(),
             )
-            .child(self.content.render(&viewport, window, cx))
-            .children(selections)
-            .children(cursors)
-            .when_some(self.following.clone(), |this, actor| {
+            .children(presence)
+            .when_some(following, |this, actor| {
                 this.child(
                     div()
                         .absolute()
@@ -193,11 +867,65 @@ impl Render for CanvasView {
                         .border_color(actor.fill())
                         .child(
                             div().absolute().top_0().left_0().child(
-                                NameTag::new(&actor)
+                                crate::actor::NameTag::new(&actor)
                                     .text(format!("following {} · esc to stop", actor.name)),
                             ),
                         ),
                 )
             })
+    }
+}
+
+/// Whether two views are the same up to rounding in the editor.
+fn same_view(a: View, b: View) -> bool {
+    (a.zoom - b.zoom).abs() < 1e-9 && (a.center - b.center).hypot() < 1e-6
+}
+
+/// What the canvas costs per frame, printed every 60 frames when
+/// `MISKETCH_CANVAS_STATS` is set: its own painting, and the input work of
+/// a frame (the tool's update and the commands it runs).
+#[derive(Default)]
+struct PaintStats {
+    paint: Vec<Duration>,
+    input: Vec<Duration>,
+}
+
+impl PaintStats {
+    fn enabled() -> bool {
+        std::env::var_os("MISKETCH_CANVAS_STATS").is_some()
+    }
+
+    fn record_input(&mut self, cost: Duration) {
+        if Self::enabled() {
+            self.input.push(cost);
+        }
+    }
+
+    fn record(&mut self, cost: Duration, tiles: usize) {
+        if !Self::enabled() {
+            return;
+        }
+        self.paint.push(cost);
+        if self.paint.len() < STATS_WINDOW {
+            return;
+        }
+        let summary = |samples: &[Duration]| {
+            let total: Duration = samples.iter().sum();
+            let worst = samples.iter().max().copied().unwrap_or_default();
+            let average = total.as_secs_f64() * 1e6 / samples.len().max(1) as f64;
+            format!(
+                "avg {average:.0}µs worst {:.0}µs",
+                worst.as_secs_f64() * 1e6
+            )
+        };
+        eprintln!(
+            "misketch canvas: paint {} ({} frames, {tiles} tiles); input {} ({} updates)",
+            summary(&self.paint),
+            self.paint.len(),
+            summary(&self.input),
+            self.input.len(),
+        );
+        self.paint.clear();
+        self.input.clear();
     }
 }

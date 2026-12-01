@@ -5,7 +5,7 @@
 //! from. [`crate::placeholder`] provides fake data until the real crates are
 //! wired in.
 
-use gpui::{AnyElement, App, Bounds, Hsla, Pixels, Point, SharedString, Window};
+use gpui::{App, Hsla, Pixels, Point, SharedString, Window};
 
 use crate::{actor::Actor, components::field::FieldLabel, icons::Icon};
 
@@ -210,22 +210,6 @@ pub struct RecentProject {
     pub path: SharedString,
 }
 
-/// What another actor is doing on the canvas right now.
-#[derive(Clone, Debug)]
-pub struct Presence {
-    /// The actor.
-    pub actor: Actor,
-    /// Where their cursor points, in document coordinates.
-    pub cursor: Point<Pixels>,
-    /// Their selection or the layers they are reading, in document
-    /// coordinates.
-    pub selection: Option<(Bounds<Pixels>, crate::actor::SelectionMode)>,
-    /// Status line (`reading 12 layers`).
-    pub status: Option<SharedString>,
-    /// Whether they are idle (cursor parked at 60%).
-    pub idle: bool,
-}
-
 /// What part of the document the canvas region shows: a zoom (1.0 = 100%)
 /// and where the document origin sits in the region, in region pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -243,53 +227,4 @@ impl Default for Viewport {
             offset: Point::default(),
         }
     }
-}
-
-impl Viewport {
-    /// The smallest zoom (1%).
-    pub const MIN_ZOOM: f32 = 0.01;
-    /// The largest zoom (25600%).
-    pub const MAX_ZOOM: f32 = 256.;
-
-    /// Where a document point appears in the canvas region.
-    pub fn to_region(self, point: Point<Pixels>) -> Point<Pixels> {
-        self.offset + point * self.zoom
-    }
-
-    /// Where document bounds appear in the canvas region.
-    pub fn bounds_to_region(self, bounds: Bounds<Pixels>) -> Bounds<Pixels> {
-        let size = gpui::size(
-            bounds.size.width * self.zoom,
-            bounds.size.height * self.zoom,
-        );
-        Bounds::new(self.to_region(bounds.origin), size)
-    }
-
-    /// This viewport zoomed to `zoom` (clamped), keeping the document point
-    /// under `anchor` (region pixels) where it is, as pinching does.
-    pub fn zoomed_at(&self, zoom: f32, anchor: Point<Pixels>) -> Self {
-        let zoom = zoom.clamp(Self::MIN_ZOOM, Self::MAX_ZOOM);
-        Self {
-            zoom,
-            offset: anchor - (anchor - self.offset) * (zoom / self.zoom),
-        }
-    }
-
-    /// This viewport moved by `delta` region pixels (two-finger pan).
-    pub fn panned(&self, delta: Point<Pixels>) -> Self {
-        Self {
-            zoom: self.zoom,
-            offset: self.offset + delta,
-        }
-    }
-}
-
-/// The canvas region's content: the renderer's tiles and the editor's
-/// overlays (your selection, handles, guides) go here. The canvas region
-/// owns the viewport and turns trackpad gestures into it (two-finger pan,
-/// pinch and ⌘-scroll zoom around the pointer).
-pub trait CanvasContent {
-    /// Builds the canvas pixels for `viewport`. Called every frame the region
-    /// is drawn; draw overlays at a constant screen size.
-    fn render(&self, viewport: &Viewport, window: &mut Window, cx: &mut App) -> AnyElement;
 }

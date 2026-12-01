@@ -38,7 +38,7 @@ use crate::{
     components::{ButtonKind, Dialog, Menu, MenuSlot, PanelSection, Splitter},
     keymap::{self, RunCommand},
     menu_bar,
-    placeholder::{self, PlaceholderCanvas, PlaceholderCommands},
+    placeholder::{self, PlaceholderCommands},
     seams::{CommandInfo, CommandSource, Layer, LayerAction},
     theme::{AppearancePreference, Theme, ThemeStyled, metrics, motion},
     toolbar::{Tool, Toolbar},
@@ -180,9 +180,12 @@ impl Workspace {
             },
         )
         .detach();
-        let canvas = cx.new(|cx| CanvasView::new(Rc::new(PlaceholderCanvas), cx));
-        cx.subscribe(&canvas, |_, _, _: &CanvasEvent, cx| cx.notify())
-            .detach();
+        let session = local_session(cx);
+        let canvas = cx.new(|cx| CanvasView::new(session, window, cx));
+        cx.subscribe(&canvas, |this, _, event: &CanvasEvent, cx| match event {
+            CanvasEvent::ToolFinished => this.select_tool(Tool::Move, cx),
+        })
+        .detach();
 
         let document = placeholder::layers();
         layers.update(cx, |panel, cx| {
@@ -197,9 +200,6 @@ impl Workspace {
         });
         thread.update(cx, |panel, cx| {
             panel.set_messages(placeholder::thread(), cx)
-        });
-        canvas.update(cx, |canvas, cx| {
-            canvas.set_presence(placeholder::presence(), cx)
         });
 
         commands::bind_shortcuts(source.commands(cx), cx);
@@ -300,6 +300,8 @@ impl Workspace {
             .retain(|remembered| remembered.name() != tool.name());
         self.remembered_tools.push(self.tool);
         self.tool = tool;
+        self.canvas
+            .update(cx, |canvas, cx| canvas.set_tool(tool, cx));
         cx.notify();
     }
 
@@ -817,4 +819,15 @@ impl Render for Workspace {
             )
             .children(self.dialog.as_ref().map(|(dialog, _)| dialog.clone()))
     }
+}
+
+/// The session the canvas shows until project windows open real projects:
+/// the folder given on the command line, or a scratch project.
+fn local_session(cx: &mut App) -> gpui::Entity<crate::session::Session> {
+    let folder = std::env::args()
+        .skip(1)
+        .find(|argument| !argument.starts_with("--"))
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::env::temp_dir().join("misketch-scratch"));
+    crate::session::Session::open(folder, cx).expect("opening the project")
 }
