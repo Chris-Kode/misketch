@@ -117,6 +117,24 @@ pub fn populate(session: &Entity<Session>, cx: &mut App) {
                     cx,
                 );
                 let tiles = created["keys"]["Tiles"].clone();
+                let sticky = created["keys"]["Sticky"].clone();
+                let _ = session.run_json(
+                    "dev_status.set",
+                    json!({ "layers": [card], "status": "ready_for_dev" }),
+                    cx,
+                );
+                let _ = session.run_json(
+                    "annotation.add",
+                    json!({ "layers": [sticky], "text": "Use the warm sticky color for drafts.",
+                        "properties": ["width", "fill"] }),
+                    cx,
+                );
+                let _ = session.run_json(
+                    "effect.add",
+                    json!({ "layers": [board], "effect": { "type": "background_blur", "radius": 12,
+                        "progressive": { "start": [0.5, 0.2], "end": [0.5, 0.8] } } }),
+                    cx,
+                );
                 let _ = session.run_json(
                     "grid.set",
                     json!({ "layers": [tiles], "column_gap": 8, "row_gap": 8,

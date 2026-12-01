@@ -6,6 +6,7 @@
 //! changes. Adding a tool (pen, pencil, comment) is adding a file here that
 //! implements [`Tool`] and a line in [`for_toolbar`].
 
+pub mod blur_ramp;
 mod comment;
 mod connect;
 mod create;

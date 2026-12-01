@@ -35,6 +35,7 @@ use super::assets::DraggedComponent;
 use crate::{
     actor::Actor,
     canvas::{
+        annotations::{self, Annotations, PinRef},
         comments::{self, CommentTarget, PopoverParts},
         grid::PixelGrid,
         import,
@@ -49,6 +50,7 @@ use crate::{
         tools::{
             self, ConnectTool, EditedPaint, Eyedropper, GradientTool, GuideTool, HandTool, Pointer,
             Requests, TextEditing, Tool, ToolContext, ToolView, VectorEditing,
+            blur_ramp::BlurRampTool,
         },
         viewport::{Projection, View, ViewMotion},
     },
@@ -134,6 +136,11 @@ pub struct CanvasView {
     connect: Option<ConnectTool>,
     /// The connection selected on the canvas.
     selected_connection: Option<ConnectionRef>,
+    /// The page's annotations (Dev Mode pins).
+    annotations: Annotations,
+    /// The annotation pin clicked open, and the one under the pointer.
+    open_pin: Option<PinRef>,
+    hovered_pin: Option<PinRef>,
     /// While a frame is dragged by its title: how far pointers are shifted
     /// (page units) so the drag acts as if it began inside the frame.
     title_offset: Option<misketch_core::geometry::Vec2>,
@@ -141,6 +148,8 @@ pub struct CanvasView {
     guide: Option<GuideTool>,
     /// A gradient handle being dragged.
     gradient: Option<GradientTool>,
+    /// A progressive blur's ramp end being dragged.
+    blur_ramp: Option<BlurRampTool>,
     /// The fill whose paint popover is open in the inspector.
     edited_paint: Option<EditedPaint>,
     space_held: bool,
@@ -225,8 +234,12 @@ impl CanvasView {
             connect: None,
             selected_connection: None,
             title_offset: None,
+            annotations: Annotations::default(),
+            open_pin: None,
+            hovered_pin: None,
             guide: None,
             gradient: None,
+            blur_ramp: None,
             edited_paint: None,
             space_held: false,
             pointer: None,
@@ -426,6 +439,8 @@ impl CanvasView {
             guide
         } else if let Some(gradient) = &mut self.gradient {
             gradient
+        } else if let Some(ramp) = &mut self.blur_ramp {
+            ramp
         } else if let Some(editing) = &mut self.editing {
             editing
         } else if let Some(vector) = &mut self.vector {
@@ -448,6 +463,8 @@ impl CanvasView {
             guide
         } else if let Some(gradient) = &self.gradient {
             gradient
+        } else if let Some(ramp) = &self.blur_ramp {
+            ramp
         } else if let Some(editing) = &self.editing {
             editing
         } else if let Some(vector) = &self.vector {
@@ -590,6 +607,11 @@ impl CanvasView {
             self.gradient = Some(gradient);
             return;
         }
+        if let Some(mut ramp) = self.grab_blur_ramp(event.position, cx) {
+            self.with_tool(cx, |_, tcx| ramp.press(&pointer, tcx));
+            self.blur_ramp = Some(ramp);
+            return;
+        }
         if let Some(mut guide) = self.grab_guide(event.position, cx) {
             self.with_tool(cx, |_, tcx| guide.press(&pointer, tcx));
             self.guide = Some(guide);
@@ -649,6 +671,13 @@ impl CanvasView {
             self.with_tool(cx, |_, tcx| {
                 gradient.moved(&pointer, tcx);
                 gradient.release(&pointer, tcx);
+            });
+            return;
+        }
+        if let Some(mut ramp) = self.blur_ramp.take() {
+            self.with_tool(cx, |_, tcx| {
+                ramp.moved(&pointer, tcx);
+                ramp.release(&pointer, tcx);
             });
             return;
         }
@@ -789,8 +818,9 @@ impl CanvasView {
         }
     }
 
-    /// Your single selected layer, which shows a connection handle.
-    fn connection_source(&self, cx: &App) -> Option<NodeId> {
+    /// Your single selected layer (it shows the connection handle and blur
+    /// ramp).
+    fn single_selected_layer(&self, cx: &App) -> Option<NodeId> {
         let editor = self.session.read(cx).editor();
         match editor.actor(editor.you())?.selection.as_slice() {
             [single] => Some(*single),
@@ -831,7 +861,7 @@ impl CanvasView {
             None => {}
         }
         let projection = self.projection();
-        let on_handle = self.connection_source(cx).filter(|source| {
+        let on_handle = self.single_selected_layer(cx).filter(|source| {
             let document = self.session.read(cx).editor().document();
             prototype::is_on_handle(document, *source, &projection, pointer.position)
         });
@@ -1350,6 +1380,11 @@ impl CanvasView {
         {
             overlay.vector = tools::gradient::marks(document, paint);
         }
+        if overlay.vector.is_none()
+            && let Some(layer) = self.ramp_layer(cx)
+        {
+            overlay.vector = tools::blur_ramp::marks(document, layer);
+        }
         overlay
     }
 
@@ -1426,6 +1461,7 @@ impl CanvasView {
             || self.connect.is_some()
             || self.guide.is_some()
             || self.gradient.is_some()
+            || self.blur_ramp.is_some()
             || self.current_tool().is_busy()
     }
 }
@@ -1443,6 +1479,10 @@ impl Render for CanvasView {
         let colors = *Theme::of(cx).colors();
         let entity = cx.entity();
         let projection = self.projection();
+        let annotation_entries = {
+            let session = self.session.clone();
+            self.annotations.entries(&session, self.page, cx).to_vec()
+        };
         let editor = self.session.read(cx).editor();
         let presence = self.presence.elements(editor, &projection);
         let weak = cx.entity().downgrade();
@@ -1456,6 +1496,32 @@ impl Render for CanvasView {
                 });
             }),
         );
+        let annotation_pins = {
+            let click = cx.entity().downgrade();
+            let hover = cx.entity().downgrade();
+            annotations::pins(
+                &annotation_entries,
+                &projection,
+                self.hovered_pin.or(self.open_pin),
+                Rc::new(move |pin, _, _, cx| {
+                    let _ = click.update(cx, |this, cx| {
+                        this.open_pin = (this.open_pin != Some(pin)).then_some(pin);
+                        cx.notify();
+                    });
+                }),
+                Rc::new(move |pin, entered, _, cx| {
+                    let _ = hover.update(cx, |this, cx| {
+                        if entered {
+                            this.hovered_pin = Some(pin);
+                        } else if this.hovered_pin == Some(pin) {
+                            this.hovered_pin = None;
+                        }
+                        cx.notify();
+                    });
+                }),
+                cx,
+            )
+        };
         let weak = cx.entity().downgrade();
         let comment_popover = self.comment.as_ref().and_then(|comment| {
             comments::popover(
@@ -1527,6 +1593,7 @@ impl Render for CanvasView {
             .children(presence)
             .children(self.rename_field(cx))
             .children(comment_pins)
+            .children(annotation_pins)
             .children(comment_popover)
             .when_some(following, |this, actor| {
                 this.child(
@@ -1807,6 +1874,24 @@ impl CanvasView {
         let document = self.session.read(cx).editor().document();
         let handle = tools::gradient::handle_at(document, paint, &self.projection(), position)?;
         Some(GradientTool::new(paint, handle))
+    }
+
+    /// The progressive blur ramp end a press at `position` grabs, on your
+    /// single selected layer, with the move tool and nothing being edited.
+    fn grab_blur_ramp(&self, position: ScreenPoint<Pixels>, cx: &App) -> Option<BlurRampTool> {
+        let layer = self.ramp_layer(cx)?;
+        let document = self.session.read(cx).editor().document();
+        let end = tools::blur_ramp::handle_at(document, layer, &self.projection(), position)?;
+        Some(BlurRampTool::new(layer, end))
+    }
+
+    /// The layer whose blur ramp shows: your single selection, with the
+    /// move tool and nothing being edited.
+    fn ramp_layer(&self, cx: &App) -> Option<NodeId> {
+        if self.tool_kind != ToolKind::Move || self.editing.is_some() || self.vector.is_some() {
+            return None;
+        }
+        self.single_selected_layer(cx)
     }
 
     /// Your view options (rulers, grids, pixel grid, …).
