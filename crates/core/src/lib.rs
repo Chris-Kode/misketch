@@ -14,6 +14,7 @@ mod effect;
 mod layout;
 mod node;
 mod paint;
+pub mod shape;
 mod stroke;
 pub mod text;
 mod vector;
