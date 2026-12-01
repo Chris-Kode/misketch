@@ -2,6 +2,9 @@
 //! for the rules), drag to move with smart guides and pixel snapping, drop
 //! into another frame, reorder inside auto layout, marquee from empty
 //! canvas, resize from the handles and rotate just outside the corners.
+//! On a single selected shape, its knobs (corner radius, arc, point count,
+//! star ratio; see [`crate::canvas::shape_handles`]) are dragged too. The
+//! scale tool is this tool with handles that scale instead of resize.
 
 use gpui::CursorStyle;
 use misketch_core::geometry::{Affine, Point, Rect, Size, Vec2};
@@ -13,11 +16,13 @@ use misketch_editor::commands::{
 use misketch_editor::snap::{self, Segment, Snap};
 use misketch_editor::{Properties, Targets};
 
+use super::scale::ScaleDrag;
 use super::{Pointer, Snapping, Tool, ToolContext, ToolView};
 use crate::canvas::measure;
 use crate::canvas::overlay::{Badge, Overlay};
 use crate::canvas::picking::Picker;
 use crate::canvas::selection_box::{Grip, Handle, SelectionBox};
+use crate::canvas::shape_handles::{self, Knob, KnobDrag};
 use crate::canvas::viewport::Projection;
 use crate::theme::metrics;
 
@@ -34,6 +39,28 @@ const ROTATION_STEP: f64 = 15.;
 #[derive(Default)]
 pub struct MoveTool {
     state: State,
+    handles: HandleAction,
+}
+
+/// What dragging a selection handle does.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum HandleAction {
+    /// Resizes the layers' boxes (the move tool).
+    #[default]
+    Resize,
+    /// Scales the layers and everything in them (the scale tool).
+    Scale,
+}
+
+impl MoveTool {
+    /// The scale tool: the move tool whose handles scale the selection
+    /// proportionally, contents included.
+    pub fn scale() -> Self {
+        Self {
+            state: State::Idle,
+            handles: HandleAction::Scale,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -47,7 +74,9 @@ enum State {
     },
     Moving(MoveDrag),
     Resizing(ResizeDrag),
+    Scaling(ScaleDrag),
     Rotating(RotateDrag),
+    Knob(KnobDrag),
     Marquee {
         start: Point,
         current: Point,
@@ -58,6 +87,7 @@ enum State {
 /// What a press landed on.
 enum PressTarget {
     Grip(Grip),
+    Knob(NodeId, Knob),
     /// The selection (to move); `pick` is what a click without a drag
     /// selects on release.
     Layers {
@@ -81,8 +111,15 @@ impl Tool for MoveTool {
             };
             return;
         }
+        let knob = (self.handles == HandleAction::Resize)
+            .then(|| {
+                shape_handles::knob_at(cx.document(), &selection, cx.projection(), pointer.position)
+            })
+            .flatten();
         let picker = Picker::new(cx.document(), page, &selection, tolerance);
-        let target = if let Some(grip) = grip.filter(|_| !pointer.modifiers.shift) {
+        let target = if let Some((layer, knob)) = knob {
+            PressTarget::Knob(layer, knob)
+        } else if let Some(grip) = grip.filter(|_| !pointer.modifiers.shift) {
             PressTarget::Grip(grip)
         } else if super::command_held(&pointer.modifiers) || pointer.modifiers.shift {
             let picked = if super::command_held(&pointer.modifiers) {
@@ -142,10 +179,17 @@ impl Tool for MoveTool {
             self.state = match target {
                 PressTarget::Grip(Grip::Resize(handle)) => {
                     cx.begin_gesture();
-                    match ResizeDrag::new(*handle, &start, cx) {
-                        Some(drag) => State::Resizing(drag),
-                        None => State::Idle,
-                    }
+                    let drag = match self.handles {
+                        HandleAction::Resize => ResizeDrag::new(*handle, cx).map(State::Resizing),
+                        HandleAction::Scale => ScaleDrag::new(*handle, cx).map(State::Scaling),
+                    };
+                    drag.unwrap_or_default()
+                }
+                PressTarget::Knob(layer, knob) => {
+                    cx.begin_gesture();
+                    KnobDrag::new(*layer, *knob, &start, cx.document())
+                        .map(State::Knob)
+                        .unwrap_or_default()
                 }
                 PressTarget::Grip(Grip::Rotate(_)) => {
                     cx.begin_gesture();
@@ -178,7 +222,9 @@ impl Tool for MoveTool {
         match &mut self.state {
             State::Moving(drag) => drag.update(pointer, cx),
             State::Resizing(drag) => drag.update(pointer, cx),
+            State::Scaling(drag) => drag.update(pointer, cx),
             State::Rotating(drag) => drag.update(pointer, cx),
+            State::Knob(drag) => drag.update(pointer, cx),
             State::Marquee {
                 start,
                 current,
@@ -216,14 +262,20 @@ impl Tool for MoveTool {
                 drag.drop(pointer, cx);
                 cx.end_gesture();
             }
-            State::Resizing(_) | State::Rotating(_) => cx.end_gesture(),
+            State::Resizing(_) | State::Scaling(_) | State::Rotating(_) | State::Knob(_) => {
+                cx.end_gesture()
+            }
             State::Idle | State::Pressed { .. } | State::Marquee { .. } => {}
         }
     }
 
     fn cancel(&mut self, cx: &mut ToolContext) -> bool {
         match std::mem::take(&mut self.state) {
-            State::Moving(_) | State::Resizing(_) | State::Rotating(_) => {
+            State::Moving(_)
+            | State::Resizing(_)
+            | State::Scaling(_)
+            | State::Rotating(_)
+            | State::Knob(_) => {
                 cx.cancel_gesture();
                 true
             }
@@ -248,7 +300,9 @@ impl Tool for MoveTool {
         };
         match &self.state {
             State::Resizing(drag) => drag.start_box.cursor(Grip::Resize(drag.handle)),
+            State::Scaling(drag) => drag.start_box().cursor(Grip::Resize(drag.handle())),
             State::Rotating(_) => CursorStyle::Crosshair,
+            State::Knob(_) => CursorStyle::Arrow,
             State::Idle | State::Pressed { .. } => view
                 .pointer
                 .as_ref()
@@ -263,8 +317,20 @@ impl Tool for MoveTool {
         let selection = view.selection();
         overlay.handles = matches!(
             self.state,
-            State::Idle | State::Pressed { .. } | State::Resizing(_)
+            State::Idle | State::Pressed { .. } | State::Resizing(_) | State::Scaling(_)
         );
+        if self.handles == HandleAction::Resize
+            && matches!(
+                self.state,
+                State::Idle | State::Pressed { .. } | State::Knob(_)
+            )
+            && let [layer] = selection
+        {
+            overlay.knobs = shape_handles::knobs(document, *layer, view.projection)
+                .into_iter()
+                .map(|(_, at)| at)
+                .collect();
+        }
         match &self.state {
             State::Idle | State::Pressed { .. } => {
                 if let Some(pointer) = &view.pointer {
@@ -294,6 +360,15 @@ impl Tool for MoveTool {
             State::Resizing(drag) => {
                 overlay.guides.clone_from(&drag.guides);
             }
+            State::Scaling(drag) => {
+                let size = drag.size();
+                overlay.badge = Some(Badge {
+                    text: format!("{} × {}", number(size.width), number(size.height)).into(),
+                    anchor: bottom_of(overlay.selection.as_ref()),
+                });
+                return;
+            }
+            State::Knob(_) => {}
             State::Rotating(drag) => {
                 overlay.badge = Some(Badge {
                     text: format!("{}°", number(drag.angle())).into(),
@@ -584,18 +659,34 @@ fn layer_candidates(cx: &ToolContext, layers: &[NodeId]) -> Vec<Rect> {
         .collect();
     parents.sort();
     parents.dedup();
-    let reach = cx.projection().page_length(gpui::px(SNAP_REACH));
-    let area = moving.inflate(reach, reach);
-    let mut siblings: Vec<Rect> = document
-        .nodes_in_rect(page, area)
+    let sibling_count: usize = parents
+        .iter()
+        .map(|parent| document.children(*parent).len())
+        .sum();
+    // Few siblings are cheaper to list than to look up in the page's
+    // spatial index, which visits everything near the layers at any depth.
+    let nearby: Vec<NodeId> = if sibling_count <= SNAP_CANDIDATES {
+        parents
+            .iter()
+            .flat_map(|parent| document.children(*parent).iter().copied())
+            .collect()
+    } else {
+        let reach = cx.projection().page_length(gpui::px(SNAP_REACH));
+        document
+            .nodes_in_rect(page, moving.inflate(reach, reach))
+            .into_iter()
+            .map(|hit| hit.id)
+            .filter(|id| {
+                document
+                    .parent(*id)
+                    .is_some_and(|parent| parents.contains(&parent))
+            })
+            .collect()
+    };
+    let mut siblings: Vec<Rect> = nearby
         .into_iter()
-        .filter(|hit| !layers.contains(&hit.id))
-        .filter(|hit| {
-            document
-                .parent(hit.id)
-                .is_some_and(|parent| parents.contains(&parent))
-        })
-        .map(|hit| document.world_bounds(hit.id))
+        .filter(|id| !layers.contains(id))
+        .map(|id| document.world_bounds(id))
         .collect();
     let center = moving.center();
     siblings.sort_by(|a, b| {
@@ -643,7 +734,7 @@ struct ResizeDrag {
 }
 
 impl ResizeDrag {
-    fn new(handle: Handle, _start: &Pointer, cx: &ToolContext) -> Option<Self> {
+    fn new(handle: Handle, cx: &ToolContext) -> Option<Self> {
         let selection = cx.selection();
         let document = cx.document();
         let start_box = SelectionBox::of(document, &selection)?;

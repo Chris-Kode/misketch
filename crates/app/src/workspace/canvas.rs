@@ -38,7 +38,7 @@ use crate::{
         comments::{self, CommentTarget, PopoverParts},
         grid::PixelGrid,
         import,
-        overlay::Overlay,
+        overlay::{Loupe, Overlay},
         picking::Picker,
         presence::Presence,
         rulers,
@@ -46,8 +46,8 @@ use crate::{
         tiles::TileLayer,
         titles::FrameTitles,
         tools::{
-            self, EditedPaint, GradientTool, GuideTool, HandTool, Pointer, Requests, TextEditing,
-            Tool, ToolContext, ToolView, VectorEditing,
+            self, EditedPaint, Eyedropper, GradientTool, GuideTool, HandTool, Pointer, Requests,
+            TextEditing, Tool, ToolContext, ToolView, VectorEditing,
         },
         viewport::{Projection, View, ViewMotion},
     },
@@ -111,6 +111,8 @@ pub struct CanvasView {
     vector: Option<VectorEditing>,
     /// The hand borrowed by space-drag or the middle button.
     hand: Option<HandTool>,
+    /// The eyedropper, while picking a color.
+    eyedropper: Option<Eyedropper>,
     /// A guide being dragged out of a ruler or moved.
     guide: Option<GuideTool>,
     /// A gradient handle being dragged.
@@ -192,6 +194,7 @@ impl CanvasView {
             editing: None,
             vector: None,
             hand: None,
+            eyedropper: None,
             guide: None,
             gradient: None,
             edited_paint: None,
@@ -385,6 +388,8 @@ impl CanvasView {
     fn active_tool(&mut self) -> &mut dyn Tool {
         if let Some(hand) = &mut self.hand {
             hand
+        } else if let Some(eyedropper) = &mut self.eyedropper {
+            eyedropper
         } else if let Some(guide) = &mut self.guide {
             guide
         } else if let Some(gradient) = &mut self.gradient {
@@ -403,6 +408,8 @@ impl CanvasView {
     fn current_tool(&self) -> &dyn Tool {
         if let Some(hand) = &self.hand {
             hand
+        } else if let Some(eyedropper) = &self.eyedropper {
+            eyedropper
         } else if let Some(guide) = &self.guide {
             guide
         } else if let Some(gradient) = &self.gradient {
@@ -434,6 +441,10 @@ impl CanvasView {
     }
 
     fn carry_out(&mut self, requests: Requests, cx: &mut Context<Self>) {
+        if self.eyedropper.as_ref().is_some_and(Eyedropper::is_done) {
+            self.eyedropper = None;
+            cx.notify();
+        }
         if let Some(view) = requests.view {
             self.motion = None;
             self.view = view;
@@ -523,6 +534,10 @@ impl CanvasView {
             return;
         }
         if event.button != MouseButton::Left {
+            return;
+        }
+        if self.eyedropper.is_some() {
+            self.with_tool(cx, |canvas, tcx| canvas.active_tool().press(&pointer, tcx));
             return;
         }
         if let Some(mut gradient) = self.grab_gradient(event.position, cx) {
@@ -658,6 +673,38 @@ impl CanvasView {
             self.space_held = true;
             cx.notify();
         }
+        let plain = event.keystroke.modifiers == Modifiers::default();
+        if event.keystroke.key == "i" && plain && !event.is_held && !self.is_busy() {
+            self.start_picking(Eyedropper::for_selection(), cx);
+            cx.stop_propagation();
+        }
+    }
+
+    /// Picks a color from the canvas with the eyedropper: a loupe follows the
+    /// pointer until a click picks the color under it, which `picked`
+    /// receives; Esc (or another pick) cancels and `picked` receives `None`.
+    /// The canvas takes focus so Esc reaches it.
+    pub fn pick_color(
+        &mut self,
+        picked: impl FnOnce(Option<misketch_core::Color>, &mut App) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus_handle, cx);
+        self.start_picking(Eyedropper::for_callback(Box::new(picked)), cx);
+    }
+
+    fn start_picking(&mut self, eyedropper: Eyedropper, cx: &mut Context<Self>) {
+        if let Some(mut previous) = self.eyedropper.take() {
+            self.with_tool(cx, |_, tcx| {
+                previous.cancel(tcx);
+            });
+        }
+        self.eyedropper = Some(eyedropper);
+        if let Some(pointer) = self.pointer {
+            self.with_tool(cx, |canvas, tcx| canvas.active_tool().moved(&pointer, tcx));
+        }
+        cx.notify();
     }
 
     fn key_up(&mut self, event: &KeyUpEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -1011,6 +1058,19 @@ impl CanvasView {
             overlay.hover.push(bounds.corners());
         }
         self.current_tool().overlay(&mut overlay, &view);
+        if self.eyedropper.is_some()
+            && let Some(pointer) = view.pointer
+        {
+            overlay.loupe = Some(Loupe {
+                at: pointer.page,
+                pixels: self.tiles.pixels_around(
+                    pointer.position,
+                    projection,
+                    metrics::LOUPE_CELLS,
+                    tools::canvas_color(cx),
+                ),
+            });
+        }
         if overlay.vector.is_none()
             && let Some(paint) = self.edited_paint
         {
@@ -1026,8 +1086,20 @@ impl CanvasView {
         let entity = cx.entity().downgrade();
         let down_hitbox = hitbox.clone();
         let target = entity.clone();
+        // While picking a color, presses over the canvas pick even under a
+        // popover's backdrop (the color picker that asked stays open): they
+        // are taken in the capture phase, before the backdrop sees them.
+        let picking = self.eyedropper.is_some();
+        let region = self.region;
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-            if phase == DispatchPhase::Bubble && down_hitbox.is_hovered(window) {
+            let picks = picking
+                && phase == DispatchPhase::Capture
+                && event.button == MouseButton::Left
+                && region.contains(&event.position);
+            if picks {
+                cx.stop_propagation();
+                let _ = target.update(cx, |this, cx| this.mouse_down(event, window, cx));
+            } else if phase == DispatchPhase::Bubble && down_hitbox.is_hovered(window) {
                 let _ = target.update(cx, |this, cx| this.mouse_down(event, window, cx));
             }
         });
@@ -1037,7 +1109,8 @@ impl CanvasView {
             if phase != DispatchPhase::Bubble {
                 return;
             }
-            let hovered = move_hitbox.is_hovered(window);
+            let hovered =
+                move_hitbox.is_hovered(window) || (picking && region.contains(&event.position));
             let _ = target.update(cx, |this, cx| {
                 if hovered || this.is_busy() {
                     this.mouse_move(event, window, cx);

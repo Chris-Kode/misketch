@@ -62,6 +62,16 @@ pub struct VectorMarks {
     pub preview: Option<Segment>,
 }
 
+/// The eyedropper's loupe: the screen pixels around the pointer, magnified.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Loupe {
+    /// The page point under the pointer: the center pixel.
+    pub at: Point,
+    /// [`metrics::LOUPE_CELLS`] rows of as many opaque pixels, top row
+    /// first.
+    pub pixels: Vec<misketch_core::Color>,
+}
+
 /// Everything a tool wants drawn over the canvas this frame, in page
 /// coordinates. Empty by default.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -92,6 +102,10 @@ pub struct Overlay {
     pub text: Option<TextMarks>,
     /// Points and handles while drawing or editing a vector.
     pub vector: Option<VectorMarks>,
+    /// Shape knobs of your selected shape (corner radius, arc, points).
+    pub knobs: Vec<Point>,
+    /// The eyedropper's loupe.
+    pub loupe: Option<Loupe>,
 }
 
 impl Overlay {
@@ -151,6 +165,9 @@ impl Overlay {
                 }
             }
         }
+        for knob in &self.knobs {
+            painter.dot(*knob, window);
+        }
         if let Some(badge) = &self.badge {
             painter.badge(
                 &badge.text,
@@ -160,6 +177,9 @@ impl Overlay {
                 window,
                 cx,
             );
+        }
+        if let Some(loupe) = &self.loupe {
+            painter.loupe(loupe, window, cx);
         }
     }
 }
@@ -340,10 +360,10 @@ impl<'a> Painter<'a> {
         }
     }
 
-    /// A vector anchor: a square half a handle's size, filled when selected.
+    /// A vector anchor: a small square, filled when selected.
     fn point(&self, at: Point, selected: bool, window: &mut Window) {
         let center = self.crisp(self.projection.to_window(at));
-        let side = metrics::HANDLE * 0.75;
+        let side = metrics::VECTOR_ANCHOR;
         let bounds = Bounds::new(center - point(side / 2., side / 2.), size(side, side));
         let fill = if selected {
             self.colors.accent
@@ -360,10 +380,10 @@ impl<'a> Painter<'a> {
         ));
     }
 
-    /// A handle's end: a small round dot.
+    /// A handle's end or a shape knob: a small round dot.
     fn dot(&self, at: Point, window: &mut Window) {
         let center = self.projection.to_window(at);
-        let side = metrics::HANDLE / 2.;
+        let side = metrics::HANDLE_DOT;
         let bounds = Bounds::new(center - point(side / 2., side / 2.), size(side, side));
         window.paint_quad(quad(
             bounds,
@@ -373,6 +393,83 @@ impl<'a> Painter<'a> {
             self.colors.accent,
             BorderStyle::Solid,
         ));
+    }
+
+    /// The loupe (DESIGN.md §8): magnified pixels in a square hanging below
+    /// and right of the pointer (flipped to stay inside the region), the
+    /// center pixel outlined, and its hex in a badge underneath.
+    fn loupe(&self, loupe: &Loupe, window: &mut Window, cx: &mut App) {
+        let cells = metrics::LOUPE_CELLS;
+        let cell = metrics::LOUPE_CELL;
+        let side = cell * cells as f32;
+        let pointer = self.projection.to_window(loupe.at);
+        let region = self.projection.region();
+        let gap = metrics::SPACE_4;
+        let fits_right = pointer.x + gap + side <= region.right();
+        let fits_below =
+            pointer.y + gap + side + metrics::SPACE_2 + metrics::TAG_HEIGHT <= region.bottom();
+        let origin = point(
+            if fits_right {
+                pointer.x + gap
+            } else {
+                pointer.x - gap - side
+            },
+            if fits_below {
+                pointer.y + gap
+            } else {
+                pointer.y - gap - side
+            },
+        )
+        .map(|value| value.round());
+        for (index, pixel) in loupe.pixels.iter().enumerate() {
+            let (column, row) = ((index % cells) as f32, (index / cells) as f32);
+            let bounds = Bounds::new(origin + point(cell * column, cell * row), size(cell, cell));
+            window.paint_quad(fill(bounds, super::tiles::color(*pixel)));
+        }
+        let middle = (cells / 2) as f32;
+        let center = Bounds::new(
+            origin + point(cell * middle, cell * middle),
+            size(cell, cell),
+        );
+        // Two rings, so the picked pixel stands out on light and dark alike.
+        let inner = Bounds::new(
+            center.origin + point(metrics::HAIRLINE, metrics::HAIRLINE),
+            center.size - size(metrics::HAIRLINE * 2., metrics::HAIRLINE * 2.),
+        );
+        for (ring, color) in [
+            (center, self.colors.text),
+            (inner, self.colors.surface_raised),
+        ] {
+            window.paint_quad(quad(
+                ring,
+                Corners::default(),
+                gpui::transparent_black(),
+                Edges::all(metrics::HAIRLINE),
+                color,
+                BorderStyle::Solid,
+            ));
+        }
+        window.paint_quad(quad(
+            Bounds::new(origin, size(side, side)),
+            Corners::default(),
+            gpui::transparent_black(),
+            Edges::all(metrics::HAIRLINE),
+            self.colors.rule_strong,
+            BorderStyle::Solid,
+        ));
+        if let Some(picked) = loupe.pixels.get(cells * cells / 2) {
+            let anchor = self
+                .projection
+                .to_page(point(origin.x + side / 2., origin.y + side));
+            self.badge(
+                &picked.to_string().into(),
+                anchor,
+                self.colors.accent,
+                self.colors.on_accent,
+                window,
+                cx,
+            );
+        }
     }
 
     fn text_marks(&self, marks: &TextMarks, window: &mut Window) {

@@ -116,10 +116,6 @@ impl InspectorPanel {
     /// The color the canvas' eyedropper picked after
     /// [`InspectorEvent::PickColor`], or `None` if it was cancelled. It goes
     /// to the paint, stop or color being edited, as one history entry.
-    #[expect(
-        dead_code,
-        reason = "the workspace forwards the canvas' eyedropper result here once it has one"
-    )]
     pub fn set_picked_color(
         &mut self,
         color: Option<Color>,

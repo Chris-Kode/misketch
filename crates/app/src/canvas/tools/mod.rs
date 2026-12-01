@@ -8,12 +8,14 @@
 
 mod comment;
 mod create;
+mod eyedropper;
 pub mod gradient;
 mod guide;
 mod hand;
 mod move_tool;
 mod pen;
 mod pencil;
+mod scale;
 mod text;
 mod vector_edit;
 
@@ -24,6 +26,7 @@ use misketch_editor::{Command, Editor};
 
 pub use self::comment::CommentTool;
 pub use self::create::ShapeTool;
+pub use self::eyedropper::{Eyedropper, canvas_color};
 pub use self::gradient::{EditedPaint, GradientTool};
 pub use self::guide::{GuideTool, guide_cursor};
 pub use self::hand::HandTool;
@@ -269,8 +272,7 @@ pub fn command_held(modifiers: &Modifiers) -> bool {
     }
 }
 
-/// The tool behind a toolbar choice. The scale tool is not built yet and
-/// falls back to the move tool.
+/// The tool behind a toolbar choice.
 pub fn for_toolbar(kind: ToolKind) -> Box<dyn Tool> {
     match kind {
         ToolKind::Frame
@@ -286,6 +288,7 @@ pub fn for_toolbar(kind: ToolKind) -> Box<dyn Tool> {
         ToolKind::Pen => Box::new(PenTool::default()),
         ToolKind::Pencil => Box::new(PencilTool::default()),
         ToolKind::Comment => Box::new(CommentTool),
-        ToolKind::Move | ToolKind::Scale => Box::new(MoveTool::default()),
+        ToolKind::Move => Box::new(MoveTool::default()),
+        ToolKind::Scale => Box::new(MoveTool::scale()),
     }
 }
