@@ -7,6 +7,7 @@
 //! implements [`Tool`] and a line in [`for_toolbar`].
 
 mod comment;
+mod connect;
 mod create;
 mod eyedropper;
 pub mod gradient;
@@ -25,12 +26,13 @@ use misketch_core::{Document, NodeId};
 use misketch_editor::{Command, Editor};
 
 pub use self::comment::CommentTool;
+pub use self::connect::ConnectTool;
 pub use self::create::ShapeTool;
 pub use self::eyedropper::{Eyedropper, canvas_color};
 pub use self::gradient::{EditedPaint, GradientTool};
 pub use self::guide::{GuideTool, guide_cursor};
 pub use self::hand::HandTool;
-pub use self::move_tool::{MoveTool, number};
+pub use self::move_tool::{MoveTool, layer_quad, number};
 pub use self::pen::PenTool;
 pub use self::pencil::PencilTool;
 pub use self::text::{TextEditing, TextTool, is_text};

@@ -349,12 +349,29 @@ node_fields! {
     constraints: Constraints = Constraints::default(),
     /// Containers only: auto layout settings.
     layout: AutoLayout = AutoLayout::default(),
+    /// Containers with grid auto layout only: the column and row tracks.
+    grid: crate::GridLayout = crate::GridLayout::default(),
+    /// Children of a grid auto layout: the cell (and span) this layer
+    /// occupies; `None` places it in the first free cell, row by row.
+    grid_cell: Option<crate::GridCell> = None,
     /// Sizing, and participation in the parent's auto layout.
     layout_item: LayoutItem = LayoutItem::default(),
     /// Frames only: design grids overlaid on the frame.
     layout_grids: Vec<LayoutGrid> = Vec::new(),
     /// Pages and frames only: ruler guides.
     guides: Vec<Guide> = Vec::new(),
+
+    /// What the layer does in a prototype when it is clicked, hovered and
+    /// so on.
+    interactions: Vec<crate::prototype::Interaction> = Vec::new(),
+    /// Frames only: which way content larger than the frame scrolls in a
+    /// prototype.
+    overflow: crate::prototype::Overflow = crate::prototype::Overflow::None,
+    /// How the layer behaves when the frame it is in scrolls.
+    scroll_position: crate::prototype::ScrollPosition = crate::prototype::ScrollPosition::Scrolls,
+    /// Pages only: the prototype's flows, device and presentation
+    /// background.
+    prototype: crate::prototype::PrototypeSettings = crate::prototype::PrototypeSettings::default(),
 
     /// Ellipses only: the arc that is drawn.
     arc: ArcData = ArcData::default(),
@@ -378,6 +395,21 @@ node_fields! {
     overrides: BTreeSet<String> = BTreeSet::new(),
     /// Components only: documentation shown wherever the component is used.
     description: String = String::new(),
+    /// Components and component sets only: the properties instances can
+    /// set (on a set, they apply to every variant).
+    component_properties: Vec<crate::ComponentProperty> = Vec::new(),
+    /// Layers inside a component: which component property controls which
+    /// of this layer's properties, by property name.
+    property_refs: BTreeMap<crate::PropertyTarget, String> = BTreeMap::new(),
+    /// Instances only: the values set for the component's properties; the
+    /// others take their defaults.
+    property_values: BTreeMap<String, crate::PropertyValue> = BTreeMap::new(),
+    /// Instances nested in a component: their properties are offered on the
+    /// component's instances.
+    exposed: bool = false,
+    /// Instances nested in an instance and swapped to another component: the
+    /// layer of the main component they stand in for.
+    swapped: Option<NodeId> = None,
 
     /// Saved export presets.
     export_settings: Vec<crate::ExportSetting> = Vec::new(),

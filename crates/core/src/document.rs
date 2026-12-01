@@ -332,6 +332,19 @@ impl Document {
         self.step
     }
 
+    /// A number identifying the document's current state, for caches that
+    /// want to skip work when nothing changed.
+    ///
+    /// Every applied operation (on nodes, styles or variables, including
+    /// undo and redo) gives the document a new revision, never used before
+    /// by any document in this process. So two documents with the same
+    /// revision are identical, which holds across clones: a clone keeps the
+    /// revision until either side is edited, and the two then diverge.
+    /// Comparing revisions is O(1).
+    pub fn revision(&self) -> u64 {
+        self.step
+    }
+
     fn node_mut(&mut self, id: NodeId) -> Option<&mut Node> {
         self.nodes.get_mut(&id).map(Arc::make_mut)
     }
@@ -915,17 +928,17 @@ impl Edit<'_> {
         self.inverse_origins.resize(self.inverse.len(), self.origin);
         match applied {
             Some(applied) => {
-                if let Some(id) = applied.node_id() {
-                    let new_parent = match &applied {
-                        Op::Insert { parent, .. } | Op::Move { parent, .. } => Some(*parent),
-                        _ => None,
-                    };
-                    let touched = [Some(id), old_parent, new_parent];
-                    let document = &mut *self.document;
-                    document.step = document
-                        .derived
-                        .record_step(document.step, touched.into_iter().flatten());
-                }
+                // Library operations touch no node but still move to a new
+                // step, so that `revision` changes on every operation.
+                let new_parent = match &applied {
+                    Op::Insert { parent, .. } | Op::Move { parent, .. } => Some(*parent),
+                    _ => None,
+                };
+                let touched = [applied.node_id(), old_parent, new_parent];
+                let document = &mut *self.document;
+                document.step = document
+                    .derived
+                    .record_step(document.step, touched.into_iter().flatten());
                 self.touches
                     .extend(Touch::new(&applied, old_parent, self.origin));
                 self.pending

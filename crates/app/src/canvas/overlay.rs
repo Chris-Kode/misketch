@@ -72,6 +72,63 @@ pub struct Loupe {
     pub pixels: Vec<misketch_core::Color>,
 }
 
+/// A prototype connection: a cubic curve in page coordinates from its
+/// source to its destination, drawn [`metrics::NOODLE`] wide with an
+/// arrowhead at the destination.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Noodle {
+    /// Start, two control points, end.
+    pub curve: [Point; 4],
+    /// Drawn in `--accent` (connections of your selection, the selected
+    /// connection, the one being dragged); others in `--text-3`.
+    pub emphasized: bool,
+    /// The selected connection: drawn [`metrics::NOODLE_SELECTED`] wide.
+    pub selected: bool,
+}
+
+impl Noodle {
+    /// The shortest window distance from `position` to the curve.
+    pub fn distance(&self, projection: &Projection, position: gpui::Point<Pixels>) -> f64 {
+        let points = self.window_points(projection);
+        let at = (f64::from(position.x), f64::from(position.y));
+        points
+            .windows(2)
+            .map(|pair| distance_to_segment(at, pair[0], pair[1]))
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    /// The curve flattened into window points.
+    fn window_points(&self, projection: &Projection) -> Vec<(f64, f64)> {
+        const STEPS: usize = 32;
+        let [a, b, c, d] = self.curve.map(|point| {
+            let at = projection.to_window(point);
+            (f64::from(at.x), f64::from(at.y))
+        });
+        (0..=STEPS)
+            .map(|step| {
+                let t = step as f64 / STEPS as f64;
+                let u = 1.0 - t;
+                let blend = |p: f64, q: f64, r: f64, s: f64| {
+                    u * u * u * p + 3.0 * u * u * t * q + 3.0 * u * t * t * r + t * t * t * s
+                };
+                (blend(a.0, b.0, c.0, d.0), blend(a.1, b.1, c.1, d.1))
+            })
+            .collect()
+    }
+}
+
+fn distance_to_segment(at: (f64, f64), from: (f64, f64), to: (f64, f64)) -> f64 {
+    let along = (to.0 - from.0, to.1 - from.1);
+    let length = along.0 * along.0 + along.1 * along.1;
+    let t = if length > 0.0 {
+        (((at.0 - from.0) * along.0 + (at.1 - from.1) * along.1) / length).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let near = (from.0 + along.0 * t, from.1 + along.1 * t);
+    (at.0 - near.0).hypot(at.1 - near.1)
+}
+
 /// Everything a tool wants drawn over the canvas this frame, in page
 /// coordinates. Empty by default.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -106,6 +163,10 @@ pub struct Overlay {
     pub knobs: Vec<Point>,
     /// The eyedropper's loupe.
     pub loupe: Option<Loupe>,
+    /// Prototype connections.
+    pub noodles: Vec<Noodle>,
+    /// The connection handle of a layer, by the middle of its right edge.
+    pub connection_handle: Option<Point>,
 }
 
 impl Overlay {
@@ -167,6 +228,12 @@ impl Overlay {
         }
         for knob in &self.knobs {
             painter.dot(*knob, window);
+        }
+        for noodle in &self.noodles {
+            painter.noodle(noodle, window);
+        }
+        if let Some(edge) = self.connection_handle {
+            painter.connection_handle(edge, window);
         }
         if let Some(badge) = &self.badge {
             painter.badge(
@@ -378,6 +445,101 @@ impl<'a> Painter<'a> {
             self.colors.accent,
             BorderStyle::Solid,
         ));
+    }
+
+    /// A connection noodle and its arrowhead.
+    fn noodle(&self, noodle: &Noodle, window: &mut Window) {
+        let color = if noodle.emphasized {
+            self.colors.accent
+        } else {
+            self.colors.text_3
+        };
+        let [from, first, second, to] = noodle.curve.map(|at| self.projection.to_window(at));
+        let width = if noodle.selected {
+            metrics::NOODLE_SELECTED
+        } else {
+            metrics::NOODLE
+        };
+        let mut builder = PathBuilder::stroke(width);
+        builder.move_to(from);
+        builder.cubic_bezier_to(to, first, second);
+        if let Ok(path) = builder.build() {
+            window.paint_path(path, color);
+        }
+        // The arrowhead points along the curve's end.
+        let toward = if second != to { to - second } else { to - from };
+        let length = f32::from(toward.x).hypot(f32::from(toward.y));
+        if length <= 0. {
+            return;
+        }
+        let (along_x, along_y) = (f32::from(toward.x) / length, f32::from(toward.y) / length);
+        let arrow = f32::from(metrics::NOODLE_ARROW);
+        let base = point(to.x - px(along_x * arrow), to.y - px(along_y * arrow));
+        let side = point(px(-along_y * arrow / 2.), px(along_x * arrow / 2.));
+        let mut head = PathBuilder::fill();
+        head.add_polygon(&[to, base + side, base - side], true);
+        if let Ok(path) = head.build() {
+            window.paint_path(path, color);
+        }
+    }
+
+    /// The connection handle: an `--accent` circle with a `--surface-raised`
+    /// ring, just right of a layer's edge (`edge`, page coordinates).
+    fn connection_handle(&self, edge: Point, window: &mut Window) {
+        let at = self.projection.to_window(edge);
+        let side = metrics::CONNECTION_HANDLE;
+        let center = point(at.x + side, at.y);
+        let bounds = Bounds::new(center - point(side / 2., side / 2.), size(side, side));
+        window.paint_quad(quad(
+            bounds,
+            Corners::all(side / 2.),
+            self.colors.accent,
+            Edges::all(metrics::HAIRLINE * 2.),
+            self.colors.surface_raised,
+            BorderStyle::Solid,
+        ));
+    }
+
+    /// A flow starting point's tag with its top-left at a window position:
+    /// `--accent` fill, a play icon and the name in mono `--type-tag`
+    /// `--on-accent`. Returns where it was painted.
+    pub fn flow_tag(
+        &self,
+        name: &SharedString,
+        origin: gpui::Point<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Bounds<Pixels> {
+        let line = shape(name, TypeStyle::Tag, self.colors.on_accent, window);
+        let icon_box = metrics::TAG_HEIGHT;
+        let width = icon_box + line.width + metrics::TAG_PADDING;
+        let origin = point(origin.x.round(), origin.y.round());
+        let bounds = Bounds::new(origin, size(width, metrics::TAG_HEIGHT));
+        window.paint_quad(fill(bounds, self.colors.accent));
+        let inset = (icon_box - metrics::FLOW_ICON) / 2.;
+        let icon = Bounds::new(
+            origin + point(inset, inset),
+            size(metrics::FLOW_ICON, metrics::FLOW_ICON),
+        );
+        let _ = window.paint_svg(
+            icon,
+            crate::icons::Icon::Play.path().into(),
+            None,
+            gpui::TransformationMatrix::unit(),
+            self.colors.on_accent,
+            cx,
+        );
+        let font = TypeStyle::Tag.font();
+        let baseline = (metrics::TAG_HEIGHT - font.line_height) / 2.;
+        let _ = line.paint(
+            origin + point(icon_box, baseline),
+            font.line_height,
+            TextAlign::Left,
+            None,
+            window,
+            cx,
+        );
+        bounds
     }
 
     /// A handle's end or a shape knob: a small round dot.

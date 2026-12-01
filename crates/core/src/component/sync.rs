@@ -3,9 +3,10 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
+use super::properties::keeps_characters;
 use super::{follows_source, overridable};
 use crate::touch::{Origin, Touch, Touched};
-use crate::{Edit, NodeId};
+use crate::{Edit, LayoutMode, NodeId, NodeKind, NodePatch};
 
 /// Properties whose instance values may legitimately differ from the main
 /// component's without an override (resizing an instance moves its layers),
@@ -24,7 +25,13 @@ const GEOMETRY_FIELDS: [&str; 2] = ["transform", "size"];
 /// 4. on replay, instance layers whose properties the replay touched and
 ///    that are not overridden take their main component's current values,
 ///    so undoing an override made before a main component change shows the
-///    main component as it is now.
+///    main component as it is now;
+/// 5. component property values (and defaults, in main components) reach
+///    the layers bound to them, and component sets' variant properties
+///    follow their variants' names.
+///
+/// An ordinary edit of a layer's property that a component property
+/// controls sets the property's value instead of an override (step 1).
 pub(crate) fn sync(edit: &mut Edit<'_>, touches: &[Touch]) {
     let replaying = edit.is_replaying();
     let mut patched: BTreeMap<NodeId, BTreeSet<&'static str>> = BTreeMap::new();
@@ -38,16 +45,33 @@ pub(crate) fn sync(edit: &mut Edit<'_>, touches: &[Touch]) {
             parents.push(parent);
         }
     };
+    let mut resolve = BTreeSet::new();
+    let mut sets = BTreeSet::new();
     for touch in touches {
         match &touch.what {
             Touched::Placed { id, old_parent } => {
                 note_parent(edit.parent(*id), &mut parents);
                 note_parent(*old_parent, &mut parents);
+                if edit
+                    .node(*id)
+                    .is_some_and(|node| node.kind == NodeKind::Instance)
+                {
+                    resolve.insert(*id);
+                }
+                sets.extend(edit.parent(*id));
+                sets.extend(*old_parent);
             }
-            Touched::Removed { parent } => note_parent(*parent, &mut parents),
+            Touched::Removed { parent } => {
+                note_parent(*parent, &mut parents);
+                sets.extend(*parent);
+            }
             // Derived layout is never mirrored: each instance settles its own.
             Touched::Patched { .. } if touch.origin == Origin::Settled => {}
             Touched::Patched { id, fields } => {
+                note_properties(edit, *id, fields, &mut resolve);
+                if fields.contains(&"name") {
+                    sets.extend(edit.parent(*id));
+                }
                 patched.entry(*id).or_default().extend(fields);
                 if touch.origin == Origin::User {
                     user_patched.entry(*id).or_default().extend(fields);
@@ -58,18 +82,113 @@ pub(crate) fn sync(edit: &mut Edit<'_>, touches: &[Touch]) {
 
     if !replaying {
         for (id, fields) in &user_patched {
-            mark_overrides(edit, *id, fields);
+            let captured = edit.capture_bound_edit(*id, fields);
+            if !captured.is_empty()
+                && let Some(owner) = edit.property_owner(*id)
+            {
+                // A main component's default changed: its instances follow.
+                resolve.insert(owner);
+                resolve.extend(edit.instances_of(owner));
+            }
+            let fields: BTreeSet<&'static str> = fields.difference(&captured).copied().collect();
+            mark_overrides(edit, *id, &fields);
         }
     }
     for parent in parents {
         reconcile(edit, parent);
     }
     for (id, fields) in &patched {
-        push(edit, *id, fields);
+        push(edit, *id, fields, &mut resolve);
     }
     if replaying {
         for (id, fields) in &patched {
             pull(edit, *id, fields);
+        }
+    }
+    for set in sets {
+        edit.sync_variant_definitions(set);
+    }
+    for owner in resolve {
+        edit.apply_properties(owner);
+    }
+}
+
+/// Notes which owners must apply their property values again after `id`'s
+/// `fields` changed: an instance whose values or component changed, a
+/// component (and its instances) whose definitions changed, and the owner
+/// of a layer whose bindings changed.
+fn note_properties(
+    edit: &Edit<'_>,
+    id: NodeId,
+    fields: &[&'static str],
+    resolve: &mut BTreeSet<NodeId>,
+) {
+    let Some(node) = edit.node(id) else { return };
+    if node.kind == NodeKind::Instance
+        && (fields.contains(&"property_values") || fields.contains(&"component"))
+    {
+        resolve.insert(id);
+    }
+    if fields.contains(&"property_refs") {
+        resolve.extend(edit.property_owner(id));
+    }
+    if fields.contains(&"component_properties") {
+        let components: Vec<NodeId> = match node.kind {
+            NodeKind::ComponentSet => node.children().to_vec(),
+            _ => vec![id],
+        };
+        for component in components {
+            resolve.insert(component);
+            resolve.extend(edit.instances_of(component));
+        }
+    }
+}
+
+/// Where the mirror of layer `source` goes when its parent is sized
+/// differently from `source`'s (an instance resized away from its main
+/// component): `source`'s box carried over by its constraints. `None` when
+/// the parents have the same size, or the mirror's parent lays it out
+/// itself (auto layout) or is not a frame.
+fn constrained_geometry(
+    edit: &Edit<'_>,
+    source: NodeId,
+    mirror: NodeId,
+) -> Option<(kurbo::Size, kurbo::Affine)> {
+    let source_node = edit.node(source)?;
+    let source_parent = edit.node(edit.parent(source)?)?;
+    let mirror_parent = edit.node(edit.parent(mirror)?)?;
+    let frame_like = matches!(
+        mirror_parent.kind,
+        NodeKind::Frame | NodeKind::Component | NodeKind::Instance
+    );
+    let differs = (source_parent.size.width - mirror_parent.size.width).abs() > 1e-6
+        || (source_parent.size.height - mirror_parent.size.height).abs() > 1e-6;
+    if !frame_like || mirror_parent.layout.mode != LayoutMode::None || !differs {
+        return None;
+    }
+    Some(crate::layout::constrained_box(
+        source_node,
+        source_parent.size,
+        mirror_parent.size,
+    ))
+}
+
+fn transforms_differ(a: kurbo::Affine, b: kurbo::Affine) -> bool {
+    a.as_coeffs()
+        .iter()
+        .zip(b.as_coeffs())
+        .any(|(a, b)| (a - b).abs() > 1e-6)
+}
+
+/// `patch` (which makes `target` like the layer it mirrors) without the
+/// text characters a component property controls on `target`.
+fn keep_bound_characters(target: &crate::Node, patch: &mut NodePatch) {
+    if keeps_characters(target)
+        && let Some(text) = &mut patch.text
+    {
+        text.characters.clone_from(&target.text.characters);
+        if *text == target.text {
+            patch.text = None;
         }
     }
 }
@@ -98,19 +217,41 @@ fn mark_overrides(edit: &mut Edit<'_>, id: NodeId, fields: &BTreeSet<&'static st
 
 /// Copies `fields` of layer `id` into every layer mirroring it (and on into
 /// theirs), skipping overridden properties.
-fn push(edit: &mut Edit<'_>, id: NodeId, fields: &BTreeSet<&'static str>) {
+fn push(
+    edit: &mut Edit<'_>,
+    id: NodeId,
+    fields: &BTreeSet<&'static str>,
+    resolve: &mut BTreeSet<NodeId>,
+) {
     for mirror in edit.mirrors_of(id) {
         let (Some(source), Some(target)) = (edit.node(id), edit.node(mirror)) else {
             continue;
         };
         let mut patch = target.diff(source);
         patch.retain(|field| fields.contains(field) && follows_source(target, field));
+        keep_bound_characters(target, &mut patch);
+        if (patch.transform.is_some() || patch.size.is_some())
+            && let Some((size, transform)) = constrained_geometry(edit, id, mirror)
+            && let Some(current) = edit.node(mirror)
+        {
+            // Keep only what the carried-over box actually changes.
+            patch.transform = patch
+                .transform
+                .and(Some(transform))
+                .filter(|transform| transforms_differ(*transform, current.transform));
+            patch.size = patch
+                .size
+                .and(Some(size))
+                .filter(|size| *size != current.size);
+        }
         if patch.is_empty() {
             continue;
         }
         let applied: BTreeSet<&'static str> = patch.fields().into_iter().collect();
+        let applied_list: Vec<&'static str> = applied.iter().copied().collect();
         edit.with_origin(Origin::Propagated, |edit| edit.patch(mirror, patch));
-        push(edit, mirror, &applied);
+        note_properties(edit, mirror, &applied_list, resolve);
+        push(edit, mirror, &applied, resolve);
     }
 }
 
@@ -125,6 +266,7 @@ fn pull(edit: &mut Edit<'_>, id: NodeId, fields: &BTreeSet<&'static str>) {
     patch.retain(|field| {
         fields.contains(field) && !GEOMETRY_FIELDS.contains(&field) && follows_source(node, field)
     });
+    keep_bound_characters(node, &mut patch);
     if !patch.is_empty() {
         edit.with_origin(Origin::Propagated, |edit| edit.patch(id, patch));
     }
@@ -158,8 +300,9 @@ fn reconcile(edit: &mut Edit<'_>, parent: NodeId) {
                     .iter()
                     .copied()
                     .find(|id| {
-                        edit.node(*id)
-                            .is_some_and(|node| node.source == Some(*child))
+                        edit.node(*id).is_some_and(|node| {
+                            node.source == Some(*child) || node.swapped == Some(*child)
+                        })
                     })
                     .or_else(|| {
                         edit.mirrors_of(*child)
@@ -182,7 +325,9 @@ fn reconcile(edit: &mut Edit<'_>, parent: NodeId) {
                 }
             }
             for stale in edit.children(mirror_parent).to_vec() {
-                let source = edit.node(stale).and_then(|node| node.source);
+                let source = edit
+                    .node(stale)
+                    .and_then(|node| node.swapped.or(node.source));
                 let left = source.is_none_or(|source| {
                     !wanted.contains(&source) && edit.component_root(source) != Some(main)
                 });

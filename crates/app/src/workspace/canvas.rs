@@ -26,8 +26,8 @@ use gpui::{
 };
 use misketch_core::NodeId;
 use misketch_editor::commands::{
-    CommentCreate, CommentReply, CommentResolve, InstanceCreate, LayerRename, SelectionChildren,
-    SelectionParent, SelectionSet, ViewFollow, ViewSet,
+    CommentCreate, CommentReply, CommentResolve, FlowRename, InstanceCreate, InteractionRemove,
+    LayerRename, SelectionChildren, SelectionParent, SelectionSet, ViewFollow, ViewSet,
 };
 use misketch_editor::{CommentId, Targets};
 
@@ -41,13 +41,14 @@ use crate::{
         overlay::{Loupe, Overlay},
         picking::Picker,
         presence::Presence,
+        prototype::{self, ConnectionRef, FlowPress, Prototype},
         rulers,
         selection_box::SelectionBox,
         tiles::TileLayer,
         titles::FrameTitles,
         tools::{
-            self, EditedPaint, Eyedropper, GradientTool, GuideTool, HandTool, Pointer, Requests,
-            TextEditing, Tool, ToolContext, ToolView, VectorEditing,
+            self, ConnectTool, EditedPaint, Eyedropper, GradientTool, GuideTool, HandTool, Pointer,
+            Requests, TextEditing, Tool, ToolContext, ToolView, VectorEditing,
         },
         viewport::{Projection, View, ViewMotion},
     },
@@ -69,6 +70,19 @@ const STATS_WINDOW: usize = 60;
 pub enum CanvasEvent {
     /// A creation tool finished its shape: the toolbar returns to move.
     ToolFinished,
+}
+
+/// What happens on the canvas in prototype mode, for the inspector and the
+/// presentation window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrototypeEvent {
+    /// Prototype mode was turned on or off on the canvas (shift-E).
+    ModeChanged(bool),
+    /// A connection was selected on the canvas (its source layer and the
+    /// interaction's index), or the selection was cleared with `None`.
+    ConnectionSelected(Option<ConnectionRef>),
+    /// The play icon of the flow starting at this frame was clicked.
+    PresentFlow(NodeId),
 }
 
 /// The text selected while editing a text layer in place, in character
@@ -113,6 +127,16 @@ pub struct CanvasView {
     hand: Option<HandTool>,
     /// The eyedropper, while picking a color.
     eyedropper: Option<Eyedropper>,
+    /// Whether the canvas shows the prototype (noodles, flows).
+    prototype_mode: bool,
+    prototype: Prototype,
+    /// A connection being dragged out of a connection handle.
+    connect: Option<ConnectTool>,
+    /// The connection selected on the canvas.
+    selected_connection: Option<ConnectionRef>,
+    /// While a frame is dragged by its title: how far pointers are shifted
+    /// (page units) so the drag acts as if it began inside the frame.
+    title_offset: Option<misketch_core::geometry::Vec2>,
     /// A guide being dragged out of a ruler or moved.
     guide: Option<GuideTool>,
     /// A gradient handle being dragged.
@@ -142,6 +166,7 @@ pub struct CanvasView {
 }
 
 impl EventEmitter<CanvasEvent> for CanvasView {}
+impl EventEmitter<PrototypeEvent> for CanvasView {}
 impl EventEmitter<TextSelectionChanged> for CanvasView {}
 
 impl Focusable for CanvasView {
@@ -195,6 +220,11 @@ impl CanvasView {
             vector: None,
             hand: None,
             eyedropper: None,
+            prototype_mode: false,
+            prototype: Prototype::default(),
+            connect: None,
+            selected_connection: None,
+            title_offset: None,
             guide: None,
             gradient: None,
             edited_paint: None,
@@ -388,6 +418,8 @@ impl CanvasView {
     fn active_tool(&mut self) -> &mut dyn Tool {
         if let Some(hand) = &mut self.hand {
             hand
+        } else if let Some(connect) = &mut self.connect {
+            connect
         } else if let Some(eyedropper) = &mut self.eyedropper {
             eyedropper
         } else if let Some(guide) = &mut self.guide {
@@ -408,6 +440,8 @@ impl CanvasView {
     fn current_tool(&self) -> &dyn Tool {
         if let Some(hand) = &self.hand {
             hand
+        } else if let Some(connect) = &self.connect {
+            connect
         } else if let Some(eyedropper) = &self.eyedropper {
             eyedropper
         } else if let Some(guide) = &self.guide {
@@ -506,15 +540,19 @@ impl CanvasView {
         cx.notify();
     }
 
+    /// The pointer at a window position, shifted while a frame is dragged
+    /// by its title.
     fn pointer_at(
         &self,
         position: ScreenPoint<Pixels>,
         modifiers: Modifiers,
         clicks: usize,
     ) -> Pointer {
+        let projection = self.projection();
+        let page = projection.to_page(position) + self.title_offset.unwrap_or_default();
         Pointer {
-            position,
-            page: self.projection().to_page(position),
+            position: projection.to_window(page),
+            page,
             modifiers,
             clicks,
         }
@@ -525,6 +563,7 @@ impl CanvasView {
         if self.comment.take().is_some() {
             cx.notify();
         }
+        self.title_offset = None;
         let mut pointer = self.pointer_at(event.position, event.modifiers, event.click_count);
         self.pointer = Some(pointer);
         if event.button == MouseButton::Middle || (self.space_held && self.editing.is_none()) {
@@ -538,6 +577,12 @@ impl CanvasView {
         }
         if self.eyedropper.is_some() {
             self.with_tool(cx, |canvas, tcx| canvas.active_tool().press(&pointer, tcx));
+            return;
+        }
+        if self.prototype_mode
+            && self.editing.is_none()
+            && self.prototype_press(&pointer, window, cx)
+        {
             return;
         }
         if let Some(mut gradient) = self.grab_gradient(event.position, cx) {
@@ -567,10 +612,18 @@ impl CanvasView {
                     cx,
                 );
             });
-            let document = self.session.read(cx).editor().document();
-            let corner = document.world_bounds(frame).origin();
-            pointer.page = corner + misketch_core::geometry::Vec2::new(0.5, 0.5);
-            pointer.clicks = 1;
+            // The drag then runs as if it had started at the frame's center,
+            // clear of its handles and knobs: every pointer until release is
+            // shifted by the same distance, so the frame follows without a
+            // jump.
+            let bounds = self
+                .session
+                .read(cx)
+                .editor()
+                .document()
+                .world_bounds(frame);
+            self.title_offset = Some(bounds.center() - pointer.page);
+            pointer = self.pointer_at(event.position, event.modifiers, 1);
         }
         self.with_tool(cx, |canvas, tcx| canvas.active_tool().press(&pointer, tcx));
     }
@@ -583,6 +636,7 @@ impl CanvasView {
 
     fn mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         let pointer = self.pointer_at(event.position, event.modifiers, event.click_count);
+        self.title_offset = None;
         self.pointer = Some(pointer);
         if let Some(mut hand) = self.hand.take() {
             self.with_tool(cx, |_, tcx| {
@@ -596,6 +650,11 @@ impl CanvasView {
                 gradient.moved(&pointer, tcx);
                 gradient.release(&pointer, tcx);
             });
+            return;
+        }
+        if let Some(mut connect) = self.connect.take() {
+            self.with_tool(cx, |_, tcx| connect.release(&pointer, tcx));
+            cx.notify();
             return;
         }
         if let Some(mut guide) = self.guide.take() {
@@ -674,6 +733,17 @@ impl CanvasView {
             cx.notify();
         }
         let plain = event.keystroke.modifiers == Modifiers::default();
+        let shift_only = event.keystroke.modifiers
+            == Modifiers {
+                shift: true,
+                ..Modifiers::default()
+            };
+        if event.keystroke.key == "e" && shift_only && !event.is_held && !self.is_busy() {
+            self.set_prototype_mode(!self.prototype_mode, cx);
+            cx.emit(PrototypeEvent::ModeChanged(self.prototype_mode));
+            cx.stop_propagation();
+            return;
+        }
         if event.keystroke.key == "i" && plain && !event.is_held && !self.is_busy() {
             self.start_picking(Eyedropper::for_selection(), cx);
             cx.stop_propagation();
@@ -692,6 +762,89 @@ impl CanvasView {
     ) {
         window.focus(&self.focus_handle, cx);
         self.start_picking(Eyedropper::for_callback(Box::new(picked)), cx);
+    }
+
+    /// Shows or hides the prototype on the canvas: connection noodles, the
+    /// connection handle of your selected layer and flow starting points.
+    /// The inspector's Design / Prototype switch calls it; shift-E toggles
+    /// it on the canvas and announces [`PrototypeEvent::ModeChanged`].
+    pub fn set_prototype_mode(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.prototype_mode == on {
+            return;
+        }
+        self.prototype_mode = on;
+        if !on {
+            self.connect = None;
+            self.select_connection(None, cx);
+        }
+        cx.notify();
+    }
+
+    /// Selects a connection on the canvas (or none), announcing it.
+    fn select_connection(&mut self, connection: Option<ConnectionRef>, cx: &mut Context<Self>) {
+        if self.selected_connection != connection {
+            self.selected_connection = connection;
+            cx.emit(PrototypeEvent::ConnectionSelected(connection));
+            cx.notify();
+        }
+    }
+
+    /// Your single selected layer, which shows a connection handle.
+    fn connection_source(&self, cx: &App) -> Option<NodeId> {
+        let editor = self.session.read(cx).editor();
+        match editor.actor(editor.you())?.selection.as_slice() {
+            [single] => Some(*single),
+            _ => None,
+        }
+    }
+
+    /// Handles a press that only means something in prototype mode: on a
+    /// flow's tag (play presents it, a double-click renames it, a click
+    /// selects its frame), on the connection handle (drags a connection) or
+    /// on a noodle (selects the connection). Returns whether it did.
+    fn prototype_press(
+        &mut self,
+        pointer: &Pointer,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match self.prototype.flow_at(pointer.position) {
+            Some(FlowPress::Play(start)) => {
+                cx.emit(PrototypeEvent::PresentFlow(start));
+                return true;
+            }
+            Some(FlowPress::Name(start)) => {
+                if pointer.clicks >= 2 {
+                    self.rename_flow(start, window, cx);
+                } else {
+                    self.session.update(cx, |session, cx| {
+                        let _ = session.run(
+                            SelectionSet {
+                                layers: vec![start],
+                            },
+                            cx,
+                        );
+                    });
+                }
+                return true;
+            }
+            None => {}
+        }
+        let projection = self.projection();
+        let on_handle = self.connection_source(cx).filter(|source| {
+            let document = self.session.read(cx).editor().document();
+            prototype::is_on_handle(document, *source, &projection, pointer.position)
+        });
+        if let Some(source) = on_handle {
+            let mut connect = ConnectTool::new(source);
+            self.with_tool(cx, |_, tcx| connect.press(pointer, tcx));
+            self.connect = Some(connect);
+            cx.notify();
+            return true;
+        }
+        let connection = self.prototype.connection_at(&projection, pointer.position);
+        self.select_connection(connection, cx);
+        connection.is_some()
     }
 
     fn start_picking(&mut self, eyedropper: Eyedropper, cx: &mut Context<Self>) {
@@ -765,6 +918,28 @@ impl CanvasView {
             let at = self.pointer_on_canvas();
             if import::paste(&self.session.clone(), &item, at, cx) {
                 return;
+            }
+        }
+        if let Some(connection) = self.selected_connection {
+            match id {
+                "layer.delete" => {
+                    self.session.update(cx, |session, cx| {
+                        let _ = session.run(
+                            InteractionRemove {
+                                layers: Targets::layers([connection.source]),
+                                index: Some(connection.index),
+                            },
+                            cx,
+                        );
+                    });
+                    self.select_connection(None, cx);
+                    return;
+                }
+                "selection.clear" => {
+                    self.select_connection(None, cx);
+                    return;
+                }
+                _ => {}
             }
         }
         match id {
@@ -853,6 +1028,38 @@ impl CanvasView {
             .node(frame)
             .map(|node| node.name.clone())
             .unwrap_or_default();
+        self.start_renaming(RenameTarget::Frame(frame), name, window, cx);
+    }
+
+    /// Renames the flow starting at `start` in place over its tag
+    /// (`flow.rename`).
+    fn rename_flow(&mut self, start: NodeId, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self
+            .session
+            .read(cx)
+            .editor()
+            .document()
+            .node(self.page)
+            .and_then(|page| {
+                page.prototype
+                    .flows
+                    .iter()
+                    .find(|flow| flow.start == start)
+                    .map(|flow| flow.name.clone())
+            })
+            .unwrap_or_default();
+        self.start_renaming(RenameTarget::Flow(start), name, window, cx);
+    }
+
+    /// Puts a field over a frame's title or a flow's tag; enter or a click
+    /// elsewhere commits, esc cancels.
+    fn start_renaming(
+        &mut self,
+        target: RenameTarget,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let input = cx.new(|cx| {
             let mut input = TextInput::new(window, cx);
             input.set_text(name, cx);
@@ -871,14 +1078,17 @@ impl CanvasView {
             let name = input.read(cx).text().trim().to_string();
             if commit && !name.is_empty() {
                 this.session.update(cx, |session, cx| {
-                    let _ = session.run(
-                        LayerRename {
-                            layers: Targets::layers([renaming.frame]),
-                            name,
-                            find: None,
-                        },
-                        cx,
-                    );
+                    let _ = match renaming.target {
+                        RenameTarget::Frame(frame) => session.run(
+                            LayerRename {
+                                layers: Targets::layers([frame]),
+                                name,
+                                find: None,
+                            },
+                            cx,
+                        ),
+                        RenameTarget::Flow(start) => session.run(FlowRename { start, name }, cx),
+                    };
                 });
             }
             window.focus(&this.focus_handle, cx);
@@ -891,7 +1101,7 @@ impl CanvasView {
             field.update(cx, |field, cx| field.select_all_text(cx));
         });
         self.renaming = Some(Renaming {
-            frame,
+            target,
             input,
             _subscription: subscription,
         });
@@ -954,7 +1164,20 @@ impl CanvasView {
             let session = self.session.read(cx);
             let editor = session.editor();
             let document = editor.document().clone();
-            let overlay = self.overlay(&projection, cx);
+            let mut overlay = self.overlay(&projection, cx);
+            if self.prototype_mode {
+                let selection = editor
+                    .actor(editor.you())
+                    .map(|you| you.selection.clone())
+                    .unwrap_or_default();
+                let noodles = self.prototype.noodles(
+                    &document,
+                    self.page,
+                    &selection,
+                    self.selected_connection,
+                );
+                overlay.noodles.splice(0..0, noodles);
+            }
             // Other actors' name tags sit where a selected frame's title is;
             // the tag names the same thing, so the title steps aside.
             let mut untitled: Vec<NodeId> = {
@@ -965,9 +1188,20 @@ impl CanvasView {
                     .flat_map(|actor| actor.selection.iter().copied())
                     .collect()
             };
-            untitled.extend(self.renaming.as_ref().map(|renaming| renaming.frame));
+            untitled.extend(
+                self.renaming
+                    .as_ref()
+                    .and_then(|renaming| match renaming.target {
+                        RenameTarget::Frame(frame) => Some(frame),
+                        RenameTarget::Flow(_) => None,
+                    }),
+            );
             self.titles
                 .paint(&document, &projection, &untitled, window, cx);
+            if self.prototype_mode {
+                self.prototype
+                    .paint_flows(&document, &projection, window, cx);
+            }
             if options.layout_grids {
                 rulers::paint_layout_grids(&document, &projection, self.titles.frames(), window);
             }
@@ -1056,6 +1290,16 @@ impl CanvasView {
             && let Some(bounds) = SelectionBox::of(document, &[layer])
         {
             overlay.hover.push(bounds.corners());
+        }
+        if self.prototype_mode
+            && self.connect.is_none()
+            && let [layer] = selection
+        {
+            let bounds = document.world_bounds(*layer);
+            overlay.connection_handle = Some(misketch_core::geometry::Point::new(
+                bounds.x1,
+                bounds.center().y,
+            ));
         }
         self.current_tool().overlay(&mut overlay, &view);
         if self.eyedropper.is_some()
@@ -1149,6 +1393,7 @@ impl CanvasView {
 
     fn is_busy(&self) -> bool {
         self.hand.is_some()
+            || self.connect.is_some()
             || self.guide.is_some()
             || self.gradient.is_some()
             || self.current_tool().is_busy()
@@ -1656,16 +1901,28 @@ impl CanvasView {
 
 /// A frame title being renamed in place.
 struct Renaming {
-    frame: NodeId,
+    target: RenameTarget,
     input: Entity<TextInput>,
     _subscription: Subscription,
+}
+
+/// What is being renamed in place.
+#[derive(Clone, Copy)]
+enum RenameTarget {
+    /// A frame, over its title.
+    Frame(NodeId),
+    /// A flow, by its starting frame, over its tag.
+    Flow(NodeId),
 }
 
 impl CanvasView {
     /// The field over a title being renamed, placed where the title was.
     fn rename_field(&self, cx: &App) -> Option<impl IntoElement> {
         let renaming = self.renaming.as_ref()?;
-        let bounds = self.titles.bounds(renaming.frame)?;
+        let bounds = match renaming.target {
+            RenameTarget::Frame(frame) => self.titles.bounds(frame)?,
+            RenameTarget::Flow(start) => self.prototype.tag_bounds(start)?,
+        };
         let colors = Theme::of(cx).colors();
         let origin = bounds.origin - self.region.origin;
         Some(

@@ -1,5 +1,7 @@
 //! The Inspector panel (DESIGN.md §6): the properties of your selection as a
 //! column of sections, or the page's properties when nothing is selected.
+//! Its title row switches between two modes: *Design* (how layers look) and
+//! *Prototype* (what they do when the prototype is played).
 //!
 //! The panel only orders sections and keeps them current: on any change to
 //! the file, your selection or another actor's activity it takes one
@@ -16,7 +18,7 @@ use misketch_core::{Color, NodeId};
 
 use super::canvas::TextSelection;
 use crate::{
-    components::{EmptyState, ScrollArea},
+    components::{EmptyState, PanelSection, ScrollArea},
     inspector::{
         Edits, Holders, Inspection, SectionSlot, Selection, TextRange, sections,
         variables_dialog::{CloseVariables, VariablesDialog},
@@ -34,6 +36,25 @@ pub enum InspectorEvent {
     /// A color picker's eyedropper was pressed: the canvas picks a color
     /// and hands it back with [`InspectorPanel::set_picked_color`].
     PickColor,
+    /// The panel switched between Design and Prototype; the canvas shows
+    /// prototype connections while it is in Prototype.
+    ModeChanged(InspectorMode),
+    /// A flow's Play button was pressed: present the prototype from the
+    /// top-level frame `flow_start`.
+    Play {
+        /// The frame the flow starts on.
+        flow_start: NodeId,
+    },
+}
+
+/// What the inspector shows: how layers look, or what they do.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum InspectorMode {
+    /// Layout, fills, text and the rest of a layer's design.
+    #[default]
+    Design,
+    /// Interactions, scroll behavior, flows and presentation settings.
+    Prototype,
 }
 
 /// The inspector.
@@ -41,7 +62,9 @@ pub struct InspectorPanel {
     focus_handle: FocusHandle,
     session: Entity<Session>,
     edits: Edits,
-    sections: Vec<SectionSlot>,
+    mode: InspectorMode,
+    design: Vec<SectionSlot>,
+    prototype: Vec<SectionSlot>,
     nothing_selected: bool,
     refresh_requested: bool,
     variables_dialog: Option<(Entity<VariablesDialog>, Subscription)>,
@@ -66,7 +89,8 @@ impl InspectorPanel {
         #[cfg(debug_assertions)]
         crate::inspector::demo::build(&session, cx);
         let edits = Edits::new(session.clone());
-        let sections = sections::all(&edits, window, cx);
+        let design = sections::design(&edits, window, cx);
+        let prototype = sections::prototype(&edits, window, cx);
         let session_events = cx.subscribe_in(
             &session,
             window,
@@ -81,7 +105,9 @@ impl InspectorPanel {
             focus_handle: cx.focus_handle(),
             session,
             edits,
-            sections,
+            mode: InspectorMode::Design,
+            design,
+            prototype,
             nothing_selected: true,
             refresh_requested: false,
             variables_dialog: None,
@@ -125,6 +151,23 @@ impl InspectorPanel {
         self.edits.finish_color_pick(color, cx);
     }
 
+    /// Shows `mode`'s sections and tells the owner.
+    pub fn set_mode(&mut self, mode: InspectorMode, window: &mut Window, cx: &mut Context<Self>) {
+        if mode == self.mode {
+            return;
+        }
+        self.mode = mode;
+        cx.emit(InspectorEvent::ModeChanged(mode));
+        self.refresh(window, cx);
+    }
+
+    fn sections_mut(&mut self) -> &mut Vec<SectionSlot> {
+        match self.mode {
+            InspectorMode::Design => &mut self.design,
+            InspectorMode::Prototype => &mut self.prototype,
+        }
+    }
+
     /// Events arrive in bursts (one per command during a drag); the panel
     /// catches up once per frame.
     fn request_refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -143,7 +186,8 @@ impl InspectorPanel {
         let selection = Selection::of(editor);
         let holders = Holders::of(editor, &selection);
         let inspection = Inspection { selection, holders };
-        for section in &mut self.sections {
+        // Hidden sections catch up when their mode is shown again.
+        for section in self.sections_mut() {
             section.show(&inspection, window, cx);
         }
         self.nothing_selected = inspection.selection.is_empty();
@@ -189,6 +233,9 @@ impl Render for InspectorPanel {
             self.announced_picks = picks;
             cx.emit(InspectorEvent::PickColor);
         }
+        if let Some(flow_start) = self.edits.take_play_request() {
+            cx.emit(InspectorEvent::Play { flow_start });
+        }
         let paint = self.edits.editing_paint();
         if paint != self.announced_paint {
             self.announced_paint = paint;
@@ -202,21 +249,46 @@ impl Render for InspectorPanel {
             )
             .priority(3)
         });
-        let views = self.sections.iter().filter_map(SectionSlot::view);
+        let sections = match self.mode {
+            InspectorMode::Design => &self.design,
+            InspectorMode::Prototype => &self.prototype,
+        };
+        let views = sections.iter().filter_map(SectionSlot::view);
+        let panel = cx.entity();
+        let modes = PanelSection::new("Design")
+            .modes(
+                &["Design", "Prototype"],
+                usize::from(self.mode == InspectorMode::Prototype),
+                move |index, window, cx| {
+                    let mode = if index == 1 {
+                        InspectorMode::Prototype
+                    } else {
+                        InspectorMode::Design
+                    };
+                    panel.update(cx, |panel, cx| panel.set_mode(mode, window, cx));
+                },
+            )
+            .first()
+            .flush();
         div()
             .id("inspector")
             .track_focus(&self.focus_handle)
             .size_full()
+            .flex()
+            .flex_col()
+            .child(modes)
             .child(
-                ScrollArea::new("inspector-scroll").child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .children(views)
-                        .when(self.nothing_selected, |this| {
-                            this.child(EmptyState::new("Select a layer to see its properties"))
-                        }),
-                ),
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(ScrollArea::new("inspector-scroll").child(
+                        div().flex().flex_col().children(views).when(
+                            self.nothing_selected && self.mode == InspectorMode::Design,
+                            |this| {
+                                this.child(EmptyState::new("Select a layer to see its properties"))
+                            },
+                        ),
+                    )),
             )
             .children(self.edits.variable_picker(window))
             .children(dialog)

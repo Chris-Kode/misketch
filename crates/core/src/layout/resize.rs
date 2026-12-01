@@ -120,41 +120,9 @@ impl Solver<'_, '_> {
     /// footprint changes in that direction and centered on `target`.
     pub(super) fn set_footprint(&mut self, id: NodeId, target: Rect, cause: Cause) {
         let Some(node) = self.node(id) else { return };
-        let (old_size, transform, kind) = (node.size, node.transform, node.kind);
-        let current = footprint(node);
-        let orientation = orientation(transform);
-        let size = clamp_size(
-            kind,
-            match orientation {
-                Orientation::Upright => target.size(),
-                Orientation::Sideways => Size::new(target.height(), target.width()),
-                Orientation::Tilted => {
-                    let (sx, sy) = (
-                        ratio(target.width(), current.width()),
-                        ratio(target.height(), current.height()),
-                    );
-                    let [a, b, c, d, ..] = transform.as_coeffs();
-                    let stretch = |x: f64, y: f64| {
-                        let length = x.hypot(y);
-                        if length > 0.0 {
-                            (x * sx).hypot(y * sy) / length
-                        } else {
-                            1.0
-                        }
-                    };
-                    Size::new(
-                        old_size.width * stretch(a, b),
-                        old_size.height * stretch(c, d),
-                    )
-                }
-            },
-        );
-        let resized = transform.transform_rect_bbox(size.to_rect());
-        let offset = match orientation {
-            Orientation::Tilted => target.center() - resized.center(),
-            _ => target.origin() - resized.origin(),
-        };
-        self.set_box(id, size, Affine::translate(offset) * transform);
+        let old_size = node.size;
+        let (size, transform) = fit_footprint(node, target);
+        self.set_box(id, size, transform);
         if !same_size(size, old_size) {
             self.resize_contents(id, old_size, cause);
         } else if cause == Cause::Layout && self.pending.contains(&id) {
@@ -284,6 +252,76 @@ impl Solver<'_, '_> {
             self.set_footprint(child, target, Cause::External);
         }
     }
+}
+
+/// The size and transform that make `node`'s footprint (its axis-aligned
+/// box in the parent) `target`, keeping its rotation.
+///
+/// A node rotated by a multiple of 90° fits `target` exactly; one rotated
+/// by another angle is stretched along its own axes by the amount its
+/// footprint changes in that direction and centered on `target`.
+fn fit_footprint(node: &Node, target: Rect) -> (Size, Affine) {
+    let (old_size, transform, kind) = (node.size, node.transform, node.kind);
+    let current = footprint(node);
+    let orientation = orientation(transform);
+    let size = clamp_size(
+        kind,
+        match orientation {
+            Orientation::Upright => target.size(),
+            Orientation::Sideways => Size::new(target.height(), target.width()),
+            Orientation::Tilted => {
+                let (sx, sy) = (
+                    ratio(target.width(), current.width()),
+                    ratio(target.height(), current.height()),
+                );
+                let [a, b, c, d, ..] = transform.as_coeffs();
+                let stretch = |x: f64, y: f64| {
+                    let length = x.hypot(y);
+                    if length > 0.0 {
+                        (x * sx).hypot(y * sy) / length
+                    } else {
+                        1.0
+                    }
+                };
+                Size::new(
+                    old_size.width * stretch(a, b),
+                    old_size.height * stretch(c, d),
+                )
+            }
+        },
+    );
+    let resized = transform.transform_rect_bbox(size.to_rect());
+    let offset = match orientation {
+        Orientation::Tilted => target.center() - resized.center(),
+        _ => target.origin() - resized.origin(),
+    };
+    (size, Affine::translate(offset) * transform)
+}
+
+/// The size and transform `node` takes inside a parent of size `new_parent`
+/// when its values were made for a parent of size `old_parent`, following
+/// its constraints: how a main component's layer is placed in an instance
+/// sized differently.
+pub(crate) fn constrained_box(node: &Node, old_parent: Size, new_parent: Size) -> (Size, Affine) {
+    let current = footprint(node);
+    let (x0, width) = follow(
+        node.constraints.horizontal,
+        current.x0,
+        current.width(),
+        old_parent.width,
+        new_parent.width,
+    );
+    let (y0, height) = follow(
+        node.constraints.vertical,
+        current.y0,
+        current.height(),
+        old_parent.height,
+        new_parent.height,
+    );
+    fit_footprint(
+        node,
+        Rect::from_origin_size((x0, y0), (width.max(MIN_SIZE), height)),
+    )
 }
 
 /// Where a child spanning `start..start + length` along one axis goes when its

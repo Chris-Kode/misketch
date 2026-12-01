@@ -131,6 +131,8 @@ const MENUS: &[(&str, &[Entry])] = &[
             Variant("view.set_option", r#"{"option":"outlines"}"#),
             Variant("view.set_option", r#"{"option":"resolved_comments"}"#),
             Separator,
+            Command("prototype.present"),
+            Separator,
             Command("view.zoom_in"),
             Command("view.zoom_out"),
             Command("view.zoom_to_100"),

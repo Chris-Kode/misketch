@@ -40,6 +40,10 @@ pub enum LayoutMode {
     Horizontal,
     /// Children flow top to bottom.
     Vertical,
+    /// Children sit in the cells of a grid of column and row tracks (see
+    /// [`GridLayout`]); `gap` separates columns and `cross_gap` rows,
+    /// `primary_align` and `cross_align` place each child within its cell.
+    Grid,
 }
 
 /// Distribution of children along the container's direction.
@@ -125,6 +129,21 @@ pub struct AutoLayout {
     /// Draw the first child on top instead of the last.
     #[serde(skip_serializing_if = "is_default")]
     pub first_on_top: bool,
+    /// With wrapping: how wrapped lines share the container's height.
+    #[serde(skip_serializing_if = "is_default")]
+    pub align_content: AlignContent,
+}
+
+/// How the lines of a wrapping auto layout use room left across them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AlignContent {
+    /// Lines sit together, `cross_gap` apart, placed by `cross_align`.
+    #[default]
+    Packed,
+    /// The first line at the top, the last at the bottom, the room left
+    /// shared between them (never less than `cross_gap`).
+    SpaceBetween,
 }
 
 /// How a layer's width or height is decided.
@@ -170,6 +189,64 @@ pub struct LayoutItem {
     /// Upper bound for the height, in pixels.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_height: Option<f64>,
+}
+
+/// A child's place in a grid, counted from 0.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub struct GridCell {
+    /// The first column it occupies.
+    pub column: u32,
+    /// The first row it occupies.
+    pub row: u32,
+    /// How many columns it spans, at least 1.
+    #[serde(default = "one_track")]
+    pub column_span: u32,
+    /// How many rows it spans, at least 1.
+    #[serde(default = "one_track")]
+    pub row_span: u32,
+}
+
+impl GridCell {
+    /// The single cell at `column`, `row`.
+    pub fn at(column: u32, row: u32) -> Self {
+        Self {
+            column,
+            row,
+            column_span: 1,
+            row_span: 1,
+        }
+    }
+}
+
+fn one_track() -> u32 {
+    1
+}
+
+/// How wide a grid column or how tall a grid row is.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", content = "value", rename_all = "snake_case")]
+pub enum Track {
+    /// This many pixels.
+    Fixed(f64),
+    /// A share of the room fixed and hugging tracks leave, in proportion to
+    /// this weight (`1.0` is one share). In a grid that hugs on this axis,
+    /// shares are sized so each fits its content.
+    Fill(f64),
+    /// As large as the largest child in it.
+    Hug,
+}
+
+/// A grid auto layout's tracks. Children placed beyond the last track (or
+/// placed automatically when every cell is taken) add hugging tracks.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct GridLayout {
+    /// Column widths, left to right.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub columns: Vec<Track>,
+    /// Row heights, top to bottom.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rows: Vec<Track>,
 }
 
 /// A visual grid overlaid on a frame as a design aid. It is never exported.
@@ -228,8 +305,11 @@ pub struct Guide {
 
 mod auto_layout;
 mod flow;
+mod grid;
 mod resize;
 mod settle;
 mod solver;
 
+pub use grid::GridTracks;
+pub(crate) use resize::constrained_box;
 pub(crate) use settle::settle;

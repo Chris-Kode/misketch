@@ -22,6 +22,7 @@ mod node;
 mod page_index;
 mod paint;
 mod project;
+pub mod prototype;
 mod restore;
 pub mod shape;
 mod stroke;
@@ -33,12 +34,16 @@ mod vector_shape;
 
 pub use assets::Assets;
 pub use color::Color;
+pub use component::{
+    ComponentProperty, ComponentPropertyKind, InstanceProperty, PropertyTarget, PropertyValue,
+};
 pub use document::{Change, Document, DocumentError, Edit, Op};
 pub use effect::{Blur, BlurRamp, Effect, Glass, Noise, NoiseMode, Shadow, Texture};
 pub use hit::{Hit, HitPart, RectHit};
 pub use layout::{
-    AutoLayout, Constraint, Constraints, CrossAlign, Guide, GuideAxis, LayoutGrid, LayoutItem,
-    LayoutMode, Padding, PrimaryAlign, Sizing,
+    AlignContent, AutoLayout, Constraint, Constraints, CrossAlign, GridCell, GridLayout,
+    GridTracks, Guide, GuideAxis, LayoutGrid, LayoutItem, LayoutMode, Padding, PrimaryAlign,
+    Sizing, Track,
 };
 pub use library::{
     BoundProperty, CollectionId, Library, Mode, ModeId, Style, StyleId, StyleKind, StyleSlot,

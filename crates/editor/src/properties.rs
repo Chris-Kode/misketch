@@ -4,8 +4,10 @@
 //! applies them all.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 
 use kurbo::{Affine, BezPath, Point, Shape, Size};
+use misketch_core::text::{self, AxisTag, FontFeature};
 use misketch_core::{
     AutoLayout, BlendMode, Color, Constraint, CrossAlign, Effect, ExportSetting, FillRule,
     LayoutGrid, LayoutMode, LetterSpacing, LineHeight, MaskKind, Node, NodeKind, Padding, Paint,
@@ -220,6 +222,9 @@ pub struct AutoLayoutArgs {
     pub strokes_included: Option<bool>,
     /// Draw the first child on top instead of the last.
     pub first_on_top: Option<bool>,
+    /// With wrapping: `packed` (lines `cross_gap` apart) or `space_between`
+    /// (lines spread over the container's height).
+    pub align_content: Option<misketch_core::AlignContent>,
 }
 
 /// How a layer sizes itself and takes part in its parent's auto layout.
@@ -263,8 +268,26 @@ pub struct TextStyleArgs {
     pub paragraph_spacing: Option<f64>,
     /// `none`, `underline` or `strikethrough`.
     pub text_decoration: Option<TextDecoration>,
-    /// Letter case on display: `original`, `upper`, `lower` or `title`.
+    /// Letter case on display: `original`, `upper`, `lower`, `title`,
+    /// `small_caps` or `all_small_caps` (small caps need a font with
+    /// `smcp`; see `text.font_features`).
     pub text_case: Option<TextCase>,
+    /// OpenType features to turn on (`true`), off (`false`) or back to the
+    /// font's default (`null`), by tag: `{"tnum": true, "liga": false,
+    /// "ss01": true}`. Tags: liga, dlig, calt, tnum, pnum, lnum, onum,
+    /// frac, sups, subs, ordn, zero, case, ss01–ss20. Turning on one of a
+    /// pair (tnum/pnum, lnum/onum, sups/subs) turns the other off. Features
+    /// not given keep their setting.
+    pub features: Option<BTreeMap<FontFeature, Option<bool>>>,
+    /// Variable font axis values by tag, or `null` to return an axis to its
+    /// default: `{"wdth": 75, "opsz": 32}`. The weight axis follows
+    /// `font_weight` unless `wght` is set. Axes not given keep their value;
+    /// see `text.font_axes` for a family's axes and ranges.
+    pub variations: Option<BTreeMap<AxisTag, Option<f64>>>,
+    /// Indent of each paragraph's first line, in pixels.
+    pub paragraph_indent: Option<f64>,
+    /// Space between consecutive list items, in pixels.
+    pub list_spacing: Option<f64>,
 }
 
 impl TextStyleArgs {
@@ -290,6 +313,20 @@ impl TextStyleArgs {
         set(&mut style.paragraph_spacing, &self.paragraph_spacing);
         set(&mut style.decoration, &self.text_decoration);
         set(&mut style.case, &self.text_case);
+        for (feature, value) in self.features.iter().flatten() {
+            text::set_feature(&mut style.features, *feature, *value);
+        }
+        for (axis, value) in self.variations.iter().flatten() {
+            match value {
+                Some(value) => style.variations.insert(*axis, *value),
+                None => style.variations.remove(axis),
+            };
+        }
+        set(
+            &mut style.paragraph_indent,
+            &self.paragraph_indent.map(|indent| indent.max(0.0)),
+        );
+        set(&mut style.list_spacing, &self.list_spacing);
     }
 }
 
@@ -351,6 +388,12 @@ pub struct Properties {
     /// "gutter": 20, "margin": 24, "color": "#FF000019"}` or the same with
     /// `rows`.
     pub layout_grids: Option<Vec<LayoutGrid>>,
+    /// Frames only: which way content larger than the frame scrolls in a
+    /// prototype: `none`, `vertical`, `horizontal` or `both`.
+    pub overflow: Option<misketch_core::prototype::Overflow>,
+    /// How the layer moves when its frame scrolls in a prototype:
+    /// `scrolls`, `fixed` or `sticky`.
+    pub scroll_position: Option<misketch_core::prototype::ScrollPosition>,
     /// Containers only: hide content outside the box.
     pub clips_content: Option<bool>,
     /// Use the layer as a mask for the siblings above it.
@@ -442,6 +485,8 @@ impl Properties {
         );
         set(&mut node.effects, &self.effects);
         set(&mut node.layout_grids, &self.layout_grids);
+        set(&mut node.overflow, &self.overflow);
+        set(&mut node.scroll_position, &self.scroll_position);
         set(&mut node.clips_content, &self.clips_content);
         if let Some(mask) = self.mask {
             node.mask = mask.kind();
@@ -603,6 +648,7 @@ fn apply_layout(args: &AutoLayoutArgs, layout: &mut AutoLayout) {
     set(&mut layout.cross_align, &args.cross_align);
     set(&mut layout.strokes_included, &args.strokes_included);
     set(&mut layout.first_on_top, &args.first_on_top);
+    set(&mut layout.align_content, &args.align_content);
 }
 
 fn apply_sizing(args: &SizingArgs, node: &mut Node) {

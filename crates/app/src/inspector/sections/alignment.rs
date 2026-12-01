@@ -115,7 +115,7 @@ impl Render for AlignmentSection {
             Write::command(LayerTidyUp::default()),
             self.count >= 2,
         );
-        PanelSection::new("Alignment").first().child(
+        PanelSection::new("Alignment").child(
             div()
                 .flex()
                 .justify_between()

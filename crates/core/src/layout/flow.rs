@@ -13,8 +13,8 @@ use super::solver::{
     Orientation, Solver, clamp_size, fits_children, flows, footprint, orientation, same_size,
 };
 use crate::{
-    AutoLayout, CrossAlign, LayoutMode, Node, NodeId, NodeKind, PrimaryAlign, Sizing, StrokeAlign,
-    text,
+    AlignContent, AutoLayout, CrossAlign, LayoutMode, Node, NodeId, NodeKind, PrimaryAlign, Sizing,
+    StrokeAlign, text,
 };
 
 /// How an auto layout container's width or height is decided during a pass.
@@ -36,29 +36,29 @@ pub(super) struct Arrangement {
 
 /// One child in the flow, in the container's axes (index 0 is x, 1 is y).
 #[derive(Debug)]
-struct Entry {
-    id: NodeId,
+pub(super) struct Entry {
+    pub(super) id: NodeId,
     /// The node's local axes are swapped relative to the container's.
-    sideways: bool,
-    sizing: [Sizing; 2],
-    min: [f64; 2],
-    max: [f64; 2],
+    pub(super) sideways: bool,
+    pub(super) sizing: [Sizing; 2],
+    pub(super) min: [f64; 2],
+    pub(super) max: [f64; 2],
     /// Room the child's stroke takes outside its box, before and after.
-    outset: [[f64; 2]; 2],
+    pub(super) outset: [[f64; 2]; 2],
     /// The footprint size: the stored one at first, then the resolved one.
-    size: [f64; 2],
-    position: [f64; 2],
+    pub(super) size: [f64; 2],
+    pub(super) position: [f64; 2],
     /// Distance from the top of the entry (outset included) to its first
     /// baseline.
-    baseline: f64,
+    pub(super) baseline: f64,
 }
 
 impl Entry {
-    fn total(&self, axis: usize) -> f64 {
+    pub(super) fn total(&self, axis: usize) -> f64 {
         self.size[axis] + self.outset[axis][0] + self.outset[axis][1]
     }
 
-    fn clamp(&self, axis: usize, length: f64) -> f64 {
+    pub(super) fn clamp(&self, axis: usize, length: f64) -> f64 {
         length
             .max(self.min[axis])
             .min(self.max[axis].max(self.min[axis]))
@@ -107,10 +107,13 @@ impl Solver<'_, '_> {
     }
 
     /// Computes the layout of container `id` without writing anything.
-    fn arrange(&mut self, id: NodeId, extent: [Extent; 2]) -> Arrangement {
+    pub(super) fn arrange(&mut self, id: NodeId, extent: [Extent; 2]) -> Arrangement {
         let Some(container) = self.node(id) else {
             return Arrangement::default();
         };
+        if container.layout.mode == LayoutMode::Grid {
+            return self.arrange_grid(id, extent).arrangement;
+        }
         let layout = container.layout;
         let padding = padding(container);
         let limits = limits(container);
@@ -264,7 +267,7 @@ impl Solver<'_, '_> {
 
     /// The length an entry takes along `axis` when nothing imposes it,
     /// knowing its already resolved width when measuring its height.
-    fn natural(&mut self, entry: &Entry, axis: usize) -> f64 {
+    pub(super) fn natural(&mut self, entry: &Entry, axis: usize) -> f64 {
         if entry.sizing[axis] == Sizing::Fixed {
             return entry.size[axis];
         }
@@ -350,7 +353,7 @@ impl Solver<'_, '_> {
     /// text's first line, or for an auto layout container the first
     /// baseline of the first child in its flow that has one (as Figma
     /// aligns nested auto layout by the first text inside).
-    fn first_baseline(&mut self, id: NodeId, size: Size) -> Option<f64> {
+    pub(super) fn first_baseline(&mut self, id: NodeId, size: Size) -> Option<f64> {
         let node = self.node(id)?;
         if node.kind == NodeKind::Text {
             return text::layout(&node.text, size)
@@ -377,7 +380,7 @@ impl Solver<'_, '_> {
     }
 
     /// The children of container `id` that take part in its flow.
-    fn entries(&self, id: NodeId) -> Vec<Entry> {
+    pub(super) fn entries(&self, id: NodeId) -> Vec<Entry> {
         let Some(container) = self.node(id) else {
             return Vec::new();
         };
@@ -560,10 +563,16 @@ fn position_across(
     wraps: bool,
 ) {
     let mut cursor = start;
+    let mut spacing = layout.cross_gap;
     if wraps {
-        let gaps = layout.cross_gap * lines.len().saturating_sub(1) as f64;
-        let block = lines.iter().map(|line| line.cross).sum::<f64>() + gaps;
-        cursor += align_offset(layout.cross_align, inner - block);
+        let content: f64 = lines.iter().map(|line| line.cross).sum();
+        let between = lines.len().saturating_sub(1) as f64;
+        if layout.align_content == AlignContent::SpaceBetween && between > 0.0 {
+            spacing = ((inner - content) / between).max(layout.cross_gap);
+        } else {
+            let block = content + layout.cross_gap * between;
+            cursor += align_offset(layout.cross_align, inner - block);
+        }
     }
     for line in lines {
         for entry in &mut entries[line.entries.clone()] {
@@ -573,11 +582,11 @@ fn position_across(
             };
             entry.position[axis] = cursor + offset + entry.outset[axis][0];
         }
-        cursor += line.cross + layout.cross_gap;
+        cursor += line.cross + spacing;
     }
 }
 
-fn align_offset(align: CrossAlign, free: f64) -> f64 {
+pub(super) fn align_offset(align: CrossAlign, free: f64) -> f64 {
     match align {
         CrossAlign::Min | CrossAlign::Baseline => 0.0,
         CrossAlign::Center => free / 2.0,
@@ -587,7 +596,7 @@ fn align_offset(align: CrossAlign, free: f64) -> f64 {
 
 /// A container's padding per axis (before, after), including its inner
 /// stroke when strokes are part of the layout.
-fn padding(container: &Node) -> [[f64; 2]; 2] {
+pub(super) fn padding(container: &Node) -> [[f64; 2]; 2] {
     let padding = container.layout.padding;
     let stroke = if container.layout.strokes_included {
         stroke_extent(container, StrokeAlign::Inside)
@@ -620,7 +629,7 @@ fn stroke_extent(node: &Node, side: StrokeAlign) -> f64 {
 }
 
 /// A container's (min, max) size per axis.
-fn limits(node: &Node) -> [(f64, f64); 2] {
+pub(super) fn limits(node: &Node) -> [(f64, f64); 2] {
     let item = node.layout_item;
     [
         (
