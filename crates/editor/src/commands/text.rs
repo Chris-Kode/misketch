@@ -1,16 +1,18 @@
 //! Text content and typography.
 
-use misketch_core::{NodeKind, TextAlign, TextAutoResize, TextVerticalAlign};
+use misketch_core::{NodeId, NodeKind, TextAlign, TextAutoResize, TextVerticalAlign};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
 use super::shared::update_targets;
 use crate::properties::{PaintInput, TextStyleArgs, paints};
 use crate::registry::Registry;
+use crate::text_index::{byte_offset, character_index};
 use crate::{Category, Command, CommandError, CommandKind, Context, Targets};
 
 pub(super) fn register(registry: &mut Registry) {
     registry.add::<TextSetCharacters>();
+    registry.add::<TextReplace>();
     registry.add::<TextSetStyle>();
     registry.add::<TextSetAlign>();
     registry.add::<TextSetAutoResize>();
@@ -69,13 +71,62 @@ impl Command for TextSetCharacters {
     }
 }
 
+/// Replaces a range of a text layer's characters.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+pub struct TextReplace {
+    /// The text layer to edit.
+    pub layer: NodeId,
+    /// First character to replace: a character index (Unicode scalar
+    /// values, not bytes), from 0.
+    pub start: usize,
+    /// One past the last character to replace; equal to `start` to insert.
+    pub end: usize,
+    /// The text to put there; empty to delete the range.
+    pub characters: String,
+}
+
+/// Where replaced text ended up, in character indices.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct TextRange {
+    /// First character of the new text.
+    pub start: usize,
+    /// One past its last character: the caret position after typing.
+    pub end: usize,
+}
+
+impl Command for TextReplace {
+    type Output = TextRange;
+    const ID: &'static str = "text.replace";
+    const LABEL: &'static str = "Type text";
+    const DESCRIPTION: &'static str = "Replaces the characters from `start` to `end` of a text layer (insert with start = end, delete with empty characters); inserted text takes the style of the text it replaces or follows, and other range styles stay. Returns the new text's range in character indices.";
+    const CATEGORY: Category = Category::Text;
+    const KIND: CommandKind = CommandKind::Edit;
+
+    fn run(self, context: &mut Context) -> Result<TextRange, CommandError> {
+        let texts = text_layers(context, &Targets::layers([self.layer]))?;
+        let mut range = None;
+        update_targets(context, &texts, |node| {
+            let text = &mut node.text;
+            let start = byte_offset(&text.characters, self.start);
+            let end = byte_offset(&text.characters, self.end.max(self.start));
+            let inserted = text.replace(start..end, &self.characters);
+            range = Some(TextRange {
+                start: character_index(&text.characters, inserted.start),
+                end: character_index(&text.characters, inserted.end),
+            });
+        })?;
+        range.ok_or_else(|| CommandError::failed("The text could not be edited."))
+    }
+}
+
 /// Styles text, whole or a range.
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
 pub struct TextSetStyle {
     /// Text layers to change. Omit to use the selection.
     #[serde(default)]
     pub layers: Targets,
-    /// First character to style, counting from 0. Omit `start` and `end`
+    /// First character to style: a character index (Unicode scalar values,
+    /// not bytes), from 0. Omit `start` and `end`
     /// to style the whole text.
     pub start: Option<usize>,
     /// One past the last character to style. Defaults to the end.
@@ -105,9 +156,9 @@ impl Command for TextSetStyle {
             let range = if whole {
                 0..text.characters.len()
             } else {
-                let start = byte_index(&text.characters, self.start.unwrap_or(0));
+                let start = byte_offset(&text.characters, self.start.unwrap_or(0));
                 let end = self.end.map_or(text.characters.len(), |end| {
-                    byte_index(&text.characters, end)
+                    byte_offset(&text.characters, end)
                 });
                 start..end.max(start)
             };
@@ -124,13 +175,6 @@ impl Command for TextSetStyle {
         })?;
         Ok(())
     }
-}
-
-/// The byte offset of the character at `index`, or the text's length.
-fn byte_index(text: &str, index: usize) -> usize {
-    text.char_indices()
-        .nth(index)
-        .map_or(text.len(), |(byte, _)| byte)
 }
 
 /// Aligns text inside its box.
