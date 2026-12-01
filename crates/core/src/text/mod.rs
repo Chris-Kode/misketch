@@ -1,16 +1,34 @@
 //! Text content, its styling, and text layout.
 //!
-//! [`TextData`] is what a text layer stores. [`layout`] turns it into
-//! positioned glyph outlines for rendering and measuring; callers never deal
-//! with fonts, shaping or line breaking.
+//! [`TextData`] is what a text layer stores, with editing helpers that keep
+//! its styled spans consistent ([`TextData::replace`],
+//! [`TextData::update_style`], [`TextData::set_fills`],
+//! [`TextData::style_in`]). [`layout`] turns it into positioned glyph
+//! outlines for rendering and measuring, and the resulting [`TextLayout`]
+//! answers caret and selection questions for in-place editing. Callers never
+//! deal with fonts, shaping or line breaking; [`fonts`] lists what families
+//! exist and registers more.
+//!
+//! All offsets are UTF-8 byte offsets into [`TextData::characters`].
+
+mod caret;
+mod editing;
+mod engine;
+pub mod fonts;
+mod glyphs;
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use kurbo::{BezPath, Rect, Size};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{Paint, is_default};
+
+pub use caret::{Affinity, Caret, Movement};
+pub use editing::{Mixed, RangeStyle};
+pub use glyphs::{ColorGlyph, GlyphImage};
 
 /// Distance between baselines.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -189,22 +207,48 @@ pub struct TextData {
 }
 
 /// One laid-out line of text, in the layer's local coordinates.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct TextLine {
-    /// The bytes of [`TextData::characters`] shown on this line.
+    /// The bytes of [`TextData::characters`] shown on this line, without the
+    /// line break that ends it. Consecutive lines of a paragraph share their
+    /// boundary: a wrapped line ends where the next one starts.
     pub range: Range<usize>,
     /// The line's box: full line height, from the first glyph's origin to the
-    /// last glyph's advance.
+    /// last glyph's advance. Empty lines have zero width at the aligned
+    /// position.
     pub bounds: Rect,
     /// The y coordinate of the baseline.
     pub baseline: f64,
+    /// Extent of the line's fonts above the baseline, in pixels.
+    ascent: f64,
+    /// Extent of the line's fonts below the baseline, in pixels.
+    descent: f64,
+    /// Whether the line was broken to fit the width, so that the next line
+    /// continues the same paragraph without a break character between them.
+    wrapped: bool,
+    /// Glyph clusters in visual order (left to right).
+    clusters: Vec<Cluster>,
+}
+
+/// The smallest unit of text the shaper places: one or more characters drawn
+/// by one or more glyphs.
+#[derive(Clone, Debug, PartialEq)]
+struct Cluster {
+    /// The source bytes; empty for an ellipsis.
+    source: Range<usize>,
+    /// Horizontal extent in the layer's local coordinates.
+    left: f64,
+    right: f64,
+    right_to_left: bool,
 }
 
 /// Glyph outlines that share the same fills.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GlyphRun {
-    /// The outlines of every glyph in the run, plus decoration lines, as one
-    /// path in the layer's local coordinates. Fill with the non-zero rule.
+    /// The outlines of the glyphs in the run, as one path in the layer's
+    /// local coordinates. Fill with the non-zero rule. Underlines and
+    /// strikethroughs come as runs of their own (glyph and line contours can
+    /// wind in opposite directions, so sharing one path would punch holes).
     pub outline: BezPath,
     /// Index into [`TextData::spans`] of the span whose `fills` paint this
     /// run; `None` paints it with the layer's fills.
@@ -212,26 +256,38 @@ pub struct GlyphRun {
 }
 
 /// A text layer laid out: line boxes for carets and selections, glyph
-/// outlines for drawing.
+/// outlines and color glyphs for drawing.
+///
+/// Layouts are cached and shared (see [`layout`]); the caret and selection
+/// methods live in this type too.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TextLayout {
     /// The size of the laid-out block, before alignment inside the box.
     pub size: Size,
-    /// Lines from top to bottom.
+    /// Lines from top to bottom. Always at least one, so that an empty text
+    /// still has a line box to show a caret in. Lines hidden by truncation
+    /// are not included.
     pub lines: Vec<TextLine>,
     /// Outlines to fill, in drawing order.
     pub runs: Vec<GlyphRun>,
+    /// Glyphs with their own colors (emoji), drawn as images on top of the
+    /// runs.
+    pub color_glyphs: Vec<ColorGlyph>,
+    /// The laid-out characters, for caret movement.
+    characters: Arc<str>,
 }
 
 /// Lays out `text` inside a box of `box_size` pixels, honoring the text's
 /// own `auto_resize` mode: the box width is ignored for
 /// [`TextAutoResize::WidthAndHeight`], and the box height only matters for
-/// vertical alignment and truncation.
+/// vertical alignment and truncation of [`TextAutoResize::Fixed`] text.
 ///
 /// Missing fonts fall back to the bundled default family, so this never fails.
-pub fn layout(text: &TextData, box_size: Size) -> TextLayout {
-    let _ = (text, box_size);
-    TextLayout::default()
+/// Results are cached (keyed by content, style, the box dimensions that
+/// matter and the set of fonts), so calling it again with the same input,
+/// from any thread, is cheap.
+pub fn layout(text: &TextData, box_size: Size) -> Arc<TextLayout> {
+    engine::layout_cached(text, box_size)
 }
 
 /// The size a text layer should have so that its box fits its content, given

@@ -41,7 +41,7 @@ pub use project::{Project, ProjectError};
 pub use stroke::{SideWeights, StrokeAlign, StrokeCap, StrokeJoin, StrokeMarker, StrokeStyle};
 pub use text::{
     LetterSpacing, LineHeight, TextAlign, TextAutoResize, TextCase, TextData, TextDecoration,
-    TextSpan, TextStyle, TextVerticalAlign,
+    TextLayout, TextSpan, TextStyle, TextVerticalAlign,
 };
 pub use vector::{FillRule, VectorData, VectorPath};
 

@@ -3055,12 +3055,15 @@ name = "misketch-core"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "cosmic-text",
  "imbl",
  "kurbo",
  "schemars",
  "serde",
  "serde_json",
+ "swash",
  "thiserror 2.0.21",
+ "unicode-segmentation",
 ]
 
 [[package]]

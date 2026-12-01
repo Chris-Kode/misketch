@@ -1,0 +1,363 @@
+//! Editing a [`TextData`]: replacing characters and restyling ranges while
+//! keeping `spans` ordered, non-overlapping and minimal.
+
+use std::ops::Range;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use super::{
+    LetterSpacing, LineHeight, TextCase, TextData, TextDecoration, TextSpan, TextStyle, fonts,
+};
+use crate::Paint;
+
+/// A property's value over a range of text: the same everywhere, or varying.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Mixed<T> {
+    /// Every character in the range has this value.
+    Same(T),
+    /// The value varies within the range.
+    Mixed,
+}
+
+impl<T: PartialEq + Clone> Mixed<T> {
+    fn merge(&mut self, value: &T) {
+        if matches!(self, Mixed::Same(current) if current != value) {
+            *self = Mixed::Mixed;
+        }
+    }
+}
+
+/// The style of a range of text, property by property, as the inspector
+/// shows it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[allow(missing_docs)]
+pub struct RangeStyle {
+    pub font_family: Mixed<String>,
+    pub font_weight: Mixed<u16>,
+    pub italic: Mixed<bool>,
+    pub font_size: Mixed<f64>,
+    pub line_height: Mixed<LineHeight>,
+    pub letter_spacing: Mixed<LetterSpacing>,
+    pub paragraph_spacing: Mixed<f64>,
+    pub decoration: Mixed<TextDecoration>,
+    pub case: Mixed<TextCase>,
+    /// The range's own fills; `Same(None)` means the layer's fills.
+    pub fills: Mixed<Option<Vec<Paint>>>,
+}
+
+impl RangeStyle {
+    fn of(segment: &Segment) -> Self {
+        let style = &segment.style;
+        Self {
+            font_family: Mixed::Same(style.font_family.clone()),
+            font_weight: Mixed::Same(style.font_weight),
+            italic: Mixed::Same(style.italic),
+            font_size: Mixed::Same(style.font_size),
+            line_height: Mixed::Same(style.line_height),
+            letter_spacing: Mixed::Same(style.letter_spacing),
+            paragraph_spacing: Mixed::Same(style.paragraph_spacing),
+            decoration: Mixed::Same(style.decoration),
+            case: Mixed::Same(style.case),
+            fills: Mixed::Same(segment.fills.clone()),
+        }
+    }
+
+    fn merge(&mut self, segment: &Segment) {
+        let style = &segment.style;
+        self.font_family.merge(&style.font_family);
+        self.font_weight.merge(&style.font_weight);
+        self.italic.merge(&style.italic);
+        self.font_size.merge(&style.font_size);
+        self.line_height.merge(&style.line_height);
+        self.letter_spacing.merge(&style.letter_spacing);
+        self.paragraph_spacing.merge(&style.paragraph_spacing);
+        self.decoration.merge(&style.decoration);
+        self.case.merge(&style.case);
+        self.fills.merge(&segment.fills);
+    }
+}
+
+/// A maximal range of characters drawn with one span's style (or the base
+/// style), as layout sees it.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct StyleRun {
+    pub range: Range<usize>,
+    /// Index into [`TextData::spans`]; `None` for the base style.
+    pub span: Option<usize>,
+}
+
+/// One styled piece of the text, in a form that is easy to cut and merge.
+#[derive(Clone, Debug, PartialEq)]
+struct Segment {
+    range: Range<usize>,
+    style: TextStyle,
+    fills: Option<Vec<Paint>>,
+}
+
+impl TextData {
+    /// Replaces the characters in `range` with `text` and returns the range
+    /// the new text occupies. Inserted text takes the style (and fills) of
+    /// the first replaced character or, when inserting at a caret, of the
+    /// character before it, as in Figma. Spans after the edit move with
+    /// their characters.
+    ///
+    /// The range is clamped to the text and widened to character boundaries,
+    /// so any range is accepted.
+    pub fn replace(&mut self, range: Range<usize>, text: &str) -> Range<usize> {
+        let range = self.clamp(range);
+        let inserted = range.start..range.start + text.len();
+        let template = self.insertion_segment(range.clone());
+        let delta = text.len() as isize - range.len() as isize;
+        let shift = |offset: usize| (offset as isize + delta) as usize;
+
+        let mut segments = Vec::new();
+        for segment in self.segments() {
+            if segment.range.start < range.start {
+                segments.push(Segment {
+                    range: segment.range.start..segment.range.end.min(range.start),
+                    ..segment.clone()
+                });
+            }
+            if segment.range.end > range.end {
+                segments.push(Segment {
+                    range: shift(segment.range.start.max(range.end))..shift(segment.range.end),
+                    ..segment
+                });
+            }
+        }
+        segments.push(Segment {
+            range: inserted.clone(),
+            ..template
+        });
+        segments.sort_by_key(|segment| segment.range.start);
+
+        self.characters.replace_range(range, text);
+        self.set_segments(segments);
+        inserted
+    }
+
+    /// Changes the style of the characters in `range` with `change`, which
+    /// receives each distinct style in the range, splitting and merging
+    /// spans as needed. Changing the whole text changes the base style.
+    /// With empty characters, `change` applies to the base style (what typed
+    /// text will use); an empty range of non-empty text changes nothing.
+    pub fn update_style(&mut self, range: Range<usize>, mut change: impl FnMut(&mut TextStyle)) {
+        if self.characters.is_empty() {
+            change(&mut self.style);
+            return;
+        }
+        self.edit_segments(range, |segment| change(&mut segment.style));
+    }
+
+    /// Paints the characters in `range` with `fills`; `None` returns them to
+    /// the layer's fills.
+    pub fn set_fills(&mut self, range: Range<usize>, fills: Option<Vec<Paint>>) {
+        self.edit_segments(range, |segment| segment.fills = fills.clone());
+    }
+
+    /// The style of the characters in `range`, property by property. An
+    /// empty range answers with the style text typed there would get.
+    pub fn style_in(&self, range: Range<usize>) -> RangeStyle {
+        let range = self.clamp(range);
+        if range.is_empty() {
+            return RangeStyle::of(&self.insertion_segment(range));
+        }
+        let mut segments = self
+            .segments()
+            .into_iter()
+            .filter(|segment| segment.range.start < range.end && segment.range.end > range.start);
+        let first = segments
+            .next()
+            .expect("a non-empty range touches a segment");
+        let mut style = RangeStyle::of(&first);
+        for segment in segments {
+            style.merge(&segment);
+        }
+        style
+    }
+
+    /// The font families this text uses that are not available, sorted and
+    /// without duplicates. Those characters are drawn with the default
+    /// family ([`fonts::DEFAULT_FAMILY`]) until the family is installed or
+    /// registered.
+    pub fn missing_fonts(&self) -> Vec<String> {
+        let mut missing: Vec<String> = std::iter::once(&self.style)
+            .chain(self.spans.iter().map(|span| &span.style))
+            .map(|style| style.font_family.clone())
+            .filter(|family| !fonts::is_available(family))
+            .collect();
+        missing.sort();
+        missing.dedup();
+        missing
+    }
+
+    /// The text split into maximal styled runs that cover every character,
+    /// tolerating spans that are out of range, overlapping or not on
+    /// character boundaries.
+    pub(super) fn style_runs(&self) -> Vec<StyleRun> {
+        let length = self.characters.len();
+        let mut runs = Vec::new();
+        let mut covered = 0;
+        for (index, span) in self.spans.iter().enumerate() {
+            let start = self.floor_boundary(span.start).max(covered);
+            let end = self.ceil_boundary(span.end.min(length));
+            if end <= start {
+                continue;
+            }
+            if start > covered {
+                runs.push(StyleRun {
+                    range: covered..start,
+                    span: None,
+                });
+            }
+            runs.push(StyleRun {
+                range: start..end,
+                span: Some(index),
+            });
+            covered = end;
+        }
+        if covered < length {
+            runs.push(StyleRun {
+                range: covered..length,
+                span: None,
+            });
+        }
+        runs
+    }
+
+    /// The style of a run.
+    pub(super) fn style_of(&self, span: Option<usize>) -> &TextStyle {
+        span.and_then(|index| self.spans.get(index))
+            .map_or(&self.style, |span| &span.style)
+    }
+
+    fn insertion_segment(&self, range: Range<usize>) -> Segment {
+        let probe = if range.is_empty() {
+            range.start.saturating_sub(1)
+        } else {
+            range.start
+        };
+        let segments = self.segments();
+        segments
+            .iter()
+            .find(|segment| segment.range.contains(&probe))
+            .or(segments.last())
+            .cloned()
+            .unwrap_or_else(|| Segment {
+                range: 0..0,
+                style: self.style.clone(),
+                fills: None,
+            })
+    }
+
+    fn edit_segments(&mut self, range: Range<usize>, mut change: impl FnMut(&mut Segment)) {
+        let range = self.clamp(range);
+        if range.is_empty() {
+            return;
+        }
+        let mut segments = Vec::new();
+        for segment in self.segments() {
+            let inside = segment.range.start.max(range.start)..segment.range.end.min(range.end);
+            if inside.is_empty() {
+                segments.push(segment);
+                continue;
+            }
+            if segment.range.start < inside.start {
+                segments.push(Segment {
+                    range: segment.range.start..inside.start,
+                    ..segment.clone()
+                });
+            }
+            let mut changed = Segment {
+                range: inside.clone(),
+                ..segment.clone()
+            };
+            change(&mut changed);
+            segments.push(changed);
+            if inside.end < segment.range.end {
+                segments.push(Segment {
+                    range: inside.end..segment.range.end,
+                    ..segment
+                });
+            }
+        }
+        self.set_segments(segments);
+    }
+
+    fn segments(&self) -> Vec<Segment> {
+        self.style_runs()
+            .into_iter()
+            .map(|run| {
+                let span = run.span.map(|index| &self.spans[index]);
+                Segment {
+                    range: run.range,
+                    style: span.map_or_else(|| self.style.clone(), |span| span.style.clone()),
+                    fills: span.and_then(|span| span.fills.clone()),
+                }
+            })
+            .collect()
+    }
+
+    /// Stores ordered segments covering the text as spans: neighbors with
+    /// equal styling merge, a style shared by every character becomes the
+    /// base style, and segments that match the base disappear.
+    fn set_segments(&mut self, segments: Vec<Segment>) {
+        let mut merged: Vec<Segment> = Vec::new();
+        for segment in segments
+            .into_iter()
+            .filter(|segment| !segment.range.is_empty())
+        {
+            match merged.last_mut() {
+                Some(last)
+                    if last.range.end == segment.range.start
+                        && last.style == segment.style
+                        && last.fills == segment.fills =>
+                {
+                    last.range.end = segment.range.end;
+                }
+                _ => merged.push(segment),
+            }
+        }
+        if let Some(first) = merged.first()
+            && merged.iter().all(|segment| segment.style == first.style)
+        {
+            self.style = first.style.clone();
+        }
+        self.spans = merged
+            .into_iter()
+            .filter(|segment| segment.style != self.style || segment.fills.is_some())
+            .map(|segment| TextSpan {
+                start: segment.range.start,
+                end: segment.range.end,
+                style: segment.style,
+                fills: segment.fills,
+            })
+            .collect();
+    }
+
+    /// `range` limited to the text, widened to character boundaries.
+    fn clamp(&self, range: Range<usize>) -> Range<usize> {
+        let length = self.characters.len();
+        let start = self.floor_boundary(range.start.min(length));
+        let end = self.ceil_boundary(range.end.clamp(start, length));
+        start..end
+    }
+
+    fn floor_boundary(&self, offset: usize) -> usize {
+        let mut offset = offset.min(self.characters.len());
+        while !self.characters.is_char_boundary(offset) {
+            offset -= 1;
+        }
+        offset
+    }
+
+    fn ceil_boundary(&self, offset: usize) -> usize {
+        let mut offset = offset.min(self.characters.len());
+        while !self.characters.is_char_boundary(offset) {
+            offset += 1;
+        }
+        offset
+    }
+}
