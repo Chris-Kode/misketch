@@ -1,6 +1,6 @@
-# Builds and publishes a release when a tag v<version> is pushed. Run it by hand
-# (Actions > Release > Run workflow) for a dry run: it builds and packages every
-# platform and uploads the packages as workflow artifacts without publishing.
+# Builds and publishes a release for macOS on Apple silicon when a tag v<version> is
+# pushed. Run it by hand (Actions > Release > Run workflow) for a dry run: it builds and
+# packages, and uploads the packages as a workflow artifact without publishing.
 #
 # Packaging lives in scripts/package.sh so a local build produces the same files.
 # Asset names are the contract with crates/update; see docs/RELEASING.md.
@@ -23,11 +23,19 @@ env:
   CARGO_INCREMENTAL: "0"
 
 jobs:
-  version:
-    name: Check the version
-    runs-on: ubuntu-latest
+  build:
+    name: Build for macOS (Apple silicon)
+    runs-on: macos-15
     outputs:
       version: ${{ steps.version.outputs.version }}
+    env:
+      MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+      MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+      MACOS_NOTARY_APPLE_ID: ${{ secrets.MACOS_NOTARY_APPLE_ID }}
+      MACOS_NOTARY_TEAM_ID: ${{ secrets.MACOS_NOTARY_TEAM_ID }}
+      MACOS_NOTARY_PASSWORD: ${{ secrets.MACOS_NOTARY_PASSWORD }}
+      # Without a certificate there is nothing to sign with.
+      MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_CERTIFICATE != '' && secrets.MACOS_SIGNING_IDENTITY || '' }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -45,53 +53,14 @@ jobs:
             exit 1
           fi
           echo "Building misketch $version"
-
-  build:
-    name: Build ${{ matrix.platform }}
-    needs: version
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: macos-arm64
-            os: macos-15
-            target: aarch64-apple-darwin
-          - platform: macos-x64
-            os: macos-15
-            target: x86_64-apple-darwin
-          # The oldest supported image keeps the glibc requirement low.
-          - platform: linux-x64
-            os: ubuntu-22.04
-            target: x86_64-unknown-linux-gnu
-          - platform: windows-x64
-            os: windows-latest
-            target: x86_64-pc-windows-msvc
-    runs-on: ${{ matrix.os }}
-    env:
-      MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
-      MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
-      MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
-      MACOS_NOTARY_APPLE_ID: ${{ secrets.MACOS_NOTARY_APPLE_ID }}
-      MACOS_NOTARY_TEAM_ID: ${{ secrets.MACOS_NOTARY_TEAM_ID }}
-      MACOS_NOTARY_PASSWORD: ${{ secrets.MACOS_NOTARY_PASSWORD }}
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-      - name: Install system packages
-        if: runner.os == 'Linux'
-        run: sudo bash scripts/setup-linux.sh
       - name: Install the toolchain and target
-        shell: bash
         run: |
           rustup show active-toolchain || rustup toolchain install
-          rustup target add ${{ matrix.target }}
+          rustup target add aarch64-apple-darwin
       - uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ matrix.target }}
       # Skipped unless the signing secrets exist; the app is then signed ad hoc.
-      - name: Import the macOS signing certificate
-        if: runner.os == 'macOS' && env.MACOS_CERTIFICATE != '' && env.MACOS_SIGNING_IDENTITY != ''
+      - name: Import the signing certificate
+        if: env.MACOS_SIGNING_IDENTITY != ''
         run: |
           keychain="$RUNNER_TEMP/signing.keychain-db"
           keychain_password="$(openssl rand -base64 24)"
@@ -104,21 +73,18 @@ jobs:
           security list-keychains -d user -s "$keychain" login.keychain-db
           rm "$RUNNER_TEMP/certificate.p12"
       - name: Build and package
-        shell: bash
-        env:
-          # Without a certificate there is nothing to sign with.
-          MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_CERTIFICATE != '' && secrets.MACOS_SIGNING_IDENTITY || '' }}
-        run: scripts/package.sh ${{ matrix.target }}
+        run: scripts/package.sh
       - uses: actions/upload-artifact@v6
         with:
-          name: misketch-${{ needs.version.outputs.version }}-${{ matrix.platform }}
+          name: misketch-${{ steps.version.outputs.version }}-macos-arm64
           path: |
             dist/misketch-*
+            dist/SHA256SUMS
           if-no-files-found: error
 
   publish:
     name: Publish the release
-    needs: [version, build]
+    needs: build
     if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions:
@@ -126,19 +92,16 @@ jobs:
     steps:
       - uses: actions/download-artifact@v6
         with:
+          name: misketch-${{ needs.build.outputs.version }}-macos-arm64
           path: dist
-          pattern: misketch-*
-          merge-multiple: true
-      - name: Write SHA256SUMS
+      - name: Verify the checksums
         working-directory: dist
-        run: |
-          sha256sum misketch-* > SHA256SUMS
-          cat SHA256SUMS
+        run: sha256sum --check SHA256SUMS
       - name: Create the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
-          VERSION: ${{ needs.version.outputs.version }}
+          VERSION: ${{ needs.build.outputs.version }}
         run: |
           prerelease=()
           if [[ "$VERSION" == *-* ]]; then prerelease=(--prerelease); fi

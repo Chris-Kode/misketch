@@ -1,20 +1,16 @@
 #!/usr/bin/env bash
-# Builds misketch in release mode for one target and packages it in dist/, named as
-# misketch-update and docs/RELEASING.md expect. The release workflow runs this same
-# script on each platform.
+# Builds misketch in release mode for macOS on Apple silicon and packages it in dist/,
+# named as misketch-update and docs/RELEASING.md expect. The release workflow runs
+# this same script. Run it on a Mac (it needs codesign, hdiutil and plutil).
 #
-# Usage: scripts/package.sh [target]
-#   target: aarch64-apple-darwin, x86_64-apple-darwin, x86_64-unknown-linux-gnu or
-#           x86_64-pc-windows-msvc. Defaults to this machine.
+# Usage: scripts/package.sh
 #
 # Writes to dist/:
-#   macOS    misketch-<version>-macos-<arch>.tar.gz  (misketch.app, for the updater)
-#            misketch-<version>-macos-<arch>.dmg     (for first install; macOS only)
-#   Linux    misketch-<version>-linux-x64.tar.gz     (binary, .desktop, icons, install.sh)
-#   Windows  misketch-<version>-windows-x64.zip      (misketch.exe with icon and version)
-#   SHA256SUMS for every package of this version in dist/.
+#   misketch-<version>-macos-arm64.tar.gz  misketch.app, for the updater
+#   misketch-<version>-macos-arm64.dmg     misketch.app and an Applications link, for first install
+#   SHA256SUMS                             checksums of both
 #
-# Optional signing on macOS (skipped when unset; the app is then signed ad hoc):
+# Optional signing (skipped when unset; the app is then signed ad hoc):
 #   MACOS_SIGNING_IDENTITY   e.g. "Developer ID Application: Name (TEAMID)", in a keychain
 #   MACOS_NOTARY_APPLE_ID, MACOS_NOTARY_TEAM_ID, MACOS_NOTARY_PASSWORD   notarize and staple
 set -euo pipefail
@@ -22,20 +18,15 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 
-target="${1:-$(rustc -vV | sed -n 's/^host: //p')}"
+target=aarch64-apple-darwin
+platform=macos-arm64
 version="$(scripts/version.sh)"
 numeric_version="${version%%-*}"
 
-case "$target" in
-  aarch64-apple-darwin) platform=macos-arm64 ;;
-  x86_64-apple-darwin) platform=macos-x64 ;;
-  x86_64-unknown-linux-gnu) platform=linux-x64 ;;
-  x86_64-pc-windows-msvc) platform=windows-x64 ;;
-  *)
-    echo "misketch is not packaged for $target. Use aarch64-apple-darwin, x86_64-apple-darwin, x86_64-unknown-linux-gnu or x86_64-pc-windows-msvc." >&2
-    exit 1
-    ;;
-esac
+if [[ "$(uname -s)" != Darwin ]]; then
+  echo "misketch is packaged on macOS only (it needs codesign, hdiutil and plutil). On this machine, check the build with cargo check." >&2
+  exit 1
+fi
 
 name="misketch-$version-$platform"
 dist="$root/dist"
@@ -50,30 +41,6 @@ if ! rustup target list --installed | grep -qx "$target"; then
   step "Adding the $target target"
   rustup target add "$target"
 fi
-
-sha256() {
-  if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi
-}
-
-python() {
-  if command -v python3 >/dev/null; then python3 "$@"; else command python "$@"; fi
-}
-
-package_linux() {
-  step "Building misketch $version for $target"
-  cargo build --release --locked -p misketch --target "$target"
-
-  step "Packaging $name.tar.gz"
-  local folder="$work/$name"
-  install -m 755 "$release_dir/misketch" "$folder/misketch"
-  install -m 644 packaging/linux/misketch.desktop "$folder/misketch.desktop"
-  install -m 755 packaging/linux/install.sh "$folder/install.sh"
-  for size in 16 32 48 64 128 256 512; do
-    install -D -m 644 "packaging/icons/png/misketch-$size.png" "$folder/icons/hicolor/${size}x${size}/apps/misketch.png"
-  done
-  install -D -m 644 packaging/icons/misketch.svg "$folder/icons/hicolor/scalable/apps/misketch.svg"
-  tar -C "$work" --owner=0 --group=0 -czf "$dist/$name.tar.gz" "$name"
-}
 
 package_macos() {
   step "Building misketch $version for $target"
@@ -132,55 +99,9 @@ notarize() {
   xcrun stapler staple "$item"
 }
 
-package_windows() {
-  step "Compiling the icon and version resource"
-  local resource_dir="$work/resource"
-  mkdir -p "$resource_dir"
-  local icon
-  icon="$(cygpath -m "$root/packaging/icons/misketch.ico")"
-  IFS=. read -r major minor patch <<< "$numeric_version"
-  sed -e "s|@ICON@|$icon|" -e "s|@VERSION_COMMAS@|$major,$minor,$patch,0|g" -e "s|@VERSION@|$version|g" \
-    packaging/windows/misketch.rc > "$resource_dir/misketch.rc"
-  local compiler
-  compiler="$(windows_resource_compiler)"
-  "$compiler" /nologo /fo "$(cygpath -w "$resource_dir/misketch.res")" "$(cygpath -w "$resource_dir/misketch.rc")"
-
-  step "Building misketch $version for $target"
-  # link.exe takes the compiled resource as one more input. Passing it to rustc for the
-  # final binary only keeps build scripts and dependencies untouched.
-  cargo rustc --release --locked -p misketch --bin misketch --target "$target" \
-    -- -C "link-arg=$(cygpath -w "$resource_dir/misketch.res")"
-
-  step "Packaging $name.zip"
-  cp "$release_dir/misketch.exe" "$work/$name/misketch.exe"
-  rm -f "$dist/$name.zip"
-  (cd "$work" && python -m zipfile -c "$dist/$name.zip" "$name")
-}
-
-# Prints the path of rc.exe from the newest Windows SDK, or of llvm-rc.
-windows_resource_compiler() {
-  local found="" candidates
-  candidates=("/c/Program Files (x86)/Windows Kits/10/bin/"10.*/x64/rc.exe)
-  if [[ -e "${candidates[0]}" ]]; then
-    found="$(printf '%s\n' "${candidates[@]}" | sort -V | tail -n 1)"
-  fi
-  if [[ -z "$found" ]]; then
-    found="$(command -v rc.exe || command -v llvm-rc || true)"
-  fi
-  if [[ -z "$found" ]]; then
-    echo "No resource compiler found. Install the Windows SDK (rc.exe) or LLVM (llvm-rc)." >&2
-    exit 1
-  fi
-  echo "$found"
-}
-
-case "$platform" in
-  macos-*) package_macos ;;
-  linux-*) package_linux ;;
-  windows-*) package_windows ;;
-esac
+package_macos
 
 step "Writing checksums"
-(cd "$dist" && sha256 misketch-"$version"-* > SHA256SUMS && cat SHA256SUMS)
+(cd "$dist" && shasum -a 256 misketch-"$version"-* > SHA256SUMS && cat SHA256SUMS)
 echo
 echo "Packages for misketch $version are in $dist"

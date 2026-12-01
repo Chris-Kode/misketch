@@ -1,5 +1,6 @@
-# Formatting, lints and a compile check on every push and pull request. The project
-# has no tests (AGENTS.md), so there is no test step.
+# Formatting, lints and a compile check on every push and pull request. macOS on Apple
+# silicon is the product's platform; the Linux job keeps the workspace building where
+# development sessions run. The project has no tests (AGENTS.md), so there is no test step.
 name: CI
 
 on:
@@ -18,15 +19,13 @@ env:
   CARGO_INCREMENTAL: "0"
 
 jobs:
-  linux:
-    name: Linux (fmt, clippy, check)
-    runs-on: ubuntu-latest
+  macos:
+    name: macOS (fmt, clippy, check)
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Install system packages
-        run: sudo bash scripts/setup-linux.sh
       - name: Install the toolchain from rust-toolchain.toml
         run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
@@ -37,24 +36,19 @@ jobs:
       - name: Check
         run: cargo check --workspace --locked
 
-  check:
-    name: ${{ matrix.name }} (check)
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: macOS
-            os: macos-15
-          - name: Windows
-            os: windows-latest
-    runs-on: ${{ matrix.os }}
+  linux:
+    name: Linux (clippy, check)
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - name: Install system packages
+        run: sudo bash scripts/setup-linux.sh
       - name: Install the toolchain from rust-toolchain.toml
-        shell: bash
         run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Check
         run: cargo check --workspace --locked
