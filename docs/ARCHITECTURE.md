@@ -7,13 +7,14 @@ misketch is a local design tool (in the spirit of Figma) where a person and an a
 ```
 crates/core     misketch-core     document model, edits, geometry, text layout, auto layout, project files
 crates/render   misketch-render   document → pixels, tiles for the canvas, export (PNG, JPG, WebP, SVG, PDF)
+crates/import   misketch-import   files from other tools → layers (SVG)
 crates/editor   misketch-editor   actors, selection, the command set, per-actor history
 crates/agent    misketch-agent    Claude Code process driver, MCP server exposing the command set
 crates/update   misketch-update   self-update from GitHub releases
 crates/app      misketch (bin)    the GPUI client: canvas, panels, tools, command bar, thread
 ```
 
-Dependencies point one way: `core ← render ← editor ← agent ← app`, and `update ← app`. Only `app` depends on GPUI. Everything below `app` is headless, so the whole product can run without a window (`misketch mcp`, exports, the agent editing a project that is not open).
+Dependencies point one way: `core ← render, import ← editor ← agent ← app`, and `update ← app`. Only `app` depends on GPUI. Everything below `app` is headless, so the whole product can run without a window (`misketch mcp`, exports, the agent editing a project that is not open).
 
 Each crate hides one body of knowledge behind a small interface:
 
@@ -21,6 +22,7 @@ Each crate hides one body of knowledge behind a small interface:
 |---|---|---|
 | `core` | How the tree stays consistent, how undo data is captured, fonts and shaping, flex layout, the on-disk format | `Document`, `document.edit()` → `Change`, `text::layout`, `Project::open/save` |
 | `render` | Rasterization, caching, tiling, encoders | `Renderer::render(&Document, node, scale) -> Image`, a canvas tile source, `export(...)` |
+| `import` | Foreign file formats | `import_svg(&mut edit, &assets, svg, parent) -> NodeId` |
 | `editor` | Actor state, command dispatch, history bookkeeping | `Editor::run(actor, command)`, `Editor::commands()`, read accessors |
 | `agent` | The Claude Code stream-json protocol, MCP wire protocol, process lifecycle | `Agent::send(prompt)`, an event stream, `serve_mcp(editor)` |
 | `update` | GitHub API, asset selection, verification, swapping the binary | `Updater::check()`, `Updater::install(release)` |
@@ -34,6 +36,7 @@ Each crate hides one body of knowledge behind a small interface:
 - `Document::clone()` is cheap (structural sharing). Take a clone when another thread needs a consistent snapshot (rasterization, saving, export).
 - Derived layout (auto layout, group bounds, text auto-resize, constraints) is settled inside `Edit::finish()`, so a `Change` always includes the consequences of an edit and the document is never observed half laid out.
 - Coordinates: pixels, y down, each node relative to its parent. `Node::transform` maps local to parent space; the node's box is `(0,0)–size` locally. Rotation in degrees, positive counterclockwise on screen (as in Figma).
+- Geometry is derived, never stored: `core::shape::outline` (also `flatten`, `outline_stroke`), `Document::render_bounds`, `bounds_of`, `hit_test` and `nodes_in_rect`. Results are cached inside the document, keyed by node identity, with a per-page spatial index rebuilt incrementally after edits, so callers query freely and never invalidate anything. Page-space manipulation (`Edit::move_by`, `resize`, `rotate_around`, `flip_horizontal`/`flip_vertical`, `reparent`) composes with whatever transforms the ancestors have.
 - Text: `core::text::layout(&TextData, box_size)` returns line boxes and glyph outlines. Fonts are a process-wide service inside `core::text` (system fonts, project fonts, and bundled Inter as the guaranteed fallback), so no caller passes a font database around.
 
 ### Project folder
@@ -80,15 +83,17 @@ The parity rules in DESIGN.md §2 are implemented here, not in the UI.
 
 ## The client (`app`)
 
-- GPUI, following DESIGN.md exactly. Theme tokens live in one module; no literal color, size or duration appears outside it.
+- GPUI, following DESIGN.md exactly, designed for macOS (native menu bar, traffic lights in the top bar, `cmd` shortcuts, trackpad gestures). Theme tokens live in one module; no literal color, size or duration appears outside it.
 - The `Editor` lives in a GPUI entity on the main thread. Views read from it and call `run`. Agent tool calls are pumped into the same entity.
 - The canvas is one custom element: tiles from `render`, then overlays. Tools (move, frame, shape, pen, text, comment, hand) are state machines that translate pointer and key events into commands.
 
 ## Updates and releases
 
-- `.github/workflows/ci.yml` checks formatting, `cargo check` and `cargo clippy` on every push.
-- `.github/workflows/release.yml` builds macOS (arm64, x64), Linux (x64) and Windows (x64) on a `v*` tag and publishes a GitHub release with archives and checksums.
-- `misketch-update` asks the GitHub releases API for a newer version, downloads the asset for the platform, verifies its checksum, replaces the installed app and offers a restart.
+**macOS is the only release target.** Linux builds are kept working because development and headless verification happen there, but nothing is packaged or published for Linux or Windows.
+
+- `.github/workflows/ci.yml` checks formatting, `cargo check` and `cargo clippy` on every push, on macOS and Linux.
+- `.github/workflows/release.yml` builds the macOS app (Apple Silicon and Intel) on a `v*` tag and publishes a GitHub release with a `.dmg`, an archive of the `.app` for the updater, and checksums.
+- `misketch-update` asks the GitHub releases API for a newer version, downloads the macOS archive, verifies its checksum, replaces the installed `.app` and offers a restart.
 
 ## Working rules for contributors (people and agents)
 

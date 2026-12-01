@@ -9,21 +9,30 @@
 //! layout, auto layout and project files.
 
 mod assets;
+mod bounds;
 mod color;
+mod component;
+mod derived;
 mod document;
 mod effect;
+mod hit;
 mod layout;
 mod node;
+mod page_index;
 mod paint;
+mod project;
 pub mod shape;
 mod stroke;
 pub mod text;
+mod touch;
+mod transform;
 mod vector;
 
 pub use assets::Assets;
 pub use color::Color;
 pub use document::{Change, Document, DocumentError, Edit, Op};
 pub use effect::{Blur, Effect, Shadow};
+pub use hit::{Hit, HitPart, RectHit};
 pub use layout::{
     AutoLayout, Constraint, Constraints, CrossAlign, Guide, GuideAxis, LayoutGrid, LayoutItem,
     LayoutMode, Padding, PrimaryAlign, Sizing,
@@ -36,10 +45,11 @@ pub use paint::{
     BlendMode, Gradient, GradientKind, GradientStop, ImageFilters, ImagePaint, ImageScaleMode,
     Paint, PaintKind,
 };
+pub use project::{Project, ProjectError};
 pub use stroke::{SideWeights, StrokeAlign, StrokeCap, StrokeJoin, StrokeMarker, StrokeStyle};
 pub use text::{
     LetterSpacing, LineHeight, TextAlign, TextAutoResize, TextCase, TextData, TextDecoration,
-    TextSpan, TextStyle, TextVerticalAlign,
+    TextLayout, TextSpan, TextStyle, TextVerticalAlign,
 };
 pub use vector::{FillRule, VectorData, VectorPath};
 

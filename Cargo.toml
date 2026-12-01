@@ -10,6 +10,7 @@ repository = "https://github.com/Chris-Kode/misketch"
 
 [workspace.dependencies]
 misketch-core = { path = "crates/core" }
+misketch-import = { path = "crates/import" }
 misketch-render = { path = "crates/render" }
 misketch-editor = { path = "crates/editor" }
 misketch-agent = { path = "crates/agent" }
@@ -20,7 +21,6 @@ misketch-update = { path = "crates/update" }
 gpui = { package = "gpui-pre", version = "=0.3.14" }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["font-kit", "wayland", "x11"] }
 
-anyhow = "1"
 imbl = "7"
 kurbo = { version = "0.13", features = ["serde"] }
 schemars = "1"

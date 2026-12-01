@@ -1,10 +1,18 @@
 [package]
 name = "misketch-render"
+description = "Turns misketch documents into pixels: canvas tiles, screenshots and exports."
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+misketch-core.workspace = true
+kurbo.workspace = true
+imbl.workspace = true
+tiny-skia = "0.11.4"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp"] }
+usvg = { version = "0.45", default-features = false }
+svg2pdf = "0.13"
 
 [lints]
 workspace = true

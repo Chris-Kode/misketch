@@ -270,6 +270,11 @@ macro_rules! node_fields {
                 $( if self.$field.is_some() { fields.push(stringify!($field)); } )*
                 fields
             }
+
+            /// Drops every property whose name `keep` rejects.
+            pub fn retain(&mut self, keep: impl Fn(&str) -> bool) {
+                $( if !keep(stringify!($field)) { self.$field = None; } )*
+            }
         }
 
         impl Node {
