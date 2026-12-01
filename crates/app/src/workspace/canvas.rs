@@ -684,7 +684,6 @@ impl CanvasView {
     /// pointer until a click picks the color under it, which `picked`
     /// receives; Esc (or another pick) cancels and `picked` receives `None`.
     /// The canvas takes focus so Esc reaches it.
-    #[allow(dead_code, reason = "the color picker's eyedropper button calls it")]
     pub fn pick_color(
         &mut self,
         picked: impl FnOnce(Option<misketch_core::Color>, &mut App) + 'static,
@@ -1087,8 +1086,20 @@ impl CanvasView {
         let entity = cx.entity().downgrade();
         let down_hitbox = hitbox.clone();
         let target = entity.clone();
+        // While picking a color, presses over the canvas pick even under a
+        // popover's backdrop (the color picker that asked stays open): they
+        // are taken in the capture phase, before the backdrop sees them.
+        let picking = self.eyedropper.is_some();
+        let region = self.region;
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-            if phase == DispatchPhase::Bubble && down_hitbox.is_hovered(window) {
+            let picks = picking
+                && phase == DispatchPhase::Capture
+                && event.button == MouseButton::Left
+                && region.contains(&event.position);
+            if picks {
+                cx.stop_propagation();
+                let _ = target.update(cx, |this, cx| this.mouse_down(event, window, cx));
+            } else if phase == DispatchPhase::Bubble && down_hitbox.is_hovered(window) {
                 let _ = target.update(cx, |this, cx| this.mouse_down(event, window, cx));
             }
         });
@@ -1098,7 +1109,8 @@ impl CanvasView {
             if phase != DispatchPhase::Bubble {
                 return;
             }
-            let hovered = move_hitbox.is_hovered(window);
+            let hovered =
+                move_hitbox.is_hovered(window) || (picking && region.contains(&event.position));
             let _ = target.update(cx, |this, cx| {
                 if hovered || this.is_busy() {
                     this.mouse_move(event, window, cx);

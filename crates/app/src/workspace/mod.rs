@@ -245,12 +245,39 @@ impl Workspace {
         .detach();
         // While a fill's popover is open, the canvas shows its gradient
         // handles.
+        // A color picker's eyedropper picks from the canvas and hands the
+        // color (or `None` on Esc) back to the inspector.
         let paint_canvas = canvas.clone();
-        cx.subscribe(&inspector, move |_, _, event: &InspectorEvent, cx| {
-            if let InspectorEvent::EditingPaint(paint) = *event {
-                paint_canvas.update(cx, |canvas, cx| canvas.set_edited_paint(paint, cx));
-            }
-        })
+        cx.subscribe_in(
+            &inspector,
+            window,
+            move |_, inspector, event: &InspectorEvent, window, cx| match *event {
+                InspectorEvent::EditingPaint(paint) => {
+                    paint_canvas.update(cx, |canvas, cx| canvas.set_edited_paint(paint, cx));
+                }
+                InspectorEvent::PickColor => {
+                    let inspector = inspector.clone();
+                    let handle = window.window_handle();
+                    paint_canvas.update(cx, |canvas, cx| {
+                        canvas.pick_color(
+                            // The pick arrives while the window handles the
+                            // press; the inspector takes it right after.
+                            move |color, cx| {
+                                cx.defer(move |cx| {
+                                    let _ = handle.update(cx, |_, window, cx| {
+                                        inspector.update(cx, |panel, cx| {
+                                            panel.set_picked_color(color, window, cx)
+                                        })
+                                    });
+                                })
+                            },
+                            window,
+                            cx,
+                        )
+                    });
+                }
+            },
+        )
         .detach();
 
         let session_events = cx.subscribe_in(&session, window, Self::on_session_event);
