@@ -301,6 +301,19 @@ impl Workspace {
             "selection.clear" if self.canvas.read(cx).is_following() => {
                 self.run_editor_command("view.follow", serde_json::json!({}), cx)
             }
+            // Arrow keys nudge by the preferred amounts: the registry's
+            // shortcuts give a distance only for the Shift variant.
+            "layer.nudge" => {
+                let settings = crate::settings::Settings::get(cx);
+                let mut arguments = command.arguments();
+                arguments["distance"] = if arguments.get("distance").is_some() {
+                    settings.big_nudge
+                } else {
+                    settings.nudge
+                }
+                .into();
+                self.run_editor_command(id, arguments, cx)
+            }
             // ⌘R without a name renames in place in the layer list.
             "layer.rename" if command.arguments().get("name").is_none() => {
                 if !self.panels_visible {
@@ -606,6 +619,7 @@ impl Workspace {
             .flex_col()
             .w(self.left_width)
             .h_full()
+            .key_context(keymap::PANEL_CONTEXT)
             .child(
                 div()
                     .flex()
@@ -678,6 +692,7 @@ impl Workspace {
             .flex_col()
             .w(metrics::RIGHT_PANEL_WIDTH)
             .h_full()
+            .key_context(keymap::PANEL_CONTEXT)
             .bg(colors.surface)
             .child(
                 div()

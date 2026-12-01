@@ -23,6 +23,7 @@ mod seams;
     reason = "frame, remote and gesture calls are for the canvas and agent views being wired in parallel"
 )]
 mod session;
+mod settings;
 mod start_screen;
 mod theme;
 mod toolbar;
