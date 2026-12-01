@@ -16,6 +16,7 @@ serde.workspace = true
 serde_json.workspace = true
 swash = "0.2"
 thiserror.workspace = true
+unicode-properties = { version = "0.1", default-features = false, features = ["emoji"] }
 unicode-segmentation = "1"
 
 [lints]
