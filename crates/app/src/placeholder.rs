@@ -12,7 +12,7 @@ use crate::{
     icons::Icon,
     seams::{
         CommandInfo, HistoryEntry, HistoryItem, InspectorField, InspectorPaint, InspectorSection,
-        InspectorValue, Layer, Presence, SectionAction, ThreadMessage,
+        InspectorValue, Presence, SectionAction, ThreadMessage,
     },
 };
 
@@ -29,104 +29,6 @@ pub fn you() -> Actor {
 /// Everyone in the placeholder file, for the top bar's actor row.
 pub fn actors() -> Vec<Actor> {
     vec![you(), Actor::human("Ben", 1), claude()]
-}
-
-fn layer(id: u64, name: &str, icon: Icon, children: Vec<Layer>) -> Layer {
-    Layer {
-        id,
-        name: name.to_string().into(),
-        icon,
-        children,
-        visible: true,
-        locked: false,
-        selected: false,
-        selected_by: None,
-    }
-}
-
-/// A landing page with a header, hero, three feature cards and a footer.
-pub fn layers() -> Vec<Layer> {
-    let link = |id, name: &str| layer(id, name, Icon::Text, vec![]);
-    let nav = layer(
-        4,
-        "Navigation",
-        Icon::AutoLayoutHorizontal,
-        vec![link(5, "Product"), link(6, "Pricing"), link(7, "Docs")],
-    );
-    let mut sign_in = layer(8, "Sign in", Icon::Instance, vec![]);
-    sign_in.selected = true;
-    let header = layer(
-        2,
-        "Header",
-        Icon::Frame,
-        vec![layer(3, "Logo", Icon::Vector, vec![]), nav, sign_in],
-    );
-    let mut hero_image = layer(12, "Hero image", Icon::Image, vec![]);
-    hero_image.selected_by = Some(claude());
-    let hero = layer(
-        9,
-        "Hero",
-        Icon::Frame,
-        vec![
-            layer(10, "Headline", Icon::Text, vec![]),
-            layer(11, "Subhead", Icon::Text, vec![]),
-            hero_image,
-            layer(13, "Call to action", Icon::Component, vec![]),
-        ],
-    );
-    let cards = layer(
-        14,
-        "Features",
-        Icon::AutoLayoutHorizontal,
-        (0..3)
-            .map(|index| {
-                layer(
-                    15 + index * 4,
-                    &format!("Card {}", index + 1),
-                    Icon::Instance,
-                    vec![
-                        layer(16 + index * 4, "Icon", Icon::Vector, vec![]),
-                        layer(17 + index * 4, "Title", Icon::Text, vec![]),
-                        layer(18 + index * 4, "Body", Icon::Text, vec![]),
-                    ],
-                )
-            })
-            .collect(),
-    );
-    let mut grid = layer(40, "Layout grid", Icon::Rectangle, vec![]);
-    grid.visible = false;
-    let mut background = layer(41, "Background", Icon::Rectangle, vec![]);
-    background.locked = true;
-    let page = layer(
-        1,
-        "Landing page",
-        Icon::Frame,
-        vec![
-            header,
-            hero,
-            cards,
-            layer(30, "Footer", Icon::Section, vec![]),
-            grid,
-            background,
-        ],
-    );
-    let extras = (0..6).map(|index| {
-        let (name, icon) = [
-            ("Ellipse", Icon::Ellipse),
-            ("Arrow", Icon::Arrow),
-            ("Star", Icon::Star),
-            ("Union", Icon::Boolean),
-            ("Line", Icon::Line),
-            ("Polygon", Icon::Polygon),
-        ][index];
-        layer(50 + index as u64, name, icon, vec![])
-    });
-    std::iter::once(page).chain(extras).collect()
-}
-
-/// The ids to show expanded at first.
-pub fn expanded_layers() -> [u64; 3] {
-    [1, 2, 9]
 }
 
 fn entry(actor: &Actor, label: &str, time: &str) -> HistoryEntry {

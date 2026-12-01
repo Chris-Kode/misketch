@@ -42,7 +42,7 @@ use crate::{
     components::{ButtonKind, Dialog, Menu, MenuSlot, PanelSection, Splitter},
     keymap::{self, RunCommand},
     menu_bar, placeholder,
-    seams::{CommandInfo, Layer, LayerAction},
+    seams::CommandInfo,
     session::{Session, SessionEvent},
     theme::{Theme, ThemeStyled, metrics, motion},
     toolbar::{Tool, Toolbar},
@@ -181,7 +181,6 @@ pub struct Workspace {
     toast_timer: Option<gpui::Task<()>>,
     _session_events: gpui::Subscription,
     keyboard_region: Option<Region>,
-    document: Vec<Layer>,
     actors: Vec<Actor>,
 }
 
@@ -197,14 +196,6 @@ impl Workspace {
         let project: SharedString = session.read(cx).name().to_string().into();
         crate::recent_projects::record(session.read(cx).folder());
         let layers = cx.new(|cx| LayersPanel::new(session.clone(), window, cx));
-        cx.subscribe_in(
-            &layers,
-            window,
-            |this, _, action: &LayerAction, window, cx| {
-                this.apply_layer_action(action.clone(), window, cx)
-            },
-        )
-        .detach();
         let history = cx.new(|cx| HistoryPanel::new(session.clone(), window, cx));
         cx.subscribe_in(
             &history,
@@ -234,13 +225,6 @@ impl Workspace {
         cx.subscribe(&canvas, |_, _, _: &CanvasEvent, cx| cx.notify())
             .detach();
 
-        let document = placeholder::layers();
-        layers.update(cx, |panel, cx| {
-            panel.set_layers(document.clone(), cx);
-            for id in placeholder::expanded_layers() {
-                panel.expand(id, cx);
-            }
-        });
         history.update(cx, |panel, cx| panel.set_items(placeholder::history(), cx));
         thread.update(cx, |panel, cx| {
             panel.set_messages(placeholder::thread(), cx)
@@ -284,7 +268,6 @@ impl Workspace {
             toast_timer: None,
             _session_events: session_events,
             keyboard_region: None,
-            document,
             actors: placeholder::actors(),
         }
     }
@@ -323,6 +306,14 @@ impl Workspace {
             // Esc first stops following, then clears the selection.
             "selection.clear" if self.canvas.read(cx).is_following() => {
                 self.canvas.update(cx, |canvas, cx| canvas.follow(None, cx))
+            }
+            // ⌘R without a name renames in place in the layer list.
+            "layer.rename" if command.arguments().get("name").is_none() => {
+                if !self.panels_visible {
+                    self.toggle_panels(window, cx);
+                }
+                self.layers
+                    .update(cx, |layers, cx| layers.rename_selection(window, cx));
             }
             "clipboard.paste" | "clipboard.paste_in_place" => {
                 let arguments = Self::paste_arguments(command, cx);
@@ -371,7 +362,7 @@ impl Workspace {
                 cx.notify();
             }
             SessionEvent::Actor(_) | SessionEvent::Saved => cx.notify(),
-            SessionEvent::Document | SessionEvent::Pixels => {}
+            SessionEvent::Document | SessionEvent::Pixels | SessionEvent::Hovered => {}
         }
     }
 
@@ -553,42 +544,6 @@ impl Workspace {
                 .action("Done", ButtonKind::Primary, |_, _| {}, cx)
         });
         self.open_dialog(dialog, window, cx);
-    }
-
-    fn apply_layer_action(&mut self, action: LayerAction, _: &mut Window, cx: &mut Context<Self>) {
-        fn visit(layers: &mut [Layer], f: &mut impl FnMut(&mut Layer)) {
-            for layer in layers {
-                f(layer);
-                visit(&mut layer.children, f);
-            }
-        }
-        match &action {
-            LayerAction::Select { id, extend } => visit(&mut self.document, &mut |layer| {
-                if layer.id == *id {
-                    layer.selected = !(*extend && layer.selected);
-                } else if !extend {
-                    layer.selected = false;
-                }
-            }),
-            LayerAction::Rename { id, name } => visit(&mut self.document, &mut |layer| {
-                if layer.id == *id {
-                    layer.name = name.clone();
-                }
-            }),
-            LayerAction::ToggleVisible(id) => visit(&mut self.document, &mut |layer| {
-                if layer.id == *id {
-                    layer.visible = !layer.visible;
-                }
-            }),
-            LayerAction::ToggleLocked(id) => visit(&mut self.document, &mut |layer| {
-                if layer.id == *id {
-                    layer.locked = !layer.locked;
-                }
-            }),
-        }
-        let document = self.document.clone();
-        self.layers
-            .update(cx, |panel, cx| panel.set_layers(document, cx));
     }
 
     fn open_tool_variants(&mut self, tool: Tool, window: &mut Window, cx: &mut Context<Self>) {
