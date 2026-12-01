@@ -42,7 +42,7 @@ A project is a folder you choose. Nothing about it is stored anywhere else.
   fonts/               fonts that travel with the project
   exports/             default export destination
   .mcp.json            MCP servers for this project
-  .misketch/           local state: history, thread, view state (not for version control)
+  .misketch/           local state: the conversation with Claude, saved versions (not for version control)
 ```
 
 Preferences, recent projects and window placement live in `~/Library/Application Support/misketch`.
@@ -65,5 +65,6 @@ crates/app      the macOS client (GPUI)
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) is the map of the crates and their interfaces.
 - [docs/FEATURES.md](docs/FEATURES.md) tracks what is built.
+- [docs/MAC-CHECKLIST.md](docs/MAC-CHECKLIST.md) lists what to check by hand on a Mac before a release.
 - [DESIGN.md](DESIGN.md) is the design system for the interface.
 - [AGENTS.md](AGENTS.md) explains how code is written here.
