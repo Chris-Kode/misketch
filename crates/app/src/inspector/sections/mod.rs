@@ -3,7 +3,6 @@
 
 mod alignment;
 mod auto_layout;
-mod code;
 mod color_row;
 mod component_properties;
 mod components;
@@ -14,6 +13,7 @@ mod export;
 mod fill;
 mod flow_start;
 mod grid_tracks;
+mod handoff;
 mod instance_properties;
 mod interactions;
 mod layer;
@@ -70,7 +70,7 @@ pub fn design(edits: &Edits, window: &mut Window, cx: &mut App) -> Vec<SectionSl
         SectionSlot::new::<layout_grids::LayoutGridsSection>(edits, window, cx),
         SectionSlot::new::<text::TextSection>(edits, window, cx),
         SectionSlot::new::<export::ExportSection>(edits, window, cx),
-        SectionSlot::new::<code::CodeSection>(edits, window, cx),
+        SectionSlot::new::<handoff::HandoffSection>(edits, window, cx),
     ]
 }
 
