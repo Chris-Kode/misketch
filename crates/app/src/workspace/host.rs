@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 
-use gpui::{App, ClipboardItem, Context, ImageFormat, PathPromptOptions, SharedString, Window};
+use gpui::{ClipboardItem, Context, Image, ImageFormat, PathPromptOptions, SharedString, Window};
 use misketch_core::NodeId;
 use misketch_editor::{Clipboard, ExportFile, HostAction, Theme as ThemeChoice};
 use serde_json::{Value, json};
@@ -45,10 +45,10 @@ impl Workspace {
             HostAction::WriteFiles { folder, files } => self.write_files(folder.clone(), files, cx),
             HostAction::PlaceImage => self.place_image(cx),
             HostAction::PickImageFill { layers, index } => {
-                self.pick_image_fill(layers.clone(), *index, cx)
+                self.pick_image_fill(layers.clone(), *index, cx);
             }
             HostAction::WriteClipboardData { media_type, bytes } => {
-                write_clipboard_data(media_type, bytes, cx)
+                write_clipboard_data(media_type, bytes, cx);
             }
             HostAction::TogglePanels => self.toggle_panels(window, cx),
             HostAction::SetTheme { theme } => {
@@ -171,7 +171,8 @@ impl Workspace {
         .detach();
     }
 
-    /// Asks for one image and fills `layers` with it (`fill.set_image`).
+    /// Asks for one image file and makes it a fill of `layers` (fill `index`,
+    /// or all fills), through the same command the agent uses with an asset.
     fn pick_image_fill(
         &mut self,
         layers: Vec<NodeId>,
@@ -182,7 +183,7 @@ impl Workspace {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Choose image".into()),
+            prompt: Some("Choose".into()),
         });
         cx.spawn(async move |workspace, cx| {
             let Ok(Ok(Some(paths))) = paths.await else {
@@ -193,19 +194,18 @@ impl Workspace {
             };
             workspace
                 .update(cx, |workspace, cx| {
-                    let asset = match workspace.session.read(cx).insert_asset(&path) {
-                        Ok(hash) => hash,
-                        Err(error) => {
-                            let message = format!("Could not read {}: {error}.", path.display());
-                            workspace.show_toast(ToastKind::Error, message, cx);
-                            return;
-                        }
-                    };
-                    let mut arguments = json!({ "layers": layers, "asset": asset });
-                    if let Some(index) = index {
-                        arguments["index"] = json!(index);
+                    match workspace.session.read(cx).insert_asset(&path) {
+                        Ok(asset) => workspace.run_editor_command(
+                            "fill.set_image",
+                            json!({ "layers": layers, "index": index, "asset": asset }),
+                            cx,
+                        ),
+                        Err(error) => workspace.show_toast(
+                            ToastKind::Error,
+                            format!("Could not read {}: {error}.", path.display()),
+                            cx,
+                        ),
                     }
-                    workspace.run_editor_command("fill.set_image", arguments, cx);
                 })
                 .ok();
         })
@@ -270,14 +270,18 @@ fn write_clipboard(content: &Clipboard, cx: &mut Context<Workspace>) {
     cx.write_to_clipboard(ClipboardItem::new_string_with_json_metadata(text, content));
 }
 
-/// Puts exported data on the clipboard: PNG as an image, SVG and anything
-/// textual as text (what other apps paste from "Copy as SVG").
-fn write_clipboard_data(media_type: &str, bytes: &[u8], cx: &mut App) {
-    let item = match media_type {
-        "image/png" => {
-            ClipboardItem::new_image(&gpui::Image::from_bytes(ImageFormat::Png, bytes.to_vec()))
-        }
-        _ => ClipboardItem::new_string(String::from_utf8_lossy(bytes).into_owned()),
+/// Puts data other than layers on the system clipboard: images as images,
+/// anything else (SVG markup) as text.
+fn write_clipboard_data(media_type: &str, bytes: &[u8], cx: &mut Context<Workspace>) {
+    let format = match media_type {
+        "image/png" => Some(ImageFormat::Png),
+        "image/jpeg" => Some(ImageFormat::Jpeg),
+        "image/webp" => Some(ImageFormat::Webp),
+        _ => None,
+    };
+    let item = match format {
+        Some(format) => ClipboardItem::new_image(&Image::from_bytes(format, bytes.to_vec())),
+        None => ClipboardItem::new_string(String::from_utf8_lossy(bytes).into_owned()),
     };
     cx.write_to_clipboard(item);
 }
