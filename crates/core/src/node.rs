@@ -349,6 +349,11 @@ node_fields! {
     constraints: Constraints = Constraints::default(),
     /// Containers only: auto layout settings.
     layout: AutoLayout = AutoLayout::default(),
+    /// Containers with grid auto layout only: the column and row tracks.
+    grid: crate::GridLayout = crate::GridLayout::default(),
+    /// Children of a grid auto layout: the cell (and span) this layer
+    /// occupies; `None` places it in the first free cell, row by row.
+    grid_cell: Option<crate::GridCell> = None,
     /// Sizing, and participation in the parent's auto layout.
     layout_item: LayoutItem = LayoutItem::default(),
     /// Frames only: design grids overlaid on the frame.
