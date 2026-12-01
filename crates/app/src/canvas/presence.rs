@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use gpui::{AnyElement, App, IntoElement, Pixels, SharedString, point, px};
+use misketch_core::NodeId;
 use misketch_core::geometry::Point;
 use misketch_editor::{ActorId, ActorKind, Editor, PresenceColor as EditorColor, Status};
 
@@ -107,6 +108,31 @@ impl Presence {
         self.glides.values().any(CursorGlide::is_moving)
     }
 
+    /// The layers on `page` whose top-left corner carries another actor's
+    /// selection tag right now. A frame's title would sit under that tag.
+    pub fn tagged_layers(&self, editor: &Editor, page: NodeId) -> Vec<NodeId> {
+        let document = editor.document();
+        let mut tagged = Vec::new();
+        for actor in editor.actors() {
+            if actor.id == editor.you() || actor.page != page {
+                continue;
+            }
+            let (outlined, _) = self.shown_state(actor.id, &actor.status);
+            let (layers, _) = outlined_layers(actor);
+            let Some(outline) = document
+                .bounds_of(layers.iter().copied())
+                .filter(|_| outlined)
+            else {
+                continue;
+            };
+            tagged.extend(layers.iter().copied().filter(|layer| {
+                let bounds = document.world_bounds(*layer);
+                bounds.x0 == outline.x0 && bounds.y0 == outline.y0
+            }));
+        }
+        tagged
+    }
+
     /// The selections and cursors of everyone else on your page, positioned
     /// inside the canvas region for `projection`. Selections come first so
     /// cursors draw over them.
@@ -123,10 +149,7 @@ impl Presence {
             }
             let shown = shown_actor(actor.kind, &actor.name, actor.color);
             let (outlined, status) = self.shown_state(actor.id, &actor.status);
-            let (layers, mode) = match &actor.status {
-                Status::Reading { layers } => (layers.as_slice(), SelectionMode::Reading),
-                _ => (actor.selection.as_slice(), SelectionMode::Editing),
-            };
+            let (layers, mode) = outlined_layers(actor);
             let glide = self.glides.get(&actor.id);
             if outlined && let Some(bounds) = document.bounds_of(layers.iter().copied()) {
                 let window = projection.rect_to_window(bounds);
@@ -152,6 +175,15 @@ impl Presence {
         }
         selections.extend(cursors);
         selections
+    }
+}
+
+/// The layers an actor's selection outline goes around, and how it is drawn:
+/// what it is reading while it reads, otherwise what it has selected.
+fn outlined_layers(actor: &misketch_editor::Actor) -> (&[NodeId], SelectionMode) {
+    match &actor.status {
+        Status::Reading { layers } => (layers.as_slice(), SelectionMode::Reading),
+        _ => (actor.selection.as_slice(), SelectionMode::Editing),
     }
 }
 
