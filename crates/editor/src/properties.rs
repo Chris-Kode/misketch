@@ -4,8 +4,10 @@
 //! applies them all.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 
 use kurbo::{Affine, BezPath, Point, Shape, Size};
+use misketch_core::text::{self, AxisTag, FontFeature};
 use misketch_core::{
     AutoLayout, BlendMode, Color, Constraint, CrossAlign, Effect, ExportSetting, FillRule,
     LayoutGrid, LayoutMode, LetterSpacing, LineHeight, MaskKind, Node, NodeKind, Padding, Paint,
@@ -263,8 +265,26 @@ pub struct TextStyleArgs {
     pub paragraph_spacing: Option<f64>,
     /// `none`, `underline` or `strikethrough`.
     pub text_decoration: Option<TextDecoration>,
-    /// Letter case on display: `original`, `upper`, `lower` or `title`.
+    /// Letter case on display: `original`, `upper`, `lower`, `title`,
+    /// `small_caps` or `all_small_caps` (small caps need a font with
+    /// `smcp`; see `text.font_features`).
     pub text_case: Option<TextCase>,
+    /// OpenType features to turn on (`true`), off (`false`) or back to the
+    /// font's default (`null`), by tag: `{"tnum": true, "liga": false,
+    /// "ss01": true}`. Tags: liga, dlig, calt, tnum, pnum, lnum, onum,
+    /// frac, sups, subs, ordn, zero, case, ss01–ss20. Turning on one of a
+    /// pair (tnum/pnum, lnum/onum, sups/subs) turns the other off. Features
+    /// not given keep their setting.
+    pub features: Option<BTreeMap<FontFeature, Option<bool>>>,
+    /// Variable font axis values by tag, or `null` to return an axis to its
+    /// default: `{"wdth": 75, "opsz": 32}`. The weight axis follows
+    /// `font_weight` unless `wght` is set. Axes not given keep their value;
+    /// see `text.font_axes` for a family's axes and ranges.
+    pub variations: Option<BTreeMap<AxisTag, Option<f64>>>,
+    /// Indent of each paragraph's first line, in pixels.
+    pub paragraph_indent: Option<f64>,
+    /// Space between consecutive list items, in pixels.
+    pub list_spacing: Option<f64>,
 }
 
 impl TextStyleArgs {
@@ -290,6 +310,20 @@ impl TextStyleArgs {
         set(&mut style.paragraph_spacing, &self.paragraph_spacing);
         set(&mut style.decoration, &self.text_decoration);
         set(&mut style.case, &self.text_case);
+        for (feature, value) in self.features.iter().flatten() {
+            text::set_feature(&mut style.features, *feature, *value);
+        }
+        for (axis, value) in self.variations.iter().flatten() {
+            match value {
+                Some(value) => style.variations.insert(*axis, *value),
+                None => style.variations.remove(axis),
+            };
+        }
+        set(
+            &mut style.paragraph_indent,
+            &self.paragraph_indent.map(|indent| indent.max(0.0)),
+        );
+        set(&mut style.list_spacing, &self.list_spacing);
     }
 }
 
