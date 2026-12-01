@@ -8,8 +8,10 @@ publish.workspace = true
 [dependencies]
 anyhow.workspace = true
 async-channel = "2"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 gpui.workspace = true
 gpui_platform.workspace = true
+image = { version = "0.25", default-features = false }
 imagesize = "0.13"
 misketch-core.workspace = true
 misketch-editor.workspace = true

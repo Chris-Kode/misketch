@@ -1,0 +1,322 @@
+//! What the canvas draws over the pixels, at a constant screen size
+//! (DESIGN.md §8): hover and selection outlines, handles, the marquee,
+//! smart guides, drop highlights, badges and measurements.
+//!
+//! Tools describe their overlay in page coordinates by filling an
+//! [`Overlay`]; [`Overlay::paint`] turns it into GPUI primitives for one
+//! projection. Tools never paint.
+
+use gpui::{
+    App, BorderStyle, Bounds, ContentMask, Corners, Edges, Hsla, PathBuilder, Pixels, SharedString,
+    TextAlign, TextRun, Window, fill, point, px, quad, size,
+};
+use misketch_core::geometry::{Point, Rect};
+use misketch_editor::snap::Segment;
+
+use super::selection_box::SelectionBox;
+use super::viewport::Projection;
+use crate::theme::{Colors, Theme, TypeStyle, metrics};
+
+/// A label drawn on the canvas in mono `--type-tag`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Badge {
+    /// The text, such as `240 × 120`.
+    pub text: SharedString,
+    /// The page point the badge hangs from: its top center.
+    pub anchor: Point,
+}
+
+/// A distance shown while alt is held: a line and its length.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Measure {
+    /// The measured span.
+    pub line: Segment,
+    /// The length, such as `24`.
+    pub label: SharedString,
+}
+
+/// A caret and text selection inside a text layer being edited.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TextMarks {
+    /// Selected ranges, as boxes in the layer's coordinates mapped to the
+    /// page (four corners each, clockwise).
+    pub selection: Vec<[Point; 4]>,
+    /// The caret as a line from its top to its bottom, if no range is
+    /// selected.
+    pub caret: Option<Segment>,
+    /// Underlines under text an input method is composing.
+    pub composing: Vec<Segment>,
+}
+
+/// Everything a tool wants drawn over the canvas this frame, in page
+/// coordinates. Empty by default.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Overlay {
+    /// The layer under the pointer (hairline in `--accent`).
+    pub hover: Vec<[Point; 4]>,
+    /// Each selected layer's own outline, when several are selected.
+    pub members: Vec<[Point; 4]>,
+    /// Your selection's box, with handles when `handles` is set.
+    pub selection: Option<SelectionBox>,
+    /// Whether to draw the selection's handles.
+    pub handles: bool,
+    /// The dimension badge under the selection.
+    pub badge: Option<Badge>,
+    /// The marquee being dragged.
+    pub marquee: Option<Rect>,
+    /// Smart guides (`--danger`).
+    pub guides: Vec<Segment>,
+    /// Equal-spacing marks (`--danger`).
+    pub gaps: Vec<Segment>,
+    /// The container a drag would drop into.
+    pub drop_target: Option<[Point; 4]>,
+    /// Where a dragged layer would land inside an auto layout frame.
+    pub insertion: Option<Segment>,
+    /// Distances to the hovered layer while alt is held.
+    pub measures: Vec<Measure>,
+    /// Caret and selection while editing text.
+    pub text: Option<TextMarks>,
+}
+
+impl Overlay {
+    /// Paints the overlay for `projection`.
+    pub fn paint(&self, projection: &Projection, window: &mut Window, cx: &mut App) {
+        let colors = *Theme::of(cx).colors();
+        let painter = Painter { projection, colors };
+        if let Some(text) = &self.text {
+            painter.text_marks(text, window);
+        }
+        for quad in &self.hover {
+            painter.polygon(quad, colors.accent, window);
+        }
+        if let Some(target) = &self.drop_target {
+            painter.polygon(target, colors.accent, window);
+        }
+        for quad in &self.members {
+            painter.polygon(quad, colors.accent, window);
+        }
+        if let Some(rect) = self.marquee {
+            let bounds = projection.rect_to_window(rect.abs());
+            window.paint_quad(quad(
+                bounds,
+                Corners::default(),
+                colors.accent_wash,
+                Edges::all(metrics::HAIRLINE),
+                colors.accent,
+                BorderStyle::Solid,
+            ));
+        }
+        for segment in self.guides.iter().chain(&self.gaps) {
+            painter.segment(segment, colors.danger, window);
+        }
+        if let Some(line) = &self.insertion {
+            painter.segment(line, colors.accent, window);
+        }
+        for measure in &self.measures {
+            painter.segment(&measure.line, colors.danger, window);
+            let middle = measure.line.from.midpoint(measure.line.to);
+            painter.badge(
+                &measure.label,
+                middle,
+                colors.danger,
+                colors.on_accent,
+                window,
+                cx,
+            );
+        }
+        if let Some(selection) = &self.selection {
+            painter.polygon(&selection.corners(), colors.accent, window);
+            if self.handles {
+                for handle in selection.handles(projection) {
+                    painter.handle(selection.handle_point(handle), window);
+                }
+            }
+        }
+        if let Some(badge) = &self.badge {
+            painter.badge(
+                &badge.text,
+                badge.anchor,
+                colors.accent,
+                colors.on_accent,
+                window,
+                cx,
+            );
+        }
+    }
+}
+
+/// Paints overlay parts for one projection.
+pub struct Painter<'a> {
+    projection: &'a Projection,
+    colors: Colors,
+}
+
+impl<'a> Painter<'a> {
+    /// A painter for `projection` in the current theme's colors.
+    pub fn new(projection: &'a Projection, cx: &App) -> Self {
+        Self {
+            projection,
+            colors: *Theme::of(cx).colors(),
+        }
+    }
+
+    /// A closed hairline polygon through page points.
+    pub fn polygon(&self, corners: &[Point], color: Hsla, window: &mut Window) {
+        let points: Vec<_> = corners
+            .iter()
+            .map(|corner| self.crisp(self.projection.to_window(*corner)))
+            .collect();
+        let mut builder = PathBuilder::stroke(metrics::HAIRLINE);
+        builder.add_polygon(&points, true);
+        if let Ok(path) = builder.build() {
+            window.paint_path(path, color);
+        }
+    }
+
+    /// A hairline between two page points.
+    pub fn segment(&self, segment: &Segment, color: Hsla, window: &mut Window) {
+        let from = self.crisp(self.projection.to_window(segment.from));
+        let to = self.crisp(self.projection.to_window(segment.to));
+        if from.x == to.x || from.y == to.y {
+            // Axis-aligned lines as quads: exactly one device pixel wide.
+            let bounds = Bounds::from_corners(
+                point(from.x.min(to.x), from.y.min(to.y)),
+                point(from.x.max(to.x), from.y.max(to.y)),
+            );
+            let half = metrics::HAIRLINE / 2.;
+            let bounds = Bounds::from_corners(
+                bounds.origin - point(half, half),
+                bounds.bottom_right() + point(half, half),
+            );
+            window.paint_quad(fill(bounds, color));
+            return;
+        }
+        let mut builder = PathBuilder::stroke(metrics::HAIRLINE);
+        builder.move_to(from);
+        builder.line_to(to);
+        if let Ok(path) = builder.build() {
+            window.paint_path(path, color);
+        }
+    }
+
+    /// One resize handle centered on a page point.
+    pub fn handle(&self, at: Point, window: &mut Window) {
+        let center = self.crisp(self.projection.to_window(at));
+        let half = metrics::HANDLE / 2.;
+        let bounds = Bounds::new(
+            center - point(half, half),
+            size(metrics::HANDLE, metrics::HANDLE),
+        );
+        window.paint_quad(quad(
+            bounds,
+            Corners::default(),
+            self.colors.surface_raised,
+            Edges::all(metrics::HAIRLINE),
+            self.colors.accent,
+            BorderStyle::Solid,
+        ));
+    }
+
+    /// A badge (DESIGN.md §8: mono `--type-tag`, square corners) whose top
+    /// center hangs from a page point, offset one spacing step below it.
+    pub fn badge(
+        &self,
+        text: &SharedString,
+        anchor: Point,
+        background: Hsla,
+        ink: Hsla,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let at = self.projection.to_window(anchor);
+        let line = shape(text, TypeStyle::Tag, ink, window);
+        let width = line.width + metrics::TAG_PADDING * 2.;
+        let origin = point(
+            (at.x - width / 2.).round(),
+            (at.y + metrics::SPACE_2).round(),
+        );
+        let bounds = Bounds::new(origin, size(width, metrics::TAG_HEIGHT));
+        window.paint_quad(fill(bounds, background));
+        let font = TypeStyle::Tag.font();
+        let baseline = (metrics::TAG_HEIGHT - font.line_height) / 2.;
+        let _ = line.paint(
+            origin + point(metrics::TAG_PADDING, baseline),
+            font.line_height,
+            TextAlign::Left,
+            None,
+            window,
+            cx,
+        );
+    }
+
+    /// A frame title (DESIGN.md §8: `--type-ui` in `--text-2`) with its
+    /// top-left at a window position, clipped to `width`.
+    pub fn frame_title(
+        &self,
+        text: &SharedString,
+        origin: gpui::Point<Pixels>,
+        width: Pixels,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let style = TypeStyle::Ui;
+        let line = shape(text, style, self.colors.text_2, window);
+        let font = style.font();
+        let clip = Bounds::new(origin, size(width, font.line_height));
+        window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
+            let _ = line.paint(origin, font.line_height, TextAlign::Left, None, window, cx);
+        });
+    }
+
+    fn text_marks(&self, marks: &TextMarks, window: &mut Window) {
+        for quad in &marks.selection {
+            let points: Vec<_> = quad
+                .iter()
+                .map(|corner| self.projection.to_window(*corner))
+                .collect();
+            let mut builder = PathBuilder::fill();
+            builder.add_polygon(&points, true);
+            if let Ok(path) = builder.build() {
+                window.paint_path(path, self.colors.accent_wash);
+            }
+        }
+        if let Some(caret) = &marks.caret {
+            self.segment(caret, self.colors.accent, window);
+        }
+        for underline in &marks.composing {
+            self.segment(underline, self.colors.accent, window);
+        }
+    }
+
+    /// Centers a window point on a device pixel, so hairlines stay one
+    /// device pixel wide and sharp.
+    fn crisp(&self, at: gpui::Point<Pixels>) -> gpui::Point<Pixels> {
+        let scale = self.projection.scale_factor() as f32;
+        let snap = |value: Pixels| px(((f32::from(value) * scale).floor() + 0.5) / scale);
+        point(snap(at.x), snap(at.y))
+    }
+}
+
+/// A shaped single line of `text` in `style`.
+fn shape(
+    text: &SharedString,
+    style: TypeStyle,
+    color: Hsla,
+    window: &mut Window,
+) -> gpui::ShapedLine {
+    let font = style.font();
+    let mut gpui_font = gpui::font(font.family.clone());
+    gpui_font.weight = font.weight;
+    gpui_font.features = font.features.clone();
+    let run = TextRun {
+        len: text.len(),
+        font: gpui_font,
+        color,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    window
+        .text_system()
+        .shape_line(text.clone(), font.size, &[run], None)
+}

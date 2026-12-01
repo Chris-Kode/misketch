@@ -7,6 +7,7 @@
 mod actor;
 mod app;
 mod assets;
+mod canvas;
 mod command_bar;
 mod commands;
 mod components;
@@ -24,6 +25,7 @@ mod seams;
     reason = "frame, remote and gesture calls are for the canvas and agent views being wired in parallel"
 )]
 mod session;
+mod settings;
 mod start_screen;
 mod theme;
 mod toolbar;

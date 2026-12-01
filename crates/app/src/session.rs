@@ -12,8 +12,8 @@ use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::Duration;
 
 use gpui::{App, AppContext, Context, Entity, EventEmitter, Subscription, Task};
-use misketch_core::{Project, ProjectError, text};
-use misketch_editor::{ActorId, Command, CommandError, Editor, Event, HostAction};
+use misketch_core::{Document, NodeId, Project, ProjectError, text};
+use misketch_editor::{ActorId, Command, CommandError, CommentId, Editor, Event, HostAction};
 use misketch_render::{Canvas, Frame, Renderer, Viewport};
 use serde_json::Value;
 
@@ -40,6 +40,20 @@ pub enum SessionEvent {
     Pixels,
     /// The last save succeeded or failed; see [`Session::save_error`].
     Saved,
+    /// The layer under the pointer in the layer list or on the canvas
+    /// changed; see [`Session::hovered_layer`].
+    Hovered,
+    /// A comment was added, answered, resolved, reopened, edited or deleted.
+    Comments,
+    /// An actor was @mentioned in a comment or reply.
+    Mentioned {
+        /// Who was mentioned.
+        actor: ActorId,
+        /// The comment thread.
+        comment: CommentId,
+        /// The message that mentions them (the comment or a reply).
+        message: CommentId,
+    },
 }
 
 /// One open project. See the module documentation.
@@ -53,7 +67,9 @@ pub struct Session {
     canvas_wake: async_channel::Sender<()>,
     remote: RemoteEditor,
     pending_save: Option<Task<()>>,
+    comments_unsaved: bool,
     save_error: Option<String>,
+    hovered: Option<NodeId>,
     _background: Vec<Task<()>>,
     _on_quit: Subscription,
 }
@@ -74,8 +90,16 @@ impl Session {
         Ok(cx.new(|cx| Self::new(project, cx)))
     }
 
-    fn new(project: Project, cx: &mut Context<Self>) -> Self {
-        let editor = Editor::new(project.document().clone(), project.assets().clone());
+    fn new(mut project: Project, cx: &mut Context<Self>) -> Self {
+        // Comments that cannot be read start empty rather than block the
+        // project from opening.
+        let comments = project
+            .load_comments()
+            .ok()
+            .and_then(|stored| serde_json::from_value(stored).ok())
+            .unwrap_or_default();
+        let editor = Editor::new(project.document().clone(), project.assets().clone())
+            .with_comments(comments);
         let renderer = Renderer::new(project.assets().clone());
 
         // Tiles finish on worker threads; this channel brings the news to
@@ -121,7 +145,9 @@ impl Session {
             canvas_wake,
             remote: RemoteEditor { calls },
             pending_save: None,
+            comments_unsaved: false,
             save_error: None,
+            hovered: None,
             _background: vec![repaint, remote_calls],
             _on_quit: on_quit,
         }
@@ -157,6 +183,21 @@ impl Session {
     pub fn insert_asset(&self, path: &Path) -> std::io::Result<String> {
         let project = self.project.lock().unwrap_or_else(PoisonError::into_inner);
         project.assets().insert_file(path)
+    }
+
+    /// The layer the person is pointing at, in the layer list or on the
+    /// canvas: both views highlight it.
+    pub fn hovered_layer(&self) -> Option<NodeId> {
+        self.hovered
+    }
+
+    /// Sets the layer the person is pointing at (`None` when none). Views
+    /// hear [`SessionEvent::Hovered`] only when it changes.
+    pub fn set_hovered_layer(&mut self, layer: Option<NodeId>, cx: &mut Context<Self>) {
+        if self.hovered != layer {
+            self.hovered = layer;
+            cx.emit(SessionEvent::Hovered);
+        }
     }
 
     /// Why the last save failed, if it did, as a message for the person.
@@ -246,11 +287,17 @@ impl Session {
     /// Writes the file to disk now, without waiting for a quiet moment.
     pub fn save_now(&mut self) {
         self.pending_save = None;
+        let comments = self.unsaved_comments();
         let mut project = self.project.lock().unwrap_or_else(PoisonError::into_inner);
-        self.save_error = project
-            .save(self.editor.document())
-            .err()
-            .map(|error| error.to_string());
+        self.save_error = save(&mut project, self.editor.document(), comments).err();
+    }
+
+    /// The comments as they should be stored, if they changed since the last
+    /// save was started.
+    fn unsaved_comments(&mut self) -> Option<Value> {
+        std::mem::take(&mut self.comments_unsaved)
+            .then(|| serde_json::to_value(self.editor.comments()).ok())
+            .flatten()
     }
 
     /// Turns what the editor did since the last call into canvas updates, a
@@ -266,6 +313,20 @@ impl Session {
                 Event::Selection(actor) => cx.emit(SessionEvent::Selection(actor)),
                 Event::Actor(actor) => cx.emit(SessionEvent::Actor(actor)),
                 Event::History => cx.emit(SessionEvent::History),
+                Event::Comments => {
+                    self.comments_unsaved = true;
+                    self.save_soon(cx);
+                    cx.emit(SessionEvent::Comments);
+                }
+                Event::Mentioned {
+                    actor,
+                    comment,
+                    message,
+                } => cx.emit(SessionEvent::Mentioned {
+                    actor,
+                    comment,
+                    message,
+                }),
                 Event::Host(action) => cx.emit(SessionEvent::Host(action)),
                 Event::Lagged => {
                     // Changes were dropped, so nothing incremental can be
@@ -286,8 +347,12 @@ impl Session {
     fn save_soon(&mut self, cx: &mut Context<Self>) {
         self.pending_save = Some(cx.spawn(async move |session, cx| {
             cx.background_executor().timer(SAVE_DELAY).await;
-            let Ok((project, document)) = session.read_with(cx, |session, _| {
-                (session.project.clone(), session.editor.document().clone())
+            let Ok((project, document, comments)) = session.update(cx, |session, _| {
+                (
+                    session.project.clone(),
+                    session.editor.document().clone(),
+                    session.unsaved_comments(),
+                )
             }) else {
                 return;
             };
@@ -295,7 +360,7 @@ impl Session {
                 .background_executor()
                 .spawn(async move {
                     let mut project = project.lock().unwrap_or_else(PoisonError::into_inner);
-                    project.save(&document).map_err(|error| error.to_string())
+                    save(&mut project, &document, comments)
                 })
                 .await;
             let _ = session.update(cx, |session, cx| {
@@ -304,6 +369,18 @@ impl Session {
             });
         }));
     }
+}
+
+/// Writes the document, and the comments if they changed, to the project
+/// folder. The error is a message for the person.
+fn save(project: &mut Project, document: &Document, comments: Option<Value>) -> Result<(), String> {
+    project.save(document).map_err(|error| error.to_string())?;
+    if let Some(comments) = comments {
+        project
+            .save_comments(&comments)
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
 }
 
 fn new_canvas(renderer: &Renderer, editor: &Editor, wake: async_channel::Sender<()>) -> Canvas {

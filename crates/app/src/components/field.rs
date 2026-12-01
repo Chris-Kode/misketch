@@ -17,6 +17,7 @@ use gpui::{
 use super::{
     drag::{escape_capture, pointer_capture},
     expression::{self, NumberEdit},
+    swatch::Swatch,
     text_input::{TextInput, TextInputEvent},
 };
 use crate::{
@@ -48,6 +49,12 @@ pub enum FieldLabel {
     Text(SharedString),
     /// An icon label (corner radius, rotation).
     Icon(Icon),
+    /// A color swatch (paint rows: the swatch labels the hex value).
+    #[expect(
+        dead_code,
+        reason = "for paint rows, which the inspector draws its own way for now"
+    )]
+    Swatch(gpui::Hsla),
 }
 
 impl From<&'static str> for FieldLabel {
@@ -421,6 +428,7 @@ impl Render for Field {
         let label = match &self.label {
             FieldLabel::Text(text) => div().child(text.clone()).into_any_element(),
             FieldLabel::Icon(icon) => icon.element().into_any_element(),
+            FieldLabel::Swatch(color) => Swatch::new(*color).into_any_element(),
         };
         div()
             .key_context(KEY_CONTEXT)

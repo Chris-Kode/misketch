@@ -71,6 +71,7 @@ const MANIFEST: &str = "misketch.json";
 const STYLES: &str = "styles.json";
 const VARIABLES: &str = "variables.json";
 const PAGES: &str = "pages";
+const COMMENTS: &str = "comments.json";
 
 #[derive(Serialize, Deserialize)]
 struct Manifest {
@@ -269,6 +270,32 @@ impl Project {
         self.remove_deleted_pages(document);
         self.document = document.clone();
         Ok(())
+    }
+
+    /// The project's comments as stored in `comments.json`, or `null` if
+    /// the project has none yet. The editor owns their format; the project
+    /// only keeps them with the rest of the file, so they travel with the
+    /// folder (and its version control).
+    ///
+    /// # Errors
+    ///
+    /// Fails if the file exists but cannot be read or is not JSON.
+    pub fn load_comments(&mut self) -> Result<serde_json::Value, ProjectError> {
+        let path = self.folder.join(COMMENTS);
+        if !path.exists() {
+            return Ok(serde_json::Value::Null);
+        }
+        read_json(&path, &mut self.written)
+    }
+
+    /// Writes the project's comments to `comments.json`, atomically, and
+    /// only when they changed since the last load or save.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the file cannot be written.
+    pub fn save_comments(&mut self, comments: &serde_json::Value) -> Result<(), ProjectError> {
+        self.write_json(self.folder.join(COMMENTS), comments)
     }
 
     fn write_json(&mut self, path: PathBuf, value: &impl Serialize) -> Result<(), ProjectError> {

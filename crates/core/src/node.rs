@@ -272,6 +272,13 @@ macro_rules! node_fields {
                 fields
             }
 
+            /// Adds `later`'s assignments on top of this patch's; where both
+            /// assign a property, `later`'s value wins. Applying the result
+            /// equals applying this patch and then `later`.
+            pub fn merge(&mut self, later: NodePatch) {
+                $( if later.$field.is_some() { self.$field = later.$field; } )*
+            }
+
             /// Drops every property whose name `keep` rejects.
             pub fn retain(&mut self, keep: impl Fn(&str) -> bool) {
                 $( if !keep(stringify!($field)) { self.$field = None; } )*

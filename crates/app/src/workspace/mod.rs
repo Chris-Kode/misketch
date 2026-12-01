@@ -28,13 +28,12 @@ use gpui::{
 
 use self::{
     canvas::{CanvasEvent, CanvasView},
-    history::{HistoryEvent, HistoryPanel},
+    history::HistoryPanel,
     inspector::InspectorPanel,
     layers::LayersPanel,
     thread::{ThreadEvent, ThreadPanel},
 };
 use crate::{
-    actor::Actor,
     app::{self, FocusNext, FocusPrevious},
     command_bar::{CommandBar, CommandBarEvent},
     commands,
@@ -42,7 +41,7 @@ use crate::{
     components::{ButtonKind, Dialog, Menu, MenuSlot, PanelSection, Splitter},
     keymap::{self, RunCommand},
     menu_bar, placeholder,
-    seams::{CommandInfo, Layer, LayerAction},
+    seams::CommandInfo,
     session::{Session, SessionEvent},
     theme::{Theme, ThemeStyled, metrics, motion},
     toolbar::{Tool, Toolbar},
@@ -158,8 +157,6 @@ pub struct Workspace {
     session: Entity<Session>,
     focus_handle: FocusHandle,
     project: SharedString,
-    pages: Vec<SharedString>,
-    page: usize,
     tool: Tool,
     remembered_tools: Vec<Tool>,
     panels_visible: bool,
@@ -181,8 +178,6 @@ pub struct Workspace {
     toast_timer: Option<gpui::Task<()>>,
     _session_events: gpui::Subscription,
     keyboard_region: Option<Region>,
-    document: Vec<Layer>,
-    actors: Vec<Actor>,
 }
 
 impl Focusable for Workspace {
@@ -197,28 +192,7 @@ impl Workspace {
         let project: SharedString = session.read(cx).name().to_string().into();
         crate::recent_projects::record(session.read(cx).folder());
         let layers = cx.new(|cx| LayersPanel::new(session.clone(), window, cx));
-        cx.subscribe_in(
-            &layers,
-            window,
-            |this, _, action: &LayerAction, window, cx| {
-                this.apply_layer_action(action.clone(), window, cx)
-            },
-        )
-        .detach();
         let history = cx.new(|cx| HistoryPanel::new(session.clone(), window, cx));
-        cx.subscribe_in(
-            &history,
-            window,
-            |this, _, event: &HistoryEvent, window, cx| {
-                let HistoryEvent::RevertRun(run) = event;
-                let revert = RunCommand {
-                    id: "history.revert_run".into(),
-                    arguments: serde_json::json!({ "run": run }).to_string().into(),
-                };
-                this.run(&revert, window, cx)
-            },
-        )
-        .detach();
         let inspector = cx.new(|cx| InspectorPanel::new(session.clone(), window, cx));
         let thread = cx.new(|cx| ThreadPanel::new(session.clone(), window, cx));
         cx.subscribe_in(
@@ -231,22 +205,13 @@ impl Workspace {
         )
         .detach();
         let canvas = cx.new(|cx| CanvasView::new(session.clone(), window, cx));
-        cx.subscribe(&canvas, |_, _, _: &CanvasEvent, cx| cx.notify())
-            .detach();
+        cx.subscribe(&canvas, |this, _, event: &CanvasEvent, cx| match event {
+            CanvasEvent::ToolFinished => this.select_tool(Tool::Move, cx),
+        })
+        .detach();
 
-        let document = placeholder::layers();
-        layers.update(cx, |panel, cx| {
-            panel.set_layers(document.clone(), cx);
-            for id in placeholder::expanded_layers() {
-                panel.expand(id, cx);
-            }
-        });
-        history.update(cx, |panel, cx| panel.set_items(placeholder::history(), cx));
         thread.update(cx, |panel, cx| {
             panel.set_messages(placeholder::thread(), cx)
-        });
-        canvas.update(cx, |canvas, cx| {
-            canvas.set_presence(placeholder::presence(), cx)
         });
 
         let session_events = cx.subscribe_in(&session, window, Self::on_session_event);
@@ -261,8 +226,6 @@ impl Workspace {
             session,
             focus_handle,
             project,
-            pages: placeholder::pages(),
-            page: 0,
             tool: Tool::Move,
             remembered_tools: Vec::new(),
             panels_visible: true,
@@ -284,8 +247,6 @@ impl Workspace {
             toast_timer: None,
             _session_events: session_events,
             keyboard_region: None,
-            document,
-            actors: placeholder::actors(),
         }
     }
 
@@ -322,7 +283,28 @@ impl Workspace {
             "view.share" => self.open_share_dialog(window, cx),
             // Esc first stops following, then clears the selection.
             "selection.clear" if self.canvas.read(cx).is_following() => {
-                self.canvas.update(cx, |canvas, cx| canvas.follow(None, cx))
+                self.run_editor_command("view.follow", serde_json::json!({}), cx)
+            }
+            // Arrow keys nudge by the preferred amounts: the registry's
+            // shortcuts give a distance only for the Shift variant.
+            "layer.nudge" => {
+                let settings = crate::settings::Settings::get(cx);
+                let mut arguments = command.arguments();
+                arguments["distance"] = if arguments.get("distance").is_some() {
+                    settings.big_nudge
+                } else {
+                    settings.nudge
+                }
+                .into();
+                self.run_editor_command(id, arguments, cx)
+            }
+            // ⌘R without a name renames in place in the layer list.
+            "layer.rename" if command.arguments().get("name").is_none() => {
+                if !self.panels_visible {
+                    self.toggle_panels(window, cx);
+                }
+                self.layers
+                    .update(cx, |layers, cx| layers.rename_selection(window, cx));
             }
             "clipboard.paste" | "clipboard.paste_in_place" => {
                 let arguments = Self::paste_arguments(command, cx);
@@ -371,7 +353,11 @@ impl Workspace {
                 cx.notify();
             }
             SessionEvent::Actor(_) | SessionEvent::Saved => cx.notify(),
-            SessionEvent::Document | SessionEvent::Pixels => {}
+            SessionEvent::Document
+            | SessionEvent::Pixels
+            | SessionEvent::Hovered
+            | SessionEvent::Comments
+            | SessionEvent::Mentioned { .. } => {}
         }
     }
 
@@ -396,6 +382,8 @@ impl Workspace {
             .retain(|remembered| remembered.name() != tool.name());
         self.remembered_tools.push(self.tool);
         self.tool = tool;
+        self.canvas
+            .update(cx, |canvas, cx| canvas.set_tool(tool, cx));
         cx.notify();
     }
 
@@ -545,7 +533,7 @@ impl Workspace {
     }
 
     fn open_share_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let people = cx.new(|cx| top_bar::ShareList::new(self.actors.clone(), cx));
+        let people = cx.new(|cx| top_bar::ShareList::new(self.session.clone(), window, cx));
         let dialog = cx.new(|cx| {
             Dialog::new(format!("Share {}", self.project), cx)
                 .body("Everyone in this file, the agent included, has a role.")
@@ -553,42 +541,6 @@ impl Workspace {
                 .action("Done", ButtonKind::Primary, |_, _| {}, cx)
         });
         self.open_dialog(dialog, window, cx);
-    }
-
-    fn apply_layer_action(&mut self, action: LayerAction, _: &mut Window, cx: &mut Context<Self>) {
-        fn visit(layers: &mut [Layer], f: &mut impl FnMut(&mut Layer)) {
-            for layer in layers {
-                f(layer);
-                visit(&mut layer.children, f);
-            }
-        }
-        match &action {
-            LayerAction::Select { id, extend } => visit(&mut self.document, &mut |layer| {
-                if layer.id == *id {
-                    layer.selected = !(*extend && layer.selected);
-                } else if !extend {
-                    layer.selected = false;
-                }
-            }),
-            LayerAction::Rename { id, name } => visit(&mut self.document, &mut |layer| {
-                if layer.id == *id {
-                    layer.name = name.clone();
-                }
-            }),
-            LayerAction::ToggleVisible(id) => visit(&mut self.document, &mut |layer| {
-                if layer.id == *id {
-                    layer.visible = !layer.visible;
-                }
-            }),
-            LayerAction::ToggleLocked(id) => visit(&mut self.document, &mut |layer| {
-                if layer.id == *id {
-                    layer.locked = !layer.locked;
-                }
-            }),
-        }
-        let document = self.document.clone();
-        self.layers
-            .update(cx, |panel, cx| panel.set_layers(document, cx));
     }
 
     fn open_tool_variants(&mut self, tool: Tool, window: &mut Window, cx: &mut Context<Self>) {
@@ -630,11 +582,15 @@ impl Workspace {
     fn render_left_panel(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = *Theme::of(cx).colors();
         let share = self.layers_share;
+        let editor = self.session.read(cx).editor();
+        let can_undo = editor.history().can_undo(editor.you());
+        let can_redo = editor.history().can_redo(editor.you());
         div()
             .flex()
             .flex_col()
             .w(self.left_width)
             .h_full()
+            .key_context(keymap::PANEL_CONTEXT)
             .child(
                 div()
                     .flex()
@@ -672,6 +628,7 @@ impl Workspace {
                                     "Undo",
                                 )
                                 .shortcut("cmd-z")
+                                .disabled(!can_undo)
                                 .on_click(cx.listener(
                                     |this, _, window, cx| {
                                         this.run_command("history.undo", window, cx)
@@ -685,6 +642,7 @@ impl Workspace {
                                     "Redo",
                                 )
                                 .shortcut("cmd-shift-z")
+                                .disabled(!can_redo)
                                 .on_click(cx.listener(
                                     |this, _, window, cx| {
                                         this.run_command("history.redo", window, cx)
@@ -705,6 +663,7 @@ impl Workspace {
             .flex_col()
             .w(metrics::RIGHT_PANEL_WIDTH)
             .h_full()
+            .key_context(keymap::PANEL_CONTEXT)
             .bg(colors.surface)
             .child(
                 div()

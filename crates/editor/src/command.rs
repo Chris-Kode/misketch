@@ -83,6 +83,14 @@ pub enum Category {
     Layout,
     /// Copy and paste.
     Clipboard,
+    /// Components, variants and instances.
+    Component,
+    /// Shared styles and variables.
+    Library,
+    /// Editing vector paths point by point.
+    Vector,
+    /// Comments pinned to the canvas.
+    Comment,
     /// Export presets and exporting.
     Export,
     /// Pages.
@@ -110,6 +118,9 @@ pub enum CommandKind {
     View,
     /// Changes the file and is recorded in history. Needs the editor role.
     Edit,
+    /// Adds or changes comments. Needs the commenter or editor role; not
+    /// recorded in history.
+    Comment,
     /// Asks the host application to do something.
     Host,
 }
@@ -415,6 +426,74 @@ impl<'a> Context<'a> {
         &self.state.renderer
     }
 
+    /// The offset to repeat when `layers` are exactly the copies the actor
+    /// made last: how far they have moved from their originals. Zero
+    /// otherwise.
+    pub(crate) fn repeated_duplicate_offset(&self, layers: &[NodeId]) -> kurbo::Vec2 {
+        let document = &self.state.document;
+        let Some((originals, copies)) = self.state.duplicates.get(&self.actor) else {
+            return kurbo::Vec2::ZERO;
+        };
+        if copies.as_slice() != layers {
+            return kurbo::Vec2::ZERO;
+        }
+        let origin = |id: NodeId| document.world_transform(id) * kurbo::Point::ORIGIN;
+        match (originals.first(), copies.first()) {
+            (Some(original), Some(copy)) if document.contains(*original) => {
+                origin(*copy) - origin(*original)
+            }
+            _ => kurbo::Vec2::ZERO,
+        }
+    }
+
+    /// Remembers the actor's latest duplicate, for
+    /// [`Context::repeated_duplicate_offset`].
+    pub(crate) fn remember_duplicate(&mut self, originals: Vec<NodeId>, copies: Vec<NodeId>) {
+        self.state
+            .duplicates
+            .insert(self.actor, (originals, copies));
+    }
+
+    /// The file's comments.
+    pub(crate) fn comments(&self) -> &crate::Comments {
+        &self.state.comments
+    }
+
+    /// Changes the comments with `change` and announces it, with a
+    /// [`crate::Event::Mentioned`] for each actor that the new or changed
+    /// message `mentioning` names.
+    pub(crate) fn change_comments<R>(
+        &mut self,
+        change: impl FnOnce(&mut crate::Comments, &Actor, &[&Actor]) -> R,
+    ) -> R {
+        let author = self.actor().clone();
+        let actors: Vec<Actor> = self.actors().cloned().collect();
+        let others: Vec<&Actor> = actors.iter().collect();
+        let result = change(&mut self.state.comments, &author, &others);
+        self.state.events.push(crate::Event::Comments);
+        result
+    }
+
+    /// Announces that `message` of `comment` mentions these actors by name.
+    pub(crate) fn announce_mentions(
+        &mut self,
+        comment: crate::CommentId,
+        message: &crate::Message,
+    ) {
+        let mentioned: Vec<ActorId> = self
+            .actors()
+            .filter(|actor| message.mentions.contains(&actor.name))
+            .map(|actor| actor.id)
+            .collect();
+        for actor in mentioned {
+            self.state.events.push(crate::Event::Mentioned {
+                actor,
+                comment,
+                message: message.id,
+            });
+        }
+    }
+
     pub(crate) fn clipboard(&self) -> Option<&Clipboard> {
         self.state.clipboards.get(&self.actor)
     }
@@ -425,35 +504,56 @@ impl<'a> Context<'a> {
 
     /// Undoes the acting actor's latest change.
     pub(crate) fn undo(&mut self) {
-        let change = self
+        let (change, selection) = self
             .state
             .history
             .undo(self.actor, &mut self.state.document);
-        self.take_history_change(change);
+        self.take_history_change(change, selection);
     }
 
     /// Redoes the acting actor's latest undone change.
     pub(crate) fn redo(&mut self) {
-        let change = self
+        let (change, selection) = self
             .state
             .history
             .redo(self.actor, &mut self.state.document);
-        self.take_history_change(change);
+        self.take_history_change(change, selection);
     }
 
     /// Reverts a whole run as a new history entry of the acting actor,
     /// recorded under `command` (id and label).
     pub(crate) fn revert_run(&mut self, run: RunId, command: (&'static str, &'static str)) {
-        let change =
-            self.state
-                .history
-                .revert_run(run, self.actor, command, &mut self.state.document);
-        self.take_history_change(change);
+        let selection = self.actor().selection.clone();
+        let selections = crate::history::Selections {
+            before: selection.clone(),
+            after: selection,
+        };
+        let change = self.state.history.revert_run(
+            run,
+            self.actor,
+            command,
+            selections,
+            &mut self.state.document,
+        );
+        self.take_history_change(change, None);
     }
 
-    fn take_history_change(&mut self, change: Change) {
+    /// The document as it was when the acting actor's gesture began, or as
+    /// it is now outside a gesture. Commands issued once per drag frame
+    /// compute from it so that frames replace each other.
+    pub(crate) fn gesture_origin(&self) -> &Document {
+        self.state
+            .history
+            .gesture_origin(self.actor)
+            .unwrap_or(&self.state.document)
+    }
+
+    fn take_history_change(&mut self, change: Change, selection: Option<Vec<NodeId>>) {
         self.history_handled = true;
         self.change.extend(change);
+        if let Some(selection) = selection {
+            self.select(selection);
+        }
         self.state.events.push(crate::Event::History);
     }
 }
