@@ -62,6 +62,12 @@ const SHELL: &[(&str, &str, &str, Option<&str>)] = &[
     ("version.save_named", "Save version…", NO_ARGUMENTS, None),
     ("version.history", "Version history…", NO_ARGUMENTS, None),
     ("find.open", "Find…", NO_ARGUMENTS, Some("cmd-f")),
+    (
+        "prototype.present",
+        "Present",
+        NO_ARGUMENTS,
+        Some("cmd-alt-enter"),
+    ),
     ("comments.list", "Show comments", NO_ARGUMENTS, None),
     ("panels.layers", "Show layers", NO_ARGUMENTS, Some("alt-1")),
     ("panels.assets", "Show assets", NO_ARGUMENTS, Some("alt-2")),
@@ -91,7 +97,13 @@ const SHELL: &[(&str, &str, &str, Option<&str>)] = &[
 ];
 
 /// Registry commands that need a pointer or a target, not a menu entry.
-const NOT_LISTED: &[&str] = &["layer.nudge", "layer.move_into", "view.follow"];
+// prototype.play is listed as the shell's "Present", which opens a window.
+const NOT_LISTED: &[&str] = &[
+    "layer.nudge",
+    "layer.move_into",
+    "view.follow",
+    "prototype.play",
+];
 
 /// Variants with their own name, listed whether or not a shortcut supplies
 /// their arguments: `(id, arguments, label)`.
