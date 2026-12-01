@@ -348,7 +348,7 @@ impl Command for SelectionSame {
         let document = context.document();
         if !document.contains(reference) {
             return Err(CommandError::failed(format!(
-                "Layer {reference} does not exist. Read document.outline for layer ids."
+                "Layer {reference} does not exist. Read the page with layer.tree for current ids."
             )));
         }
         let wanted = matching_keys(document, reference, self.property);

@@ -242,8 +242,8 @@ impl Command for CommentEdit {
 pub struct CommentDelete {
     /// The comment thread.
     pub comment: CommentId,
-    /// A reply to delete. Omit to delete the whole thread.
-    pub reply: Option<CommentId>,
+    /// The reply to delete, by its id. Omit to delete the whole thread.
+    pub message: Option<CommentId>,
 }
 
 impl Command for CommentDelete {
@@ -259,7 +259,7 @@ impl Command for CommentDelete {
         if context.comments().get(self.comment).is_none() {
             return Err(no_comment(self.comment));
         }
-        context.change_comments(|comments, _, _| match self.reply {
+        context.change_comments(|comments, _, _| match self.message {
             Some(reply) => {
                 if let Some(comment) = comments.get_mut(self.comment) {
                     comment.replies.retain(|message| message.id != reply);
@@ -286,7 +286,7 @@ impl Command for CommentList {
     type Output = Vec<Value>;
     const ID: &'static str = "comment.list";
     const LABEL: &'static str = "List comments";
-    const DESCRIPTION: &'static str = "Lists comment threads on a page: id, where they are pinned (page point and layer), the messages with author, text, mentions and time, and whether resolved.";
+    const DESCRIPTION: &'static str = "Lists comment threads on a page. Returns each thread's id, where it is pinned (page point and layer), whether it is resolved, and its messages with author, text, mentions and time.";
     const CATEGORY: Category = Category::Read;
     const KIND: CommandKind = CommandKind::Query;
 
