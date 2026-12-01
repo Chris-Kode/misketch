@@ -251,7 +251,7 @@ impl Workspace {
         cx.subscribe_in(
             &inspector,
             window,
-            move |_, inspector, event: &InspectorEvent, window, cx| match *event {
+            move |this, inspector, event: &InspectorEvent, window, cx| match *event {
                 InspectorEvent::EditingPaint(paint) => {
                     paint_canvas.update(cx, |canvas, cx| canvas.set_edited_paint(paint, cx));
                 }
@@ -276,9 +276,14 @@ impl Workspace {
                         )
                     });
                 }
-                // Prototype mode and presenting are forwarded by their
-                // owners as they land.
-                InspectorEvent::ModeChanged(_) | InspectorEvent::Play { .. } => {}
+                // A flow's Play button presents from the flow's first screen.
+                InspectorEvent::Play { flow_start } => crate::presentation::present(
+                    &this.session,
+                    crate::presentation::Start::Screen(flow_start),
+                    cx,
+                ),
+                // The canvas follows prototype mode once it can draw it.
+                InspectorEvent::ModeChanged(_) => {}
             },
         )
         .detach();
