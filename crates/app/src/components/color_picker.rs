@@ -7,7 +7,9 @@
 //! sends [`ColorPickerEvent::Preview`]s and a final
 //! [`ColorPickerEvent::Commit`] (Esc sends [`ColorPickerEvent::Cancel`]
 //! instead); typing a value or choosing a document color commits at once.
-//! An eyedropper can join the inputs row later and commit like a swatch.
+//! The eyedropper button asks the owner to pick a color from the canvas
+//! ([`ColorPickerEvent::Eyedropper`]); the owner hands the result back
+//! with [`ColorPicker::pick`], which commits it like a swatch.
 
 use gpui::{
     Context, Entity, EventEmitter, Hsla, IntoElement, Rgba, SharedString, Subscription, Window,
@@ -15,7 +17,7 @@ use gpui::{
 };
 
 use super::{
-    Field, FieldEvent,
+    Field, FieldEvent, IconButton,
     checkerboard::checkerboard,
     drag_pad::{DragPad, PadEvent},
     expression::NumberEdit,
@@ -24,6 +26,7 @@ use super::{
     slider::{Slider, SliderEvent},
     swatch::Swatch,
 };
+use crate::icons::Icon;
 use crate::theme::{Theme, ThemeStyled, TypeStyle, metrics, radius};
 
 /// A color as hue (degrees, 0 to 360), saturation, brightness and alpha (0
@@ -155,6 +158,9 @@ pub enum ColorPickerEvent {
     Commit(Hsva),
     /// Esc during a drag: go back to the color from before it.
     Cancel,
+    /// The eyedropper was pressed: pick a color from the canvas and hand
+    /// it back with [`ColorPicker::pick`].
+    Eyedropper,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -315,6 +321,16 @@ impl ColorPicker {
         self.show_inputs(cx);
         cx.emit(ColorPickerEvent::Preview(color));
         cx.notify();
+    }
+
+    /// Takes a color picked elsewhere (the canvas' eyedropper) as if a
+    /// swatch were chosen: shows it and commits it. Alpha is kept.
+    pub fn pick(&mut self, color: Hsva, cx: &mut Context<Self>) {
+        let color = Hsva {
+            a: self.color.a,
+            ..color
+        };
+        self.choose(color, cx);
     }
 
     fn choose(&mut self, color: Hsva, cx: &mut Context<Self>) {
@@ -546,6 +562,11 @@ impl ColorPicker {
                 div()
                     .w(metrics::COLOR_ALPHA_FIELD)
                     .child(self.alpha.clone()),
+            )
+            .child(
+                IconButton::new("eyedropper", Icon::Eyedropper, "Pick color from canvas")
+                    .shortcut("i")
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(ColorPickerEvent::Eyedropper))),
             );
         div()
             .flex()

@@ -136,11 +136,34 @@ impl<'a, 'b, V: 'static> Controls<'a, 'b, V> {
 
 /// A row of controls sharing the width equally (two per row in the panel).
 pub(crate) fn row(cells: impl IntoIterator<Item = AnyElement>) -> Div {
-    div().flex().items_center().gap(metrics::SPACE_2).children(
-        cells
-            .into_iter()
-            .map(|cell| div().flex_1().min_w_0().child(cell)),
-    )
+    row_with(cells, div())
+}
+
+/// The panel's grid: the cells share the width equally (two columns in
+/// the panel) and `trailing` sits in an icon column at the right (the
+/// constrain, expand and settings buttons), so fields line up across rows
+/// and sections whether or not a row has a button.
+pub(crate) fn row_with(
+    cells: impl IntoIterator<Item = AnyElement>,
+    trailing: impl IntoElement,
+) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(metrics::SPACE_2)
+        .children(
+            cells
+                .into_iter()
+                .map(|cell| div().flex_1().min_w_0().child(cell)),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .justify_center()
+                .w(metrics::HIT_TARGET)
+                .child(trailing),
+        )
 }
 
 /// Room above a row whose field carries another actor's tag, so the tag

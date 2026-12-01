@@ -13,7 +13,7 @@ use misketch_editor::{
     commands::{AutoLayoutAdd, AutoLayoutRemove},
 };
 
-use super::{Controls, cell, held_row, row};
+use super::{Controls, cell, held_row, row, row_with};
 use crate::{
     components::{
         IconButton, PanelSection,
@@ -469,6 +469,12 @@ impl AutoLayoutSection {
             },
         );
         let expanded = self.sides_expanded;
+        let expand = IconButton::new("padding-sides", Icon::Constraints, "Individual padding")
+            .active(expanded)
+            .on_click(cx.listener(|section, _, _, cx| {
+                section.sides_expanded = !section.sides_expanded;
+                cx.notify();
+            }));
         let [horizontal, vertical] = &self.padding;
         let padding = if expanded {
             let [top, right, bottom, left] = &self.sides;
@@ -477,58 +483,37 @@ impl AutoLayoutSection {
                 .flex_col()
                 .gap(metrics::GROUP_GAP)
                 .child(held_row(
-                    row([cell(top.field()), cell(right.field())]),
+                    row_with([cell(top.field()), cell(right.field())], expand),
                     top.is_held() || right.is_held(),
                 ))
                 .child(row([cell(bottom.field()), cell(left.field())]))
         } else {
             div().child(held_row(
-                row([cell(horizontal.field()), cell(vertical.field())]),
+                row_with([cell(horizontal.field()), cell(vertical.field())], expand),
                 horizontal.is_held() || vertical.is_held(),
             ))
         };
+        // The alignment grid takes the first column; gap (and the gap
+        // between wrapped lines) the second, with "auto" beside it.
         let spacing = div()
             .flex()
             .flex_col()
-            .flex_1()
-            .min_w_0()
             .gap(metrics::GROUP_GAP)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(metrics::SPACE_1)
-                    .child(div().flex_1().min_w_0().child(self.gap.field()))
-                    .child(self.space_between.element("space-between")),
-            )
+            .child(self.gap.field())
             .when(self.wraps, |this| this.child(self.cross_gap.field()));
         div()
             .flex()
             .flex_col()
             .gap(metrics::GROUP_GAP)
-            .child(self.flow.element("layout-flow"))
+            .child(row([self.flow.element("layout-flow")]))
             .child(
-                div()
-                    .flex()
-                    .gap(metrics::SPACE_2)
-                    .child(grid)
-                    .child(spacing),
+                row_with(
+                    [cell(grid), cell(spacing)],
+                    self.space_between.element("space-between"),
+                )
+                .items_start(),
             )
-            .child(
-                div()
-                    .flex()
-                    .items_start()
-                    .gap(metrics::SPACE_1)
-                    .child(padding.flex_1().min_w_0())
-                    .child(
-                        IconButton::new("padding-sides", Icon::Constraints, "Individual padding")
-                            .active(expanded)
-                            .on_click(cx.listener(|section, _, _, cx| {
-                                section.sides_expanded = !section.sides_expanded;
-                                cx.notify();
-                            })),
-                    ),
-            )
+            .child(padding)
             .child(self.strokes_included.element("strokes-included"))
             .child(self.first_on_top.element("first-on-top"))
     }
@@ -540,27 +525,18 @@ impl AutoLayoutSection {
             .flex()
             .flex_col()
             .gap(metrics::GROUP_GAP)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(metrics::SPACE_1)
-                    .child(
-                        row([
-                            self.width.element("sizing-width"),
-                            self.height.element("sizing-height"),
-                        ])
-                        .flex_1(),
-                    )
-                    .child(
-                        IconButton::new("sizing-bounds", Icon::More, "Min and max")
-                            .active(expanded)
-                            .on_click(cx.listener(|section, _, _, cx| {
-                                section.bounds_expanded = !section.bounds_expanded;
-                                cx.notify();
-                            })),
-                    ),
-            )
+            .child(row_with(
+                [
+                    self.width.element("sizing-width"),
+                    self.height.element("sizing-height"),
+                ],
+                IconButton::new("sizing-bounds", Icon::More, "Min and max")
+                    .active(expanded)
+                    .on_click(cx.listener(|section, _, _, cx| {
+                        section.bounds_expanded = !section.bounds_expanded;
+                        cx.notify();
+                    })),
+            ))
             .when(expanded, |this| {
                 this.child(row([cell(min_width.field()), cell(max_width.field())]))
                     .child(row([cell(min_height.field()), cell(max_height.field())]))

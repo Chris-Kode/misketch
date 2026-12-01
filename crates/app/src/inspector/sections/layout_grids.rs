@@ -1,25 +1,26 @@
 //! Layout grids: the design grids on frames (a square grid, columns or
 //! rows), each with its type, size or count, gutter and margin, color and
 //! opacity; add, remove, and a grid style. Grids are listed when the
-//! selected frames agree on them; each edit replaces one grid of every
-//! selected frame (`layout_grid.add`, `.set`, `.remove`); adding appends a
+//! selected frames have as many; each field edits that grid of every frame
+//! (Mixed where they differ, relative edits per frame). Adding appends a
 //! grid to each frame's own list.
 
-use gpui::{Context, Entity, IntoElement, SharedString, Subscription, Window, div, prelude::*};
+use gpui::{App, Context, IntoElement, SharedString, Window, div, prelude::*};
 use misketch_core::{Color, LayoutGrid, NodeKind, StyleSlot};
 use misketch_editor::{
-    Targets,
-    commands::{LayoutGridAdd, LayoutGridRemove, LayoutGridSet},
+    Properties, Targets,
+    commands::{LayoutGridAdd, LayoutGridRemove},
 };
 
-use super::{row, style_slot::StyleSlotControl};
+use super::{Controls, cell, held_row, row, row_with, style_slot::StyleSlotControl};
 use crate::{
-    components::{
-        Field, FieldEvent, IconButton, PanelSection, Select, expression::NumberEdit,
-        field::FieldChange, select::SelectEvent,
-    },
+    components::{IconButton, PanelSection},
     icons::Icon,
-    inspector::{Edits, Inspection, Section, Shared, Write, color},
+    inspector::{
+        Edits, Inspection, Section, Shared, Write,
+        bind::{Choice, NumberControl, Opt, Property, TextControl},
+        color,
+    },
     theme::{Theme, ThemeStyled, TypeStyle, metrics},
 };
 
@@ -118,26 +119,174 @@ fn with_number(grid: &LayoutGrid, number: Number, value: f64) -> LayoutGrid {
     grid
 }
 
-fn set(index: usize, grid: LayoutGrid) -> Write {
-    Write::command(LayoutGridSet {
-        layers: Targets::selection(),
-        index,
-        grid,
-    })
+/// A property of the grid at `index` of each frame.
+fn grid<T: Clone + PartialEq + 'static>(
+    index: usize,
+    read: impl Fn(&LayoutGrid) -> Option<T> + 'static,
+    write: impl Fn(&LayoutGrid, &T) -> LayoutGrid + 'static,
+) -> Property<T> {
+    Property::new(
+        &["layout_grids"],
+        move |node| read(node.layout_grids.get(index)?),
+        move |node, value| {
+            let mut grids = node.layout_grids.clone();
+            let grid = grids.get_mut(index)?;
+            *grid = write(grid, value);
+            Some(Properties {
+                layout_grids: Some(grids),
+                ..Properties::default()
+            })
+        },
+    )
 }
 
 struct GridRow {
-    kind: Entity<Select>,
-    numbers: [(Number, Entity<Field>); 3],
-    hex: Entity<Field>,
-    opacity: Entity<Field>,
-    _events: Vec<Subscription>,
+    kind: Choice<usize>,
+    size: NumberControl,
+    gutter: NumberControl,
+    margin: NumberControl,
+    hex: TextControl,
+    opacity: NumberControl,
+    /// Whether every frame's grid here is a square grid (no gutter or
+    /// margin).
+    square: bool,
+}
+
+impl GridRow {
+    fn new(
+        index: usize,
+        edits: &Edits,
+        window: &mut Window,
+        cx: &mut Context<LayoutGridsSection>,
+    ) -> Self {
+        let mut controls = Controls::new(edits, window, cx);
+        let kind = controls.select(
+            KINDS
+                .iter()
+                .enumerate()
+                .map(|(kind, name)| Opt::new(kind, *name))
+                .collect(),
+            grid(
+                index,
+                |grid| Some(kind_of(grid)),
+                |grid, kind| {
+                    if kind_of(grid) == *kind {
+                        grid.clone()
+                    } else {
+                        with_color(&default_grid(*kind), color_of(grid))
+                    }
+                },
+            ),
+        );
+        let mut number = |label: &'static str, number: Number| {
+            controls.number_in(
+                label,
+                "",
+                (0., f64::MAX),
+                grid(
+                    index,
+                    move |grid| number_of(grid, number),
+                    move |grid, value| with_number(grid, number, *value),
+                ),
+            )
+        };
+        let size = number("N", Number::SizeOrCount);
+        let gutter = number("G", Number::Gutter);
+        let margin = number("M", Number::Margin);
+        let hex = controls.text(
+            "#",
+            grid(
+                index,
+                |grid| Some(SharedString::from(color::hex(color_of(grid)))),
+                |grid, text| {
+                    let color = color_of(grid);
+                    color::parse_hex(text, color)
+                        .map_or_else(|| grid.clone(), |parsed| with_color(grid, parsed))
+                },
+            ),
+        );
+        let opacity = controls.number_in(
+            "",
+            "%",
+            (0., 100.),
+            grid(
+                index,
+                |grid| Some((color_of(grid).opacity() * 100.).round()),
+                |grid, percent| {
+                    let alpha = (percent / 100. * 255.).round().clamp(0., 255.) as u8;
+                    with_color(grid, color_of(grid).with_alpha(alpha))
+                },
+            ),
+        );
+        Self {
+            kind,
+            size,
+            gutter,
+            margin,
+            hex,
+            opacity,
+            square: false,
+        }
+    }
+
+    fn show(&mut self, inspection: &Inspection, window: &mut Window, cx: &mut App) {
+        self.kind.show(inspection, cx);
+        self.size.show(inspection, window, cx);
+        self.square = !self.gutter.show(inspection, window, cx);
+        self.margin.show(inspection, window, cx);
+        self.hex.show(inspection, window, cx);
+        self.opacity.show(inspection, window, cx);
+    }
+
+    fn render(&self, index: usize, edits: &Edits) -> impl IntoElement {
+        let edits = edits.clone();
+        let remove = IconButton::new(("remove-grid", index), Icon::Minus, "Remove grid").on_click(
+            move |_, _, cx| {
+                let write = Write::command(LayoutGridRemove {
+                    layers: Targets::selection(),
+                    index: Some(index),
+                });
+                edits.commit(write, cx);
+            },
+        );
+        div()
+            .flex()
+            .flex_col()
+            .gap(metrics::GROUP_GAP)
+            .child(held_row(
+                row_with(
+                    [
+                        self.kind.element(("grid-kind", index)),
+                        cell(self.size.field()),
+                    ],
+                    remove,
+                ),
+                self.size.is_held(),
+            ))
+            .when(!self.square, |this| {
+                this.child(held_row(
+                    row([cell(self.gutter.field()), cell(self.margin.field())]),
+                    self.gutter.is_held() || self.margin.is_held(),
+                ))
+            })
+            .child(held_row(
+                row([cell(self.hex.field()), cell(self.opacity.field())]),
+                self.hex.is_held() || self.opacity.is_held(),
+            ))
+    }
+}
+
+/// How many grids the selected frames have.
+enum Listed {
+    Hidden,
+    Mixed,
+    Grids(usize),
 }
 
 /// Layout grids of frames.
 pub struct LayoutGridsSection {
     edits: Edits,
-    grids: Option<Shared<Vec<LayoutGrid>>>,
+    listed: Listed,
     rows: Vec<GridRow>,
     style: StyleSlotControl<LayoutGridsSection>,
 }
@@ -146,7 +295,7 @@ impl Section for LayoutGridsSection {
     fn new(edits: &Edits, _: &mut Window, _: &mut Context<Self>) -> Self {
         Self {
             edits: edits.clone(),
-            grids: None,
+            listed: Listed::Hidden,
             rows: Vec::new(),
             style: StyleSlotControl::new(StyleSlot::Grids, edits, |section| &mut section.style),
         }
@@ -160,196 +309,29 @@ impl Section for LayoutGridsSection {
     ) -> bool {
         let selection = &inspection.selection;
         if !selection.all_kinds(&CONTAINERS) {
+            self.listed = Listed::Hidden;
             return false;
         }
         self.style.show(inspection);
-        self.grids = selection.common(|node| Some(node.layout_grids.clone()));
-        let grids = match &self.grids {
-            Some(Shared::Same(grids)) => grids.clone(),
-            _ => Vec::new(),
+        self.listed = match selection.common(|node| Some(node.layout_grids.len())) {
+            None => Listed::Hidden,
+            Some(Shared::Mixed) => Listed::Mixed,
+            Some(Shared::Same(count)) => Listed::Grids(count),
         };
-        while self.rows.len() < grids.len() {
-            let row = self.new_row(self.rows.len(), window, cx);
+        let count = match self.listed {
+            Listed::Grids(count) => count,
+            _ => 0,
+        };
+        while self.rows.len() < count {
+            let row = GridRow::new(self.rows.len(), &self.edits, window, cx);
             self.rows.push(row);
         }
-        self.rows.truncate(grids.len());
-        for (row, grid) in self.rows.iter().zip(&grids) {
-            let kind = kind_of(grid);
-            row.kind
-                .update(cx, |select, cx| select.set_selected(Some(kind), cx));
-            for (number, field) in &row.numbers {
-                if let Some(value) = number_of(grid, *number) {
-                    field.update(cx, |field, cx| field.set_number(value, cx));
-                }
-            }
-            let color = color_of(grid);
-            row.hex
-                .update(cx, |field, cx| field.set_text(color::hex(color), cx));
-            row.opacity.update(cx, |field, cx| {
-                field.set_number((color.opacity() * 100.).round(), cx)
-            });
+        self.rows.truncate(count);
+        for row in &mut self.rows {
+            row.show(inspection, window, cx);
         }
         cx.notify();
         true
-    }
-}
-
-impl LayoutGridsSection {
-    /// The grid at `index` as the selection shares it.
-    fn grid(&self, index: usize) -> Option<LayoutGrid> {
-        match &self.grids {
-            Some(Shared::Same(grids)) => grids.get(index).cloned(),
-            _ => None,
-        }
-    }
-
-    fn new_row(&self, index: usize, window: &mut Window, cx: &mut Context<Self>) -> GridRow {
-        let mut events = Vec::new();
-        let kind = cx.new(|cx| Select::new(KINDS, None, cx));
-        events.push(
-            cx.subscribe_in(&kind, window, move |section: &mut Self, _, event, _, cx| {
-                let SelectEvent::Changed(choice) = event;
-                let Some(current) = section.grid(index) else {
-                    return;
-                };
-                if kind_of(&current) != *choice {
-                    let grid = with_color(&default_grid(*choice), color_of(&current));
-                    section.edits.commit(set(index, grid), cx);
-                }
-            }),
-        );
-        let numbers = [
-            (Number::SizeOrCount, "N"),
-            (Number::Gutter, "G"),
-            (Number::Margin, "M"),
-        ]
-        .map(|(number, label)| {
-            let field = cx.new(|cx| Field::number(label, 0., window, cx).range(0., f64::MAX));
-            events.push(cx.subscribe_in(
-                &field,
-                window,
-                move |section: &mut Self, _, event, window, cx| {
-                    let Some(current) = section.grid(index) else {
-                        return;
-                    };
-                    let to = |edit: &NumberEdit| {
-                        with_number(
-                            &current,
-                            number,
-                            edit.apply(number_of(&current, number).unwrap_or_default()),
-                        )
-                    };
-                    match event {
-                        FieldEvent::Preview(FieldChange::Number(edit)) => {
-                            section.edits.preview(set(index, to(edit)), window, cx)
-                        }
-                        FieldEvent::Commit(FieldChange::Number(edit)) => {
-                            section.edits.commit(set(index, to(edit)), cx)
-                        }
-                        FieldEvent::Cancel => section.edits.cancel(cx),
-                        _ => {}
-                    }
-                },
-            ));
-            (number, field)
-        });
-        let hex = cx.new(|cx| Field::text("#", "", window, cx).mono());
-        events.push(
-            cx.subscribe_in(&hex, window, move |section: &mut Self, _, event, _, cx| {
-                if let FieldEvent::Commit(FieldChange::Text(text)) = event
-                    && let Some(current) = section.grid(index)
-                    && let Some(parsed) = color::parse_hex(text, color_of(&current))
-                {
-                    section
-                        .edits
-                        .commit(set(index, with_color(&current, parsed)), cx);
-                }
-            }),
-        );
-        let opacity = cx.new(|cx| {
-            Field::number("", 0., window, cx)
-                .unit("%", cx)
-                .range(0., 100.)
-        });
-        events.push(cx.subscribe_in(
-            &opacity,
-            window,
-            move |section: &mut Self, _, event, window, cx| {
-                let Some(current) = section.grid(index) else {
-                    return;
-                };
-                let to = |edit: &NumberEdit| {
-                    let color = color_of(&current);
-                    let percent = edit.apply(color.opacity() * 100.).clamp(0., 100.);
-                    with_color(
-                        &current,
-                        color.with_alpha((percent / 100. * 255.).round() as u8),
-                    )
-                };
-                match event {
-                    FieldEvent::Preview(FieldChange::Number(edit)) => {
-                        section.edits.preview(set(index, to(edit)), window, cx)
-                    }
-                    FieldEvent::Commit(FieldChange::Number(edit)) => {
-                        section.edits.commit(set(index, to(edit)), cx)
-                    }
-                    FieldEvent::Cancel => section.edits.cancel(cx),
-                    _ => {}
-                }
-            },
-        ));
-        GridRow {
-            kind,
-            numbers,
-            hex,
-            opacity,
-            _events: events,
-        }
-    }
-
-    fn render_row(&self, index: usize, grid: &LayoutGrid, fields: &GridRow) -> impl IntoElement {
-        let edits = self.edits.clone();
-        let square = matches!(grid, LayoutGrid::Grid { .. });
-        let [size, gutter, margin] = &fields.numbers;
-        div()
-            .flex()
-            .flex_col()
-            .gap(metrics::SPACE_1)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(metrics::SPACE_1)
-                    .child(div().flex_1().min_w_0().child(fields.kind.clone()))
-                    .child(div().flex_1().min_w_0().child(size.1.clone()))
-                    .child(
-                        IconButton::new(("remove-grid", index), Icon::Minus, "Remove grid")
-                            .on_click(move |_, _, cx| {
-                                let write = Write::command(LayoutGridRemove {
-                                    layers: Targets::selection(),
-                                    index: Some(index),
-                                });
-                                edits.commit(write, cx);
-                            }),
-                    ),
-            )
-            .when(!square, |this| {
-                this.child(row([
-                    gutter.1.clone().into_any_element(),
-                    margin.1.clone().into_any_element(),
-                ]))
-            })
-            .child(
-                div()
-                    .flex()
-                    .gap(metrics::SPACE_1)
-                    .child(div().flex_1().min_w_0().child(fields.hex.clone()))
-                    .child(
-                        div()
-                            .w(metrics::COLOR_ALPHA_FIELD)
-                            .child(fields.opacity.clone()),
-                    ),
-            )
     }
 }
 
@@ -360,7 +342,7 @@ impl Render for LayoutGridsSection {
         let style = self.style.render(window, cx);
         let mut section = PanelSection::new("Layout grids").action(button);
         if self.style.applied().is_some() {
-            return section.child(style);
+            return section.children(style);
         }
         let edits = self.edits.clone();
         section = section
@@ -375,22 +357,23 @@ impl Render for LayoutGridsSection {
                     },
                 ),
             )
-            .child(style);
-        match &self.grids {
-            Some(Shared::Mixed) => section.child(
+            .children(style);
+        match self.listed {
+            Listed::Hidden => section,
+            Listed::Mixed => section.child(
                 div()
                     .type_style(TypeStyle::Ui)
                     .text_color(colors.text_2)
                     .child(SharedString::from("Mixed")),
             ),
-            Some(Shared::Same(grids)) => section.children(
-                grids
-                    .iter()
-                    .zip(&self.rows)
-                    .enumerate()
-                    .map(|(index, (grid, row))| self.render_row(index, grid, row)),
+            Listed::Grids(_) => section.child(
+                div().flex().flex_col().gap(metrics::SPACE_3).children(
+                    self.rows
+                        .iter()
+                        .enumerate()
+                        .map(|(index, row)| row.render(index, &self.edits)),
+                ),
             ),
-            None => section,
         }
     }
 }
