@@ -21,6 +21,9 @@ use imbl::Vector;
 
 use kurbo::{Affine, Point, Rect, Vec2};
 
+mod grid;
+
+use self::grid::ChildGrid;
 use crate::derived::{self, NodeGeometry, union};
 use crate::{Document, Effect, Node, NodeId, NodeKind};
 
@@ -70,6 +73,8 @@ pub(crate) struct Placed {
     /// For each child, the position of the mask sibling below it that clips
     /// it. Empty when no child is masked.
     masks: Vec<Option<usize>>,
+    /// For containers with many children: where they are, by grid cell.
+    grid: Option<ChildGrid>,
 }
 
 /// The nodes that changed since an earlier index, with all their ancestors:
@@ -182,20 +187,39 @@ impl<'a> Located<'a> {
         self,
         area: Rect,
     ) -> impl DoubleEndedIterator<Item = (Located<'a>, Option<Located<'a>>)> + 'a {
-        // Scanned a contiguous chunk at a time: a page can have thousands of
-        // children, and most queries keep only a few.
-        let mut positions = Vec::new();
-        let mut offset = 0;
-        for chunk in self.placed.child_reach.leaves() {
-            positions.extend(
-                chunk
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, reach)| reach.is_some_and(|reach| overlaps(reach, area)))
-                    .map(|(position, _)| offset + position),
-            );
-            offset += chunk.len();
-        }
+        let overlapping = move |position: &usize| {
+            self.placed
+                .child_reach
+                .get(*position)
+                .copied()
+                .flatten()
+                .is_some_and(|reach| overlaps(reach, area))
+        };
+        let candidates = self
+            .placed
+            .grid
+            .as_ref()
+            .and_then(|grid| grid.candidates(area));
+        let positions: Vec<usize> = match candidates {
+            Some(candidates) => candidates.into_iter().filter(overlapping).collect(),
+            // Scanned a contiguous chunk at a time: most queries keep only a
+            // few children.
+            None => {
+                let mut positions = Vec::new();
+                let mut offset = 0;
+                for chunk in self.placed.child_reach.leaves() {
+                    positions.extend(
+                        chunk
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, reach)| reach.is_some_and(|reach| overlaps(reach, area)))
+                            .map(|(position, _)| offset + position),
+                    );
+                    offset += chunk.len();
+                }
+                positions
+            }
+        };
         positions
             .into_iter()
             .map(move |position| self.child(position))
@@ -205,9 +229,9 @@ impl<'a> Located<'a> {
     fn child(self, position: usize) -> (Located<'a>, Option<Located<'a>>) {
         let placed = self.placed;
         let clip_bounds = if placed.clips() {
-            intersect(
-                Some(self.to_page.transform_rect_bbox(placed.node.local_bounds())),
+            narrow(
                 self.clip_bounds,
+                self.to_page.transform_rect_bbox(placed.node.local_bounds()),
             )
         } else {
             self.clip_bounds
@@ -228,7 +252,7 @@ impl<'a> Located<'a> {
             let mask_bounds = mask
                 .to_page
                 .transform_rect_bbox(mask.placed.geometry.shape_bounds);
-            child.clip_bounds = intersect(Some(mask_bounds), child.clip_bounds);
+            child.clip_bounds = narrow(child.clip_bounds, mask_bounds);
         }
         (child, mask)
     }
@@ -330,7 +354,11 @@ impl Builder<'_> {
         } else {
             Role::Layer
         };
+        // Children inherit their role, so only a parent placed as before can
+        // keep its unchanged children.
         if let Some(earlier) = earlier
+            && earlier.role == role
+            && earlier.node.kind == node.kind
             && let Some(updates) = self.changed_children(node, child_role, earlier)
         {
             if updates.is_empty()
@@ -420,6 +448,7 @@ impl Builder<'_> {
             };
             if let Some(earlier_child) = earlier_child
                 && self.unchanged(*child)
+                && earlier_child.role == child_role(&earlier_child.node, role)
             {
                 // Unchanged since the earlier index: same node, same place.
                 placed_children.push(earlier_child.clone());
@@ -434,16 +463,23 @@ impl Builder<'_> {
                 cursor = cursor.max(position + 1);
                 Some(&earlier_children[position])
             });
-            let role = if child_node.mask.is_some() && role == Role::Layer {
-                Role::Mask
-            } else {
-                role
-            };
-            if let Some(placed) = self.place(child_node, role, earlier_child) {
+            if let Some(placed) =
+                self.place(child_node, child_role(child_node, role), earlier_child)
+            {
                 placed_children.push(placed);
             }
         }
         placed_children
+    }
+}
+
+/// The role of `child` among children placed in `role`: masks clip their
+/// siblings, except inside boolean groups and masks, where only shape counts.
+fn child_role(child: &Node, role: Role) -> Role {
+    if child.mask.is_some() && role == Role::Layer {
+        Role::Mask
+    } else {
+        role
     }
 }
 
@@ -478,6 +514,7 @@ fn summarize(
         }
     }
     let child_ids = children.iter().map(|child| child.node.id()).collect();
+    let grid = ChildGrid::build(&child_reach);
     complete(Placed {
         node,
         geometry,
@@ -489,6 +526,7 @@ fn summarize(
         child_reach,
         child_render,
         masks,
+        grid,
     })
 }
 
@@ -511,9 +549,14 @@ fn update(
     let mut reach = union(earlier.reach, Some(geometry.reach_bounds));
     let clip_box = (node.clips_content && crate::shape::has_box_outline(node.kind))
         .then(|| node.local_bounds());
+    let mut grid = earlier.grid.clone();
     for (position, child) in updates {
         let child_reach_in_parent = in_parent(&child, child.reach);
         reach = union(reach, intersect(child_reach_in_parent, clip_box));
+        if let Some(grid) = &mut grid {
+            let before = earlier.child_reach.get(position).copied().flatten();
+            grid.update(position as u32, before, child_reach_in_parent);
+        }
         child_reach.set(position, child_reach_in_parent);
         child_render.set(position, in_parent(&child, child.render()));
         children.set(position, child);
@@ -529,6 +572,7 @@ fn update(
         child_reach,
         child_render,
         masks: Vec::new(),
+        grid,
     }
 }
 
@@ -612,6 +656,24 @@ fn with_effects(node: &Node, content: Option<Rect>) -> Option<Rect> {
     }
     Some(bounds)
 }
+
+/// A clip region (`None`: unclipped) narrowed to `by`. A region narrowed to
+/// nothing stays a (empty) region: it must not turn back into "unclipped".
+fn narrow(clip: Option<Rect>, by: Rect) -> Option<Rect> {
+    Some(match clip {
+        None => by,
+        Some(clip) if overlaps(clip, by) => clip.intersect(by),
+        Some(_) => NOTHING,
+    })
+}
+
+/// A clip region nothing is inside: no rectangle overlaps it.
+const NOTHING: Rect = Rect::new(
+    f64::INFINITY,
+    f64::INFINITY,
+    f64::NEG_INFINITY,
+    f64::NEG_INFINITY,
+);
 
 /// The intersection of two optional rectangles, where `None` for `clip`
 /// means "unclipped" and no overlap means nothing is left.
