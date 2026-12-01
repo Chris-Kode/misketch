@@ -17,9 +17,7 @@ use std::time::Duration;
 use crate::{
     actor::{Actor, Avatar},
     agent::{self, Agent, Author, Message, Progress},
-    components::{
-        Button, ButtonKind, EmptyState, IconButton, ScrollArea, TextInput, TextInputEvent,
-    },
+    components::{Button, ButtonKind, EmptyState, IconButton, ScrollArea, TextArea, TextAreaEvent},
     icons::Icon,
     session::Session,
     theme::{Theme, ThemeStyled, TypeStyle, metrics, radius},
@@ -40,7 +38,7 @@ pub struct ThreadPanel {
     agent: Entity<Agent>,
     weak_self: WeakEntity<Self>,
     focus_handle: FocusHandle,
-    composer: Entity<TextInput>,
+    composer: Entity<TextArea>,
     scroll: ScrollHandle,
     /// Message count and reply length at the last render, to keep the view
     /// pinned to the newest text while it streams.
@@ -62,17 +60,17 @@ impl ThreadPanel {
     pub fn new(session: Entity<Session>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let agent = Agent::for_session(&session, cx);
         let composer = cx.new(|cx| {
-            let mut input = TextInput::new(window, cx);
-            input.set_placeholder("Ask Claude");
-            input
+            let mut area = TextArea::new(window, cx);
+            area.set_placeholder("Ask Claude");
+            area
         });
         let typing = cx.subscribe_in(
             &composer,
             window,
             |this, _, event, window, cx| match event {
-                TextInputEvent::Submitted => this.send(cx),
-                TextInputEvent::Cancelled => window.focus(&this.focus_handle, cx),
-                TextInputEvent::Changed | TextInputEvent::Blurred => cx.notify(),
+                TextAreaEvent::Submitted => this.send(cx),
+                TextAreaEvent::Cancelled => window.focus(&this.focus_handle, cx),
+                TextAreaEvent::Changed => cx.notify(),
             },
         );
         let conversation = cx.observe(&agent, |this, _, cx| {
@@ -432,9 +430,10 @@ impl Render for ThreadPanel {
                     .child(
                         div()
                             .flex()
-                            .items_center()
+                            .items_end()
                             .gap(metrics::SPACE_1)
                             .min_h(metrics::CONTROL_HEIGHT_DIALOG)
+                            .py(metrics::HAIRLINE)
                             .pl(metrics::SPACE_2)
                             .pr(metrics::HAIRLINE)
                             .rounded(radius::R2)
