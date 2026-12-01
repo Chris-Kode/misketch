@@ -88,6 +88,8 @@ const MENUS: &[(&str, &[Entry])] = &[
             System("clipboard.copy", OsAction::Copy),
             System("clipboard.paste", OsAction::Paste),
             Command("clipboard.paste_in_place"),
+            Variant("clipboard.copy_as", r#"{"format":"png"}"#),
+            Variant("clipboard.copy_as", r#"{"format":"svg"}"#),
             Separator,
             Command("clipboard.copy_properties"),
             Command("clipboard.paste_properties"),
