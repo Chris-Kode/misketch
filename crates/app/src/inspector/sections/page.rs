@@ -95,19 +95,21 @@ impl PageSection {
         let start = color::to_hsva(self.background.unwrap_or(canvas));
         let picker = cx.new(|cx| ColorPicker::new(start, window, cx));
         let edits = self.edits.clone();
-        let events = cx.subscribe_in(
-            &picker,
-            window,
-            move |_, _, event, window, cx| match *event {
-                ColorPickerEvent::Preview(picked) => {
-                    edits.preview(background_write(color::to_color(picked)), window, cx)
-                }
-                ColorPickerEvent::Commit(picked) => {
-                    edits.commit(background_write(color::to_color(picked)), cx)
-                }
-                ColorPickerEvent::Cancel => edits.cancel(cx),
-            },
-        );
+        let events =
+            cx.subscribe_in(
+                &picker,
+                window,
+                move |_, picker, event, window, cx| match *event {
+                    ColorPickerEvent::Preview(picked) => {
+                        edits.preview(background_write(color::to_color(picked)), window, cx)
+                    }
+                    ColorPickerEvent::Commit(picked) => {
+                        edits.commit(background_write(color::to_color(picked)), cx)
+                    }
+                    ColorPickerEvent::Cancel => edits.cancel(cx),
+                    ColorPickerEvent::Eyedropper => edits.pick_color_into(picker, window),
+                },
+            );
         self.picker = Some((picker, events));
         cx.notify();
     }

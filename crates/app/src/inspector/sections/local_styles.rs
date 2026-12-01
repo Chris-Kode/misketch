@@ -190,19 +190,21 @@ impl LocalStylesSection {
         );
         let picker = cx.new(|cx| ColorPicker::new(start, window, cx));
         let edits = self.edits.clone();
-        let events = cx.subscribe_in(
-            &picker,
-            window,
-            move |_, _, event, window, cx| match *event {
-                ColorPickerEvent::Preview(picked) => {
-                    edits.preview(recolor(id, color::to_color(picked)), window, cx)
-                }
-                ColorPickerEvent::Commit(picked) => {
-                    edits.commit(recolor(id, color::to_color(picked)), cx)
-                }
-                ColorPickerEvent::Cancel => edits.cancel(cx),
-            },
-        );
+        let events =
+            cx.subscribe_in(
+                &picker,
+                window,
+                move |_, picker, event, window, cx| match *event {
+                    ColorPickerEvent::Preview(picked) => {
+                        edits.preview(recolor(id, color::to_color(picked)), window, cx)
+                    }
+                    ColorPickerEvent::Commit(picked) => {
+                        edits.commit(recolor(id, color::to_color(picked)), cx)
+                    }
+                    ColorPickerEvent::Cancel => edits.cancel(cx),
+                    ColorPickerEvent::Eyedropper => edits.pick_color_into(picker, window),
+                },
+            );
         self.picker = Some((id, picker, events));
         cx.notify();
     }
