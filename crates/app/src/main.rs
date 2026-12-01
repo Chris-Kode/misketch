@@ -4,6 +4,7 @@
 //! window; `misketch --gallery` opens the design-system gallery.
 
 mod actor;
+mod agent;
 mod app;
 mod assets;
 mod command_bar;
