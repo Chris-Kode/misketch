@@ -13,7 +13,7 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, Context, ElementId, Entity, IntoElement, SharedString, Subscription, Window,
-    prelude::*,
+    div, prelude::*, relative,
 };
 use misketch_core::{BoundProperty, Node};
 use misketch_editor::{Properties, Targets, commands::VariableUnbind};
@@ -24,12 +24,13 @@ use super::{
     selection::{Selection, Shared},
 };
 use crate::{
-    actor::Actor,
+    actor::{Actor, NameTag},
     components::{
         CheckState, Checkbox, Field, FieldEvent, IconButton, Select, expression::NumberEdit,
         field::FieldChange, segmented::Segmented, select::SelectEvent,
     },
     icons::Icon,
+    theme::{metrics, radius},
 };
 
 type Read<T> = Rc<dyn Fn(&Node) -> Option<T>>;
@@ -473,9 +474,13 @@ impl<T: Clone + PartialEq + 'static> Choice<T> {
             .position(|option| option.value == *value)
     }
 
-    /// The control, to place in a layout. Read-only while another actor
-    /// holds the property.
+    /// The control, to place in a layout. Read-only, outlined and tagged
+    /// while another actor holds the property.
     pub fn element(&self, id: impl Into<ElementId>) -> AnyElement {
+        held(self.control(id), self.shown.holder.as_ref())
+    }
+
+    fn control(&self, id: impl Into<ElementId>) -> AnyElement {
         match &self.presentation {
             Presentation::Select { select, .. } => select.clone().into_any_element(),
             Presentation::Segmented => {
@@ -581,8 +586,13 @@ impl Toggle {
         matches!(self.shown.value, Some(Shared::Same(true)))
     }
 
-    /// The control, to place in a layout.
+    /// The control, to place in a layout. Read-only, outlined and tagged
+    /// while another actor holds the property.
     pub fn element(&self, id: impl Into<ElementId>) -> AnyElement {
+        held(self.control(id), self.shown.holder.as_ref())
+    }
+
+    fn control(&self, id: impl Into<ElementId>) -> AnyElement {
         let target = !self.is_on();
         let held = self.shown.holder.is_some();
         let property = self.property.clone();
@@ -615,4 +625,31 @@ impl Toggle {
             }
         }
     }
+}
+
+/// `control` as another actor holds it (DESIGN.md §7.4): a 1px outline in
+/// their color, their tag above (clipped to the control's width so it never
+/// covers a neighbour), and nothing under it reachable.
+fn held(control: AnyElement, holder: Option<&Actor>) -> AnyElement {
+    let Some(actor) = holder else {
+        return control;
+    };
+    div()
+        .relative()
+        .rounded(radius::R2)
+        .border_1()
+        .border_color(actor.fill())
+        .child(control)
+        .child(
+            div()
+                .absolute()
+                .left(-metrics::HAIRLINE)
+                .right(-metrics::HAIRLINE)
+                .bottom(relative(1.))
+                .flex()
+                .overflow_hidden()
+                .child(NameTag::new(actor)),
+        )
+        .child(div().id("held-cover").absolute().size_full().occlude())
+        .into_any_element()
 }

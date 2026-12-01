@@ -20,8 +20,8 @@ mod transform;
 mod variable_modes;
 
 use gpui::{
-    Anchor, AnyElement, App, Context, Div, ElementId, IntoElement, MouseButton, MouseDownEvent,
-    SharedString, Window, anchored, deferred, div, point, prelude::*, px,
+    Anchor, AnyElement, App, Context, Div, ElementId, IntoElement, MouseButton, SharedString,
+    Window, anchored, deferred, div, point, prelude::*, px,
 };
 
 use super::{
@@ -29,7 +29,12 @@ use super::{
     bind::{Choice, NumberControl, Opt, Property, TextControl},
 };
 use crate::{
-    components::{Field, field::FieldLabel, popover::Popover},
+    components::{
+        Field,
+        drag::{CancelGesture, ESCAPE_CONTEXT},
+        field::FieldLabel,
+        popover::Popover,
+    },
     theme::metrics,
 };
 
@@ -149,23 +154,44 @@ pub(crate) fn cell(element: impl IntoElement) -> AnyElement {
 
 /// A popover opened from a row of the inspector: it floats to the left of
 /// the panel level with the row, follows the row while the panel scrolls,
-/// and `on_dismiss` runs on a press anywhere outside it. Place the result
-/// as a child of the (relatively positioned) row.
+/// and `on_dismiss` runs on a press anywhere outside it or on Esc. Place
+/// the result as a child of the (relatively positioned) row.
 pub(crate) fn side_popover(
     id: impl Into<ElementId>,
     content: impl IntoElement,
-    on_dismiss: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
-    window: &Window,
+    on_dismiss: impl Fn(&(), &mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
 ) -> Div {
+    let id: ElementId = id.into();
+    let on_dismiss = std::rc::Rc::new(on_dismiss);
+    // The popover takes focus when it opens (unless something in it, such
+    // as a search field, already has it), so Esc reaches it.
+    let focus = window
+        .use_keyed_state(id.clone(), cx, |window, cx| {
+            let focus = cx.focus_handle();
+            let opening = focus.clone();
+            window.defer(cx, move |window, cx| {
+                if !opening.contains_focused(window, cx) {
+                    window.focus(&opening, cx);
+                }
+            });
+            focus
+        })
+        .read(cx)
+        .clone();
     // A press outside lands on this backdrop, drawn under the popover and
     // over everything else, so it closes the popover without reaching what
     // is underneath.
     let viewport = window.viewport_size();
+    let pressed = on_dismiss.clone();
     let backdrop = div()
         .w(viewport.width)
         .h(viewport.height)
         .occlude()
-        .on_mouse_down(MouseButton::Left, on_dismiss);
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            pressed(&(), window, cx)
+        });
     div()
         .absolute()
         .top_0()
@@ -173,5 +199,13 @@ pub(crate) fn side_popover(
         .child(deferred(
             anchored().position(point(px(0.), px(0.))).child(backdrop),
         ))
-        .child(Popover::new(id).anchor(Anchor::TopRight).child(content))
+        .child(
+            Popover::new(id).anchor(Anchor::TopRight).child(
+                div()
+                    .key_context(ESCAPE_CONTEXT)
+                    .track_focus(&focus)
+                    .on_action(move |_: &CancelGesture, window, cx| on_dismiss(&(), window, cx))
+                    .child(content),
+            ),
+        )
 }

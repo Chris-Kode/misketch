@@ -129,6 +129,7 @@ impl Render for PageSection {
                     cx.notify();
                 }),
                 window,
+                cx,
             )
         });
         PanelSection::new("Page")

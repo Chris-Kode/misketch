@@ -210,7 +210,7 @@ impl<V: 'static> StyleSlotControl<V> {
 
     /// The applied style as one row with detach (when there is one), and
     /// the picker when it is open. Place it first in the section.
-    pub fn render(&self, window: &Window, cx: &mut Context<V>) -> AnyElement {
+    pub fn render(&self, window: &mut Window, cx: &mut Context<V>) -> AnyElement {
         let colors = *Theme::of(cx).colors();
         let applied = self.applied().and_then(|id| {
             let library = self.selection.as_ref()?.document().library();
@@ -303,6 +303,7 @@ impl<V: 'static> StyleSlotControl<V> {
                     cx.notify();
                 }),
                 window,
+                cx,
             )
         });
         div()

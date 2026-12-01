@@ -8,7 +8,7 @@ use gpui::{Context, Entity, IntoElement, SharedString, Subscription, Window, div
 use misketch_core::{
     Color, Gradient, GradientKind, GradientStop, ImageFilters, ImageScaleMode, Paint, PaintKind,
 };
-use misketch_editor::commands::ImagePlace;
+use misketch_editor::{Targets, commands::FillSetImage};
 
 use super::paints::{PaintList, swatch_color};
 use crate::{
@@ -196,10 +196,24 @@ impl PaintPopover {
         }
     }
 
+    /// Has the host ask for an image file and make it this fill
+    /// (`fill.set_image`). Strokes take no images, as in Figma.
+    fn pick_image(&self, cx: &mut Context<Self>) {
+        if self.list != PaintList::Fills {
+            return;
+        }
+        let write = Write::command(FillSetImage {
+            layers: Targets::selection(),
+            index: Some(self.index),
+            asset: None,
+            mode: None,
+        });
+        self.edits.commit(write, cx);
+    }
+
     fn change_kind(&mut self, choice: usize, cx: &mut Context<Self>) {
         if choice == 5 {
-            // Image paints need a file; the host asks for one.
-            self.edits.commit(Write::command(ImagePlace::default()), cx);
+            self.pick_image(cx);
             return;
         }
         let base = swatch_color(&self.paint).unwrap_or(Color::BLACK);
@@ -397,13 +411,8 @@ impl PaintPopover {
             .child(self.scale_mode.clone())
             .children(sliders)
             .child(
-                Button::new("choose-image", "Choose image").on_click(cx.listener(
-                    |popover, _, _, cx| {
-                        popover
-                            .edits
-                            .commit(Write::command(ImagePlace::default()), cx)
-                    },
-                )),
+                Button::new("choose-image", "Choose image")
+                    .on_click(cx.listener(|popover, _, _, cx| popover.pick_image(cx))),
             )
     }
 }

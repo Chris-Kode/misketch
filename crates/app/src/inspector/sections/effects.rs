@@ -412,7 +412,7 @@ impl EffectsSection {
         &self,
         index: usize,
         row: &EffectRow,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let colors = *Theme::of(cx).colors();
@@ -427,6 +427,7 @@ impl EffectsSection {
                     cx.notify();
                 }),
                 window,
+                cx,
             )
         });
         div()
