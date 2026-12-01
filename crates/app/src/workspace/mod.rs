@@ -36,7 +36,7 @@ use self::{
     comments::{CommentsEvent, CommentsList},
     find::{FindBar, FindEvent},
     history::HistoryPanel,
-    inspector::InspectorPanel,
+    inspector::{InspectorEvent, InspectorPanel},
     layers::LayersPanel,
     thread::{ThreadEvent, ThreadPanel},
 };
@@ -243,6 +243,15 @@ impl Workspace {
             },
         )
         .detach();
+        // While a fill's popover is open, the canvas shows its gradient
+        // handles.
+        let paint_canvas = canvas.clone();
+        cx.subscribe(&inspector, move |_, _, event: &InspectorEvent, cx| {
+            if let InspectorEvent::EditingPaint(paint) = *event {
+                paint_canvas.update(cx, |canvas, cx| canvas.set_edited_paint(paint, cx));
+            }
+        })
+        .detach();
 
         let session_events = cx.subscribe_in(&session, window, Self::on_session_event);
         cx.observe(&crate::updates::Updates::entity(cx), |_, _, cx| cx.notify())
@@ -317,8 +326,10 @@ impl Workspace {
             "view.previous_region" => self.cycle_region(-1, window, cx),
             "view.share" => self.open_share_dialog(window, cx),
             "file.import" => self.open_import(cx),
+            "version.save_named" => self.open_save_version(window, cx),
+            "version.history" => self.open_version_history(window, cx),
             "find.open" => self.open_find(window, cx),
-            "comments.list" => self.toggle_comments(cx),
+            "comments.list" => self.toggle_comments(window, cx),
             // The person's ⌘⇧E asks what and how to export; the agent runs
             // export.run with the layers' own settings.
             "export.run" if command.arguments().get("path").is_none() => {
@@ -617,6 +628,7 @@ impl Workspace {
                         .flex_col()
                         .items_center()
                         .gap(metrics::SPACE_2)
+                        .occlude()
                         .type_style(crate::theme::TypeStyle::Body)
                         .text_color(Theme::of(cx).colors().text_2)
                         .child("This page is empty.")
@@ -646,14 +658,17 @@ impl Workspace {
     }
 
     /// Opens or closes the list of the page's comments under the top bar.
-    fn toggle_comments(&mut self, cx: &mut Context<Self>) {
+    fn toggle_comments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.comments.take().is_none() {
             let list = cx.new(|cx| CommentsList::new(self.session.clone(), cx));
-            let events = cx.subscribe(&list, |this, _, event, cx| match event {
-                CommentsEvent::Closed => {
-                    this.comments = None;
-                    cx.notify();
+            let events = cx.subscribe_in(&list, window, |this, _, event, window, cx| {
+                this.comments = None;
+                if let CommentsEvent::Jumped(thread) = *event {
+                    this.canvas.update(cx, |canvas, cx| {
+                        canvas.open_comment_thread(thread, window, cx)
+                    });
                 }
+                cx.notify();
             });
             self.comments = Some((list, events));
         }
@@ -934,9 +949,15 @@ impl Render for Workspace {
             );
 
         let toolbar = Toolbar::new(self.tool, self.remembered_tools.clone())
-            .on_select(cx.listener(|this, tool: &Tool, _, cx| this.select_tool(*tool, cx)))
-            .on_variants(cx.listener(|this, tool: &Tool, window, cx| {
-                this.open_tool_variants(*tool, window, cx)
+            .menu_open(self.tool_menu.is_open())
+            // Read the current tool now, not at render time, so a quick
+            // second click on the active slot still offers its variants.
+            .on_click(cx.listener(|this, tool: &Tool, window, cx| {
+                if this.tool.shares_slot_with(*tool) {
+                    this.open_tool_variants(*tool, window, cx)
+                } else {
+                    this.select_tool(*tool, cx)
+                }
             }));
         let canvas_region = div()
             .flex_1()

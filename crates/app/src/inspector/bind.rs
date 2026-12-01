@@ -36,6 +36,7 @@ use crate::{
 type Read<T> = Rc<dyn Fn(&Node) -> Option<T>>;
 type Change<T> = Rc<dyn Fn(&Node, &T) -> Option<Properties>>;
 type Route<T> = Rc<dyn Fn(&Node, &T) -> Option<Write>>;
+type Varies = Rc<dyn Fn(&Node) -> bool>;
 
 /// A property of the selected layers.
 pub struct Property<T> {
@@ -44,6 +45,7 @@ pub struct Property<T> {
     write: Change<T>,
     variable: Option<BoundProperty>,
     route: Option<Route<T>>,
+    varies: Option<Varies>,
 }
 
 impl<T> Clone for Property<T> {
@@ -54,6 +56,7 @@ impl<T> Clone for Property<T> {
             write: self.write.clone(),
             variable: self.variable,
             route: self.route.clone(),
+            varies: self.varies.clone(),
         }
     }
 }
@@ -104,12 +107,26 @@ impl<T: Clone + PartialEq + 'static> Property<T> {
             write: Rc::new(write),
             variable: None,
             route: None,
+            varies: None,
         }
     }
 
     /// The value across `selection`: `None` when it applies to no layer.
     pub fn value(&self, selection: &Selection) -> Option<Shared<T>> {
-        selection.common(|node| (self.read)(node))
+        let value = selection.common(|node| (self.read)(node))?;
+        let varies = self
+            .varies
+            .as_ref()
+            .is_some_and(|varies| selection.nodes().iter().any(|node| varies(node)));
+        Some(if varies { Shared::Mixed } else { value })
+    }
+
+    /// Shows the property as Mixed whenever `varies` says a layer's value
+    /// differs within the layer (a text whose characters have different
+    /// sizes); `read` then gives the value a relative edit starts from.
+    pub fn varying(mut self, varies: impl Fn(&Node) -> bool + 'static) -> Self {
+        self.varies = Some(Rc::new(varies));
+        self
     }
 
     /// The node fields the property is stored in.

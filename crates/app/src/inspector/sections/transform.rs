@@ -11,7 +11,7 @@ use misketch_editor::{
     commands::{LayerFlipHorizontal, LayerFlipVertical},
 };
 
-use super::{Controls, cell, held_row, row};
+use super::{Controls, cell, held_row, row, row_with};
 use crate::{
     components::{IconButton, PanelSection},
     icons::Icon,
@@ -269,75 +269,56 @@ impl Render for TransformSection {
         let lock = self.proportional.clone();
         let flip_edits = self.edits.clone();
         let flip_vertical_edits = self.edits.clone();
-        let size_row = div()
+        let height = if self.has_height {
+            cell(self.height.field())
+        } else {
+            cell(div())
+        };
+        let size_row = row_with(
+            [cell(self.width.field()), height],
+            IconButton::new(
+                "constrain-proportions",
+                if locked { Icon::Link } else { Icon::Unlink },
+                "Constrain proportions",
+            )
+            .active(locked)
+            .on_click(cx.listener(move |_, _, _, cx| {
+                lock.set(!lock.get());
+                cx.notify();
+            })),
+        );
+        let flips = div()
             .flex()
-            .items_center()
-            .gap(metrics::SPACE_2)
             .child(
-                row([cell(self.width.field())])
-                    .flex_1()
-                    .when(self.has_height, |this| {
-                        this.child(div().flex_1().min_w_0().child(self.height.field()))
+                IconButton::new("flip-horizontal", Icon::FlipHorizontal, "Flip horizontal")
+                    .shortcut("shift-h")
+                    .on_click(move |_, _, cx| {
+                        flip_edits.commit(Write::command(LayerFlipHorizontal::default()), cx)
                     }),
             )
             .child(
+                IconButton::new("flip-vertical", Icon::FlipVertical, "Flip vertical")
+                    .shortcut("shift-v")
+                    .on_click(move |_, _, cx| {
+                        flip_vertical_edits.commit(Write::command(LayerFlipVertical::default()), cx)
+                    }),
+            );
+        let rotation_row = row([cell(self.rotation.field()), cell(flips)]);
+        let expanded = self.corners_expanded;
+        let corners = self.has_corners.then(|| {
+            let radius_row = row_with(
+                [cell(self.radius.field()), cell(div())],
                 IconButton::new(
-                    "constrain-proportions",
-                    if locked { Icon::Link } else { Icon::Unlink },
-                    "Constrain proportions",
+                    "independent-corners",
+                    Icon::CornerRadius,
+                    "Independent corners",
                 )
-                .active(locked)
-                .on_click(cx.listener(move |_, _, _, cx| {
-                    lock.set(!lock.get());
+                .active(expanded)
+                .on_click(cx.listener(|section, _, _, cx| {
+                    section.corners_expanded = !section.corners_expanded;
                     cx.notify();
                 })),
             );
-        let rotation_row = div()
-            .flex()
-            .items_center()
-            .gap(metrics::SPACE_2)
-            .child(div().flex_1().min_w_0().child(self.rotation.field()))
-            .child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .justify_end()
-                    .child(
-                        IconButton::new("flip-horizontal", Icon::FlipHorizontal, "Flip horizontal")
-                            .shortcut("shift-h")
-                            .on_click(move |_, _, cx| {
-                                flip_edits
-                                    .commit(Write::command(LayerFlipHorizontal::default()), cx)
-                            }),
-                    )
-                    .child(
-                        IconButton::new("flip-vertical", Icon::FlipVertical, "Flip vertical")
-                            .shortcut("shift-v")
-                            .on_click(move |_, _, cx| {
-                                flip_vertical_edits
-                                    .commit(Write::command(LayerFlipVertical::default()), cx)
-                            }),
-                    ),
-            );
-        let expanded = self.corners_expanded;
-        let corners = self.has_corners.then(|| {
-            let radius_row = div()
-                .flex()
-                .items_center()
-                .gap(metrics::SPACE_2)
-                .child(div().flex_1().min_w_0().child(self.radius.field()))
-                .child(
-                    IconButton::new(
-                        "independent-corners",
-                        Icon::CornerRadius,
-                        "Independent corners",
-                    )
-                    .active(expanded)
-                    .on_click(cx.listener(|section, _, _, cx| {
-                        section.corners_expanded = !section.corners_expanded;
-                        cx.notify();
-                    })),
-                );
             let detail = expanded.then(|| {
                 let [top_left, top_right, bottom_right, bottom_left] = &self.corners;
                 div()

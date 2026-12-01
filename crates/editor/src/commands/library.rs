@@ -371,7 +371,7 @@ impl Command for StyleList {
     type Output = Vec<Value>;
     const ID: &'static str = "style.list";
     const LABEL: &'static str = "List styles";
-    const DESCRIPTION: &'static str = "Lists the file's styles in order: id, name, description, kind, value and how many layers use each.";
+    const DESCRIPTION: &'static str = "Lists the file's styles in order. Returns each style's id, name, description, kind, value and how many layers use it.";
     const CATEGORY: Category = Category::Read;
     const KIND: CommandKind = CommandKind::Query;
 
@@ -808,7 +808,7 @@ impl Command for VariableList {
     type Output = Vec<Value>;
     const ID: &'static str = "variable.list";
     const LABEL: &'static str = "List variables";
-    const DESCRIPTION: &'static str = "Lists variable collections with their modes and variables: each variable's id, name, type, description, value per mode id, and number of bound layers.";
+    const DESCRIPTION: &'static str = "Lists variable collections with their modes and variables. Returns each collection's modes and, per variable, its id, name, type, description, value per mode id and number of bound layers.";
     const CATEGORY: Category = Category::Read;
     const KIND: CommandKind = CommandKind::Query;
 

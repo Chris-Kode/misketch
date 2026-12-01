@@ -493,9 +493,9 @@ impl Render for EffectsSection {
         let style = self.style.render(window, cx);
         let mut section = PanelSection::new("Effects").action(button);
         if self.style.applied().is_some() {
-            return section.child(style);
+            return section.children(style);
         }
-        section = section.action(add).child(style);
+        section = section.action(add).children(style);
         match &self.listed {
             Listed::Hidden => section,
             Listed::Mixed => section.child(

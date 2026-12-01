@@ -430,6 +430,7 @@ impl Render for FindBar {
             .w(metrics::FIND_BAR_WIDTH)
             .p(metrics::SPACE_2)
             .floating(theme)
+            .occlude()
             .child(field_row)
             .children(replace_row)
             .when(has_results, |this| {

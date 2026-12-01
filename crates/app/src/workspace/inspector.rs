@@ -12,7 +12,7 @@ use gpui::{
     anchored, deferred, div, point, prelude::*, px,
 };
 
-use misketch_core::NodeId;
+use misketch_core::{Color, NodeId};
 
 use super::canvas::TextSelection;
 use crate::{
@@ -31,6 +31,9 @@ pub enum InspectorEvent {
     /// or closed (`None`): the canvas shows that paint's gradient handles
     /// while it is open, editing through the same fill commands.
     EditingPaint(Option<(NodeId, usize)>),
+    /// A color picker's eyedropper was pressed: the canvas picks a color
+    /// and hands it back with [`InspectorPanel::set_picked_color`].
+    PickColor,
 }
 
 /// The inspector.
@@ -44,6 +47,8 @@ pub struct InspectorPanel {
     variables_dialog: Option<(Entity<VariablesDialog>, Subscription)>,
     /// The paint last announced with [`InspectorEvent::EditingPaint`].
     announced_paint: Option<(NodeId, usize)>,
+    /// The eyedropper requests announced with [`InspectorEvent::PickColor`].
+    announced_picks: u64,
     _session_events: Subscription,
 }
 
@@ -81,6 +86,7 @@ impl InspectorPanel {
             refresh_requested: false,
             variables_dialog: None,
             announced_paint: None,
+            announced_picks: 0,
             _session_events: session_events,
         };
         panel.refresh(window, cx);
@@ -105,6 +111,22 @@ impl InspectorPanel {
             self.edits.set_text_range(range);
             self.request_refresh(window, cx);
         }
+    }
+
+    /// The color the canvas' eyedropper picked after
+    /// [`InspectorEvent::PickColor`], or `None` if it was cancelled. It goes
+    /// to the paint, stop or color being edited, as one history entry.
+    #[expect(
+        dead_code,
+        reason = "the workspace forwards the canvas' eyedropper result here once it has one"
+    )]
+    pub fn set_picked_color(
+        &mut self,
+        color: Option<Color>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.edits.finish_color_pick(color, cx);
     }
 
     /// Events arrive in bursts (one per command during a drag); the panel
@@ -166,6 +188,11 @@ impl InspectorPanel {
 impl Render for InspectorPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_variables_dialog(window, cx);
+        let picks = self.edits.color_pick_requests();
+        if picks != self.announced_picks {
+            self.announced_picks = picks;
+            cx.emit(InspectorEvent::PickColor);
+        }
         let paint = self.edits.editing_paint();
         if paint != self.announced_paint {
             self.announced_paint = paint;

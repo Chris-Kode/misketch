@@ -193,6 +193,7 @@ impl PaintPopover {
             }
             ColorPickerEvent::Commit(color) => self.edits.commit(self.color_write(color), cx),
             ColorPickerEvent::Cancel => self.edits.cancel(cx),
+            ColorPickerEvent::Eyedropper => self.edits.pick_color_into(&self.picker, window),
         }
     }
 
@@ -206,7 +207,7 @@ impl PaintPopover {
             layers: Targets::selection(),
             index: Some(self.index),
             asset: None,
-            mode: None,
+            scale_mode: None,
         });
         self.edits.commit(write, cx);
     }

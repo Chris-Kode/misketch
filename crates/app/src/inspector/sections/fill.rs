@@ -46,7 +46,7 @@ impl Render for FillSection {
         let styled = self.style.applied().is_some();
         let section = PanelSection::new("Fill")
             .action(self.style.button(cx))
-            .child(self.style.render(window, cx));
+            .children(self.style.render(window, cx));
         if styled {
             section
         } else {

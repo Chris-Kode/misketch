@@ -5,12 +5,12 @@
 
 use std::{cell::RefCell, rc::Rc};
 
-use gpui::{AnyElement, App, Context, Entity, Window};
+use gpui::{AnyElement, App, Context, Entity, WeakEntity, Window};
 use misketch_core::{BoundProperty, Node, NodeId};
 use misketch_editor::{Command, Properties, Targets, commands::LayerSet};
 
 use super::{TextRange, selection::Selection, variable_picker::VariablePicker};
-use crate::session::Session;
+use crate::{components::color_picker::ColorPicker, session::Session};
 
 type WriteFn = dyn Fn(&Selection, &mut Session, &mut Context<Session>);
 
@@ -104,6 +104,16 @@ pub struct Edits {
     variables_dialog: Rc<std::cell::Cell<bool>>,
     text_range: Rc<std::cell::Cell<Option<TextRange>>>,
     editing_paint: Rc<std::cell::Cell<Option<(NodeId, usize)>>>,
+    color_pick: Rc<RefCell<ColorPick>>,
+}
+
+/// A request for a color from the canvas' eyedropper.
+#[derive(Default)]
+struct ColorPick {
+    /// Counts requests, so the panel announces each one once.
+    requests: u64,
+    /// The picker the color goes back to.
+    picker: Option<WeakEntity<ColorPicker>>,
 }
 
 impl Edits {
@@ -116,6 +126,7 @@ impl Edits {
             variables_dialog: Rc::default(),
             text_range: Rc::default(),
             editing_paint: Rc::default(),
+            color_pick: Rc::default(),
         }
     }
 
@@ -144,6 +155,32 @@ impl Edits {
     /// Records which fill's popover is open; the panel announces it.
     pub fn set_editing_paint(&self, paint: Option<(NodeId, usize)>) {
         self.editing_paint.set(paint);
+    }
+
+    /// Asks for a color from the canvas' eyedropper, to go back into
+    /// `picker` (which commits it like a swatch, as one history entry).
+    pub fn pick_color_into(&self, picker: &Entity<ColorPicker>, window: &mut Window) {
+        let mut pick = self.color_pick.borrow_mut();
+        pick.requests += 1;
+        pick.picker = Some(picker.downgrade());
+        window.refresh();
+    }
+
+    /// How many eyedropper requests there have been; the panel announces
+    /// each new one.
+    pub fn color_pick_requests(&self) -> u64 {
+        self.color_pick.borrow().requests
+    }
+
+    /// Hands the eyedropper's color to the picker that asked for it, or
+    /// drops the request when `color` is `None` (cancelled).
+    pub fn finish_color_pick(&self, color: Option<misketch_core::Color>, cx: &mut App) {
+        let picker = self.color_pick.borrow_mut().picker.take();
+        if let (Some(color), Some(picker)) = (color, picker.and_then(|picker| picker.upgrade())) {
+            picker.update(cx, |picker, cx| {
+                picker.pick(super::color::to_hsva(color), cx)
+            });
+        }
     }
 
     /// The text being edited in place, if any (see [`TextRange`]).

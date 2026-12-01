@@ -23,6 +23,22 @@ impl<T> Shared<T> {
             Shared::Mixed => None,
         }
     }
+
+    /// What `values` agree on: `None` when there are none.
+    pub fn of(values: impl IntoIterator<Item = T>) -> Option<Self>
+    where
+        T: PartialEq,
+    {
+        let mut shared = None;
+        for value in values {
+            shared = Some(match shared {
+                None => Shared::Same(value),
+                Some(Shared::Same(first)) if first == value => Shared::Same(first),
+                Some(_) => Shared::Mixed,
+            });
+        }
+        shared
+    }
 }
 
 /// Your selection at one moment: the selected layers (as they were when the
@@ -100,14 +116,6 @@ impl Selection {
     /// has the property (`read` returned `None` for all of them), `Mixed`
     /// when the layers that have it disagree.
     pub fn common<T: PartialEq>(&self, read: impl Fn(&Node) -> Option<T>) -> Option<Shared<T>> {
-        let mut shared: Option<Shared<T>> = None;
-        for value in self.nodes.iter().filter_map(read) {
-            shared = Some(match shared {
-                None => Shared::Same(value),
-                Some(Shared::Same(first)) if first == value => Shared::Same(first),
-                Some(_) => Shared::Mixed,
-            });
-        }
-        shared
+        Shared::of(self.nodes.iter().filter_map(read))
     }
 }

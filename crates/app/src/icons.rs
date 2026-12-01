@@ -202,6 +202,8 @@ icons! {
         r#"<circle cx="5" cy="5" r="1.75"/><circle cx="11" cy="5" r="1.75"/><circle cx="5" cy="11" r="1.75"/><circle cx="11" cy="11" r="1.75"/>"#;
     Variable => "variable", "Variables: bind a value to a variable.",
         r#"<path d="M5.25 2.75C3.75 2.75 3.75 4.25 3.75 5.5S2.75 8 2.25 8C2.75 8 3.75 9.25 3.75 10.5S3.75 13.25 5.25 13.25M10.75 2.75C12.25 2.75 12.25 4.25 12.25 5.5S13.25 8 13.75 8C13.25 8 12.25 9.25 12.25 10.5S12.25 13.25 10.75 13.25"/>"#;
+    Eyedropper => "eyedropper", "Pick a color from the canvas.",
+        r#"<path d="M9.75 3.75L12.25 6.25M11 2.5C11.75 1.75 13.25 1.75 13.75 2.25S14.25 4.25 13.5 5L11.5 7L9 4.5ZM9.75 5.75L3.5 12V13.75H5.25L11.5 7.5"/>"#;
     Grid => "grid", "Layout grids.",
         r#"<path d="M2.75 2.75H13.25V13.25H2.75ZM6.25 2.75V13.25M9.75 2.75V13.25"/>"#;
 }

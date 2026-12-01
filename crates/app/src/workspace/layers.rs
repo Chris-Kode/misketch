@@ -798,7 +798,6 @@ pub(super) fn icon_for(node: &misketch_core::Node) -> Icon {
 
 impl Render for LayersPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = Theme::of(cx).colors();
         let empty = self.rows.is_empty();
         div()
             .id("layers")
@@ -828,14 +827,9 @@ impl Render for LayersPanel {
             .size_full()
             .map(|this| {
                 if empty {
-                    this.child(
-                        div()
-                            .px(metrics::PANEL_PADDING)
-                            .py(metrics::SPACE_1)
-                            .type_style(TypeStyle::Ui)
-                            .text_color(colors.text_2)
-                            .child("No layers on this page"),
-                    )
+                    this.child(crate::components::EmptyState::new(
+                        "No layers on this page.",
+                    ))
                 } else {
                     this.child(VirtualList::new(
                         "layer-rows",
