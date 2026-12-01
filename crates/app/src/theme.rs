@@ -363,6 +363,19 @@ pub mod metrics {
     pub const LOUPE_CELL: Pixels = SPACE_3;
     /// The loupe shows this many pixels across (odd, so one is centered).
     pub const LOUPE_CELLS: usize = 9;
+    /// Prototype connection noodles' stroke.
+    pub const NOODLE: Pixels = px(2.);
+    /// The selected connection's noodle.
+    pub const NOODLE_SELECTED: Pixels = px(4.);
+    /// How close the pointer must come to a noodle to click it.
+    pub const NOODLE_REACH: Pixels = SPACE_2;
+    /// Length and width of a noodle's arrowhead.
+    pub const NOODLE_ARROW: Pixels = SPACE_2;
+    /// The connection handle's diameter; it sits this far right of the
+    /// layer's edge.
+    pub const CONNECTION_HANDLE: Pixels = SPACE_3;
+    /// The play icon in a flow starting point's tag.
+    pub const FLOW_ICON: Pixels = SPACE_3;
     /// The border that frames the viewport in follow mode.
     pub const FOLLOW_BORDER: Pixels = px(2.);
     /// Opacity of an idle actor's parked cursor.

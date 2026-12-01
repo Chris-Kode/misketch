@@ -104,6 +104,11 @@ pub fn populate(session: &Entity<Session>, cx: &mut App) {
                         "type": "grid", "size": 8, "color": "#1F5EFF1A" } }),
                     cx,
                 );
+                let _ = session.run_json(
+                    "flow.add",
+                    json!({ "start": card, "name": "Onboarding" }),
+                    cx,
+                );
             }
             Err(error) => eprintln!("misketch: demo document failed: {error}"),
         }
