@@ -6,7 +6,7 @@ use misketch_core::{Node, NodeId, NodeKind};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use super::shared::{CreatedLayer, CreatedLayers, container, update_targets};
+use super::shared::{CreatedLayer, CreatedLayers, container, update_targets, wrap};
 use crate::properties::{MaskSetting, new_node};
 use crate::registry::Registry;
 use crate::{Category, Command, CommandError, CommandKind, Context, Shortcut, Targets, geometry};
@@ -135,32 +135,6 @@ impl Command for LayerDuplicate {
     }
 }
 
-/// Wraps the targets in a new container of `kind`, placed where the
-/// topmost target was, and selects it.
-fn wrap(
-    context: &mut Context,
-    targets: &Targets,
-    wrapper: Node,
-) -> Result<CreatedLayer, CommandError> {
-    let layers = context.targets(targets)?;
-    let document = context.document();
-    let layers = geometry::in_document_order(document, &geometry::topmost(document, &layers));
-    let top = *layers.last().expect("targets are never empty");
-    let parent = document.parent(top).expect("layers have parents");
-    let index = document.index_in_parent(top).unwrap_or(usize::MAX) + 1;
-    let id = context.edit(|edit| {
-        let id = edit.insert(wrapper, parent, index)?;
-        for layer in &layers {
-            geometry::move_keeping_place(edit, *layer, id, usize::MAX);
-        }
-        geometry::fit_to_children(edit, id);
-        Some(id)
-    });
-    let id = id.ok_or_else(|| CommandError::failed("The layers could not be wrapped."))?;
-    context.select([id]);
-    Ok(CreatedLayer { id })
-}
-
 /// Groups layers.
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
 pub struct LayerGroup {
@@ -181,7 +155,10 @@ impl Command for LayerGroup {
     const NEEDS_SELECTION: bool = true;
 
     fn run(self, context: &mut Context) -> Result<CreatedLayer, CommandError> {
-        wrap(context, &self.layers, new_node(NodeKind::Group))
+        let layers = context.targets(&self.layers)?;
+        let id = wrap(context, &layers, new_node(NodeKind::Group))?;
+        context.select([id]);
+        Ok(CreatedLayer { id })
     }
 }
 
@@ -208,7 +185,10 @@ impl Command for LayerFrame {
         let mut frame = new_node(NodeKind::Frame);
         frame.fills.clear();
         frame.clips_content = false;
-        wrap(context, &self.layers, frame)
+        let layers = context.targets(&self.layers)?;
+        let id = wrap(context, &layers, frame)?;
+        context.select([id]);
+        Ok(CreatedLayer { id })
     }
 }
 

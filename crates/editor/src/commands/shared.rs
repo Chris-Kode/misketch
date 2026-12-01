@@ -103,6 +103,38 @@ pub(crate) fn update_targets(
     Ok(layers)
 }
 
+/// Puts `layers` into `wrapper`, inserted where the topmost of them was,
+/// keeping where each appears on the page, and sizes the wrapper to fit
+/// them. Returns the wrapper's id.
+///
+/// # Errors
+///
+/// Fails if `layers` is empty or they have no parent.
+pub(crate) fn wrap(
+    context: &mut Context,
+    layers: &[NodeId],
+    wrapper: Node,
+) -> Result<NodeId, CommandError> {
+    let document = context.document();
+    let layers = geometry::in_document_order(document, &geometry::topmost(document, layers));
+    let placement = layers.last().and_then(|top| {
+        let parent = document.parent(*top)?;
+        Some((parent, document.index_in_parent(*top)? + 1))
+    });
+    let (parent, index) = placement
+        .ok_or_else(|| CommandError::failed("There are no layers to wrap. Select layers first."))?;
+    context
+        .edit(|edit| {
+            let id = edit.insert(wrapper, parent, index)?;
+            for layer in &layers {
+                geometry::move_keeping_place(edit, *layer, id, usize::MAX);
+            }
+            geometry::fit_to_children(edit, id);
+            Some(id)
+        })
+        .ok_or_else(|| CommandError::failed("The layers could not be wrapped."))
+}
+
 /// A JSON result holding one id: `{"id": 12}`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct CreatedLayer {

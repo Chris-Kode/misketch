@@ -102,9 +102,14 @@ fn tree_path(document: &Document, id: NodeId) -> Vec<usize> {
 /// Drops layers whose ancestor is also in the list, so an operation on a
 /// subtree is not applied twice.
 pub(crate) fn topmost(document: &Document, layers: &[NodeId]) -> Vec<NodeId> {
+    let listed: std::collections::HashSet<NodeId> = layers.iter().copied().collect();
     layers
         .iter()
         .copied()
-        .filter(|id| !layers.iter().any(|other| document.is_ancestor(*other, *id)))
+        .filter(|id| {
+            !document
+                .ancestors(*id)
+                .any(|ancestor| listed.contains(&ancestor))
+        })
         .collect()
 }

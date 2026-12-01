@@ -5,12 +5,12 @@ use misketch_core::{LayoutMode, NodeId, NodeKind, Padding, Sizing};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use super::shared::{CreatedLayers, set_properties};
+use super::shared::{CreatedLayers, set_properties, wrap};
 use crate::properties::{
     AutoLayoutArgs, ConstraintArgs, PaddingInput, Properties, SizingArgs, new_node,
 };
 use crate::registry::Registry;
-use crate::{Category, Command, CommandError, CommandKind, Context, Shortcut, Targets, geometry};
+use crate::{Category, Command, CommandError, CommandKind, Context, Shortcut, Targets};
 
 pub(super) fn register(registry: &mut Registry) {
     registry.add::<AutoLayoutAdd>();
@@ -53,7 +53,10 @@ impl Command for AutoLayoutAdd {
         let frames = if all_frames {
             layers
         } else {
-            vec![wrap_in_frame(context, &layers)?]
+            let mut frame = new_node(NodeKind::Frame);
+            frame.fills.clear();
+            frame.clips_content = false;
+            vec![wrap(context, &layers, frame)?]
         };
         for frame in &frames {
             add_auto_layout(context, *frame, self.direction, !all_frames);
@@ -61,28 +64,6 @@ impl Command for AutoLayoutAdd {
         context.select(frames.iter().copied());
         Ok(CreatedLayers { ids: frames })
     }
-}
-
-/// Wraps layers in a new frame without fill that fits them.
-fn wrap_in_frame(context: &mut Context, layers: &[NodeId]) -> Result<NodeId, CommandError> {
-    let document = context.document();
-    let layers = geometry::in_document_order(document, &geometry::topmost(document, layers));
-    let top = *layers.last().expect("targets are never empty");
-    let parent = document.parent(top).expect("layers have parents");
-    let index = document.index_in_parent(top).unwrap_or(usize::MAX) + 1;
-    let mut frame = new_node(NodeKind::Frame);
-    frame.fills.clear();
-    frame.clips_content = false;
-    context
-        .edit(|edit| {
-            let id = edit.insert(frame, parent, index)?;
-            for layer in &layers {
-                geometry::move_keeping_place(edit, *layer, id, usize::MAX);
-            }
-            geometry::fit_to_children(edit, id);
-            Some(id)
-        })
-        .ok_or_else(|| CommandError::failed("The layers could not be wrapped in a frame."))
 }
 
 /// Turns on auto layout for `frame`, inferring direction, order, gap and
