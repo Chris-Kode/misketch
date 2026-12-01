@@ -182,7 +182,6 @@ impl CanvasView {
     }
 
     /// Outlines `layer` as hovered (the layer list's hover), or nothing.
-    #[expect(dead_code, reason = "the layer list's hover is wired by the workspace")]
     pub fn set_hovered_layer(&mut self, layer: Option<NodeId>, cx: &mut Context<Self>) {
         if self.list_hover != layer {
             self.list_hover = layer;
@@ -723,7 +722,15 @@ impl CanvasView {
         window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
             self.tiles.paint(&frame, &projection, window);
             let rule = Theme::of(cx).colors().rule;
-            self.grid.paint(&projection, rule, window);
+            let pixel_grid = {
+                let editor = self.session.read(cx).editor();
+                editor
+                    .actor(editor.you())
+                    .is_none_or(|you| you.view.pixel_grid)
+            };
+            if pixel_grid {
+                self.grid.paint(&projection, rule, window);
+            }
             let session = self.session.read(cx);
             let editor = session.editor();
             let document = editor.document().clone();

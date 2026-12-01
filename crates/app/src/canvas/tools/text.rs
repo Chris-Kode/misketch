@@ -15,7 +15,7 @@ use misketch_core::geometry::{Point, Rect};
 use misketch_core::text::{Caret, Movement, TextLayout};
 use misketch_core::{Document, NodeId, NodeKind, TextAutoResize};
 use misketch_editor::commands::{
-    LayerDelete, LayerSet, Placement, TextCreate, TextSetAutoResize, TextSetCharacters,
+    LayerDelete, LayerSet, Placement, TextCreate, TextReplace, TextSetAutoResize,
 };
 use misketch_editor::snap::Segment;
 use misketch_editor::{Properties, Targets};
@@ -294,16 +294,23 @@ impl TextEditing {
     }
 
     fn replace(&mut self, range: Range<usize>, text: &str, cx: &mut ToolContext) {
-        let mut characters = self.characters(cx.document());
+        let characters = self.characters(cx.document());
         let start = floor_boundary(&characters, range.start);
         let end = floor_boundary(&characters, range.end).max(start);
-        characters.replace_range(start..end, text);
         self.open_gesture(cx);
-        cx.run(TextSetCharacters {
-            layers: Targets::layers([self.layer]),
-            characters,
+        let replaced = cx.run(TextReplace {
+            layer: self.layer,
+            start: characters[..start].chars().count(),
+            end: characters[..end].chars().count(),
+            characters: text.to_string(),
         });
-        let caret = start + text.len();
+        let caret = match replaced {
+            Some(replaced) => {
+                let characters = self.characters(cx.document());
+                byte_offset(&characters, replaced.end)
+            }
+            None => start,
+        };
         self.caret = Caret::new(caret);
         self.anchor = caret;
     }
@@ -561,6 +568,13 @@ fn floor_boundary(text: &str, offset: usize) -> usize {
         offset -= 1;
     }
     offset
+}
+
+/// The byte offset of character `index` of `text` (its end if past it).
+fn byte_offset(text: &str, index: usize) -> usize {
+    text.char_indices()
+        .nth(index)
+        .map_or(text.len(), |(offset, _)| offset)
 }
 
 /// Whether a layer can be edited as text.
