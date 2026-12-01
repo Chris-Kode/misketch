@@ -25,6 +25,7 @@ mod stroke;
 pub mod text;
 mod transform;
 mod vector;
+mod vector_shape;
 
 pub use assets::Assets;
 pub use color::Color;
@@ -50,6 +51,10 @@ pub use text::{
     TextLayout, TextSpan, TextStyle, TextVerticalAlign,
 };
 pub use vector::{FillRule, VectorData, VectorPath};
+pub use vector_shape::{
+    Anchor, HandleMode, HandleSide, PointId, ShapePath, Subpath, SubpathId, VectorShape,
+    VectorTarget,
+};
 
 /// Geometry primitives used throughout the model, re-exported from `kurbo`.
 ///

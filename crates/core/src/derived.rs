@@ -16,8 +16,9 @@ use kurbo::Rect;
 
 use crate::document::DocumentVersion;
 use crate::page_index::PageIndex;
-use crate::shape::{self, Outline, OutlinePath};
-use crate::{Document, FillRule, Node, NodeId, NodeKind};
+use crate::shape::{self, Outline, OutlinePath, StrokeGeometry};
+use crate::text::fonts;
+use crate::{Document, FillRule, Node, NodeId, NodeKind, VectorShape};
 
 /// Geometry of one node in its local coordinates, without its children.
 #[derive(Debug)]
@@ -34,11 +35,23 @@ pub(crate) struct NodeGeometry {
     pub(crate) drawn_bounds: Option<Rect>,
     /// Everything a hit on the node can touch: shape and stroke bounds.
     pub(crate) reach_bounds: Rect,
+    /// See [`shape::stroke_geometry`].
+    pub(crate) stroke: StrokeGeometry,
+    /// Vector layers only: the editable view of their paths, which their
+    /// outline is made from.
+    pub(crate) vector: Option<Arc<VectorShape>>,
 }
 
 impl NodeGeometry {
-    fn compute(document: &Document, node: &Node) -> Self {
-        let outline = shape::compute_outline(document, node);
+    /// The geometry of `node`; `vector` is its editable view when the
+    /// caller already has it (vector layers only), saving a parse.
+    fn compute(document: &Document, node: &Node, vector: Option<Arc<VectorShape>>) -> Self {
+        let vector = (node.kind == NodeKind::Vector)
+            .then(|| vector.unwrap_or_else(|| Arc::new(VectorShape::from_data(&node.vector))));
+        let outline = match &vector {
+            Some(vector) => vector.to_outline(),
+            None => shape::compute_outline(document, node),
+        };
         let local_box = node.local_bounds();
         let fill = match node.kind {
             NodeKind::Line => Outline::default(),
@@ -61,8 +74,10 @@ impl NodeGeometry {
         };
         let outline_bounds = outline.bounding_box();
         let shape_bounds = outline_bounds.map_or(local_box, |bounds| bounds.union(local_box));
-        let stroke_bounds = shape::stroke_bounds(node, &outline)
-            .filter(|_| node.strokes.iter().any(|paint| paint.visible));
+        let stroke = StrokeGeometry::of(node, &outline);
+        let all_stroke_bounds = stroke.bounds(node, fill.bounding_box());
+        let stroke_bounds =
+            all_stroke_bounds.filter(|_| node.strokes.iter().any(|paint| paint.visible));
         let fill_bounds = match node.kind {
             // A frame's box is its export region and its background.
             kind if shape::has_box_outline(kind) => Some(local_box),
@@ -71,14 +86,16 @@ impl NodeGeometry {
             _ => outline_bounds.filter(|_| node.fills.iter().any(|paint| paint.visible)),
         };
         let drawn_bounds = union(fill_bounds, stroke_bounds);
-        let reach_bounds = shape::stroke_bounds(node, &outline)
-            .map_or(shape_bounds, |bounds| bounds.union(shape_bounds));
+        let reach_bounds =
+            all_stroke_bounds.map_or(shape_bounds, |bounds| bounds.union(shape_bounds));
         Self {
             outline,
             fill,
             shape_bounds,
             drawn_bounds,
             reach_bounds,
+            stroke,
+            vector,
         }
     }
 }
@@ -95,9 +112,12 @@ pub(crate) fn geometry(document: &Document, id: NodeId) -> Option<Arc<NodeGeomet
     }
     // Computed without holding the lock: boolean groups recurse into here.
     let node = document.node(id)?;
-    let geometry = Arc::new(NodeGeometry::compute(document, node));
+    let fonts_revision = fonts::revision();
+    let geometry = Arc::new(NodeGeometry::compute(document, node, None));
+    let uses_fonts = sources_of(document, id).any(|source| source.kind == NodeKind::Text);
     let entry = CachedGeometry {
         sources: sources(document, id).collect(),
+        fonts: uses_fonts.then_some(fonts_revision),
         geometry: geometry.clone(),
     };
     let mut state = cache.lock();
@@ -113,6 +133,24 @@ pub(crate) fn geometry(document: &Document, id: NodeId) -> Option<Arc<NodeGeomet
     Some(geometry)
 }
 
+/// Caches the geometry of vector layer `id` from `vector`, its editable view
+/// as just written to the layer, so the edit is not parsed back.
+pub(crate) fn seed_vector(document: &Document, id: NodeId, vector: Arc<VectorShape>) {
+    let Some(node) = document
+        .node(id)
+        .filter(|node| node.kind == NodeKind::Vector)
+    else {
+        return;
+    };
+    let geometry = Arc::new(NodeGeometry::compute(document, node, Some(vector)));
+    let entry = CachedGeometry {
+        sources: sources(document, id).collect(),
+        fonts: None,
+        geometry,
+    };
+    document.derived().lock().nodes.insert(id, entry);
+}
+
 /// The spatial index of `page`, rebuilt (from the most recent index of the
 /// page, sharing what is unchanged) when anything in the document changed. `None` if `page` is not a page.
 pub(crate) fn page_index(document: &Document, page: NodeId) -> Option<Arc<PageIndex>> {
@@ -120,14 +158,15 @@ pub(crate) fn page_index(document: &Document, page: NodeId) -> Option<Arc<PageIn
         return None;
     }
     let cache = document.derived();
-    if let Some(cached) = cache
-        .lock()
-        .pages
-        .iter()
-        .find(|cached| cached.page == page && cached.version.is_current(document))
-    {
+    if let Some(cached) = cache.lock().pages.iter().find(|cached| {
+        cached.page == page
+            && cached.version.is_current(document)
+            && cached.fonts == fonts::revision()
+    }) {
         return Some(cached.index.clone());
     }
+    // Read before building, so fonts arriving meanwhile cause a rebuild.
+    let fonts_revision = fonts::revision();
     let previous = cache
         .lock()
         .pages
@@ -146,6 +185,7 @@ pub(crate) fn page_index(document: &Document, page: NodeId) -> Option<Arc<PageIn
     state.pages.push(CachedPage {
         page,
         version: document.version(),
+        fonts: fonts_revision,
         index: index.clone(),
     });
     Some(index)
@@ -184,11 +224,19 @@ struct CachedGeometry {
     /// The node allocations the geometry was computed from, in the order of
     /// [`sources`].
     sources: Vec<Weak<Node>>,
+    /// For geometry made from glyphs: the font revision it was made with.
+    fonts: Option<u64>,
     geometry: Arc<NodeGeometry>,
 }
 
 impl CachedGeometry {
     fn is_current(&self, document: &Document, id: NodeId) -> bool {
+        if self
+            .fonts
+            .is_some_and(|revision| revision != fonts::revision())
+        {
+            return false;
+        }
         let mut current = sources_of(document, id);
         self.sources.iter().all(|source| {
             current
@@ -201,6 +249,8 @@ impl CachedGeometry {
 struct CachedPage {
     page: NodeId,
     version: DocumentVersion,
+    /// Text geometry depends on the fonts as well as the document.
+    fonts: u64,
     index: Arc<PageIndex>,
 }
 

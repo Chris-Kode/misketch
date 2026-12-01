@@ -11,17 +11,16 @@
 
 mod boolean;
 mod corners;
+mod stroke;
 
 use std::f64::consts::{FRAC_PI_2, TAU};
 
-use kurbo::{Affine, Arc, BezPath, Cap, Ellipse, Join, PathEl, Point, Rect, Shape, Stroke, Vec2};
+use kurbo::{Affine, Arc, BezPath, Ellipse, PathEl, Point, Rect, Shape, Vec2};
 
-use crate::{
-    BooleanOp, Document, FillRule, Node, NodeId, NodeKind, StrokeAlign, StrokeCap, StrokeJoin,
-    VectorData, VectorPath,
-};
+use crate::{BooleanOp, Document, FillRule, Node, NodeId, NodeKind, VectorData, VectorPath};
 
 pub(crate) use boolean::close_subpaths;
+pub use stroke::{OutlineStroke, StrokeClip, StrokeGeometry};
 
 /// A layer's outline in its local coordinates.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -132,8 +131,8 @@ pub fn flatten(document: &Document, id: NodeId) -> VectorData {
 
 /// The area the node's stroke covers, as a single non-zero vector path in
 /// the node's local coordinates: what the "outline stroke" command turns a
-/// layer into. Honors weight, alignment, caps, joins, miter limit, dashes
-/// and per-side weights. Empty if the node does not exist or its stroke has
+/// layer into. Honors weight, alignment, caps, joins, miter limit, dashes,
+/// per-side weights and arrowhead markers. Empty if the node does not exist or its stroke has
 /// no width; the node's stroke paints are not consulted.
 pub fn outline_stroke(document: &Document, id: NodeId) -> VectorData {
     let Some((node, geometry)) = document
@@ -142,13 +141,24 @@ pub fn outline_stroke(document: &Document, id: NodeId) -> VectorData {
     else {
         return VectorData::default();
     };
-    let region = stroke_region(node, &geometry.outline);
+    let region = geometry.stroke.region(node, &geometry.fill);
     if region.elements().is_empty() {
         return VectorData::default();
     }
     VectorData {
         paths: vec![VectorPath::new(&region)],
     }
+}
+
+/// The stroke of node `id` as drawable pieces in its local coordinates:
+/// the stroked outline with its alignment, per-side rings, and arrowhead
+/// markers. Rasterizers, hit tests, bounds and [`outline_stroke`] all agree
+/// on this. Empty if the node does not exist or its stroke has no width;
+/// the node's stroke paints are not consulted.
+pub fn stroke_geometry(document: &Document, id: NodeId) -> StrokeGeometry {
+    crate::derived::geometry(document, id)
+        .map(|geometry| geometry.stroke.clone())
+        .unwrap_or_default()
 }
 
 /// Flattening tolerance for curves that kurbo approximates, in pixels at 100%.
@@ -188,18 +198,7 @@ pub(crate) fn compute_outline(document: &Document, node: &Node) -> Outline {
             ),
             FillRule::NonZero,
         ),
-        NodeKind::Vector => Outline {
-            paths: node
-                .vector
-                .paths
-                .iter()
-                .map(|path| OutlinePath {
-                    path: path.to_bez_path(),
-                    fill_rule: path.fill_rule,
-                })
-                .filter(|path| !path.path.elements().is_empty())
-                .collect(),
-        },
+        NodeKind::Vector => crate::VectorShape::from_data(&node.vector).to_outline(),
         NodeKind::Text => {
             let layout = crate::text::layout(&node.text, node.size);
             let glyphs = boolean::concatenate(layout.runs.iter().map(|run| run.outline.clone()));
@@ -253,72 +252,6 @@ pub(crate) fn is_closed(path: &BezPath) -> bool {
     !open
 }
 
-/// Where the stroke of `node` reaches, in local coordinates, or `None` if
-/// it has no width or nothing to stroke. Dashes are ignored, which can only
-/// make the box larger; arrowhead markers are not included.
-pub(crate) fn stroke_bounds(node: &Node, outline: &Outline) -> Option<Rect> {
-    let shape = outline.bounding_box()?;
-    if let Some((outer, _)) = side_weight_ring(node) {
-        return Some(outer);
-    }
-    let weight = node.stroke.weight;
-    if weight <= 0.0 {
-        return None;
-    }
-    let reach = match node.stroke.align {
-        StrokeAlign::Center => weight / 2.0,
-        StrokeAlign::Inside => 0.0,
-        StrokeAlign::Outside => weight,
-    };
-    // Rounded rectangles and whole ellipses have no corners for miters or
-    // caps to stick out of, so their stroke is the shape grown by its reach.
-    let smooth = has_box_outline(node.kind)
-        || (node.kind == NodeKind::Ellipse && node.arc.sweep.abs() >= 360.0);
-    if smooth {
-        return Some(shape.inflate(reach, reach));
-    }
-    outline
-        .paths
-        .iter()
-        .filter(|path| path.path.segments().next().is_some())
-        .map(|path| {
-            let closed = node.kind != NodeKind::Line && is_closed(&path.path);
-            let width = match (closed, node.stroke.align) {
-                (true, StrokeAlign::Inside) => return path.path.bounding_box(),
-                (true, StrokeAlign::Outside) => 2.0 * weight,
-                _ => weight,
-            };
-            let style = kurbo_stroke(node, width).with_dashes(0.0, std::iter::empty::<f64>());
-            kurbo::stroke(&path.path, &style, &Default::default(), 0.1).bounding_box()
-        })
-        .reduce(|union, bounds| union.union(bounds))
-}
-
-/// For rectangles and frames with per-side stroke weights: the outer and
-/// inner rectangles between which the stroke is drawn. Corner radii are not
-/// applied to the ring.
-pub(crate) fn side_weight_ring(node: &Node) -> Option<(Rect, Rect)> {
-    let sides = node
-        .stroke
-        .side_weights
-        .filter(|_| has_box_outline(node.kind))?;
-    let bounds = node.local_bounds();
-    let (outward, inward) = match node.stroke.align {
-        StrokeAlign::Center => (0.5, 0.5),
-        StrokeAlign::Inside => (0.0, 1.0),
-        StrokeAlign::Outside => (1.0, 0.0),
-    };
-    let grow = |fraction: f64| {
-        Rect::new(
-            bounds.x0 - sides.left.max(0.0) * fraction,
-            bounds.y0 - sides.top.max(0.0) * fraction,
-            bounds.x1 + sides.right.max(0.0) * fraction,
-            bounds.y1 + sides.bottom.max(0.0) * fraction,
-        )
-    };
-    Some((grow(outward), grow(-inward)))
-}
-
 /// The filled region of a node in its own coordinates, as a clean region
 /// (see `boolean`): its outline's fill plus, for containers other than
 /// boolean groups, the regions of its visible children. Lines have none.
@@ -357,91 +290,6 @@ fn region(document: &Document, node: &Node) -> BezPath {
         0 => BezPath::new(),
         1 => parts.pop().unwrap_or_default(),
         _ => boolean::combine(BooleanOp::Union, parts),
-    }
-}
-
-/// The region covered by the node's stroke, as a clean region.
-fn stroke_region(node: &Node, outline: &Outline) -> BezPath {
-    if let Some((outer, inner)) = side_weight_ring(node) {
-        let mut ring = outer.to_path(CURVE_TOLERANCE);
-        if inner.width() > 0.0 && inner.height() > 0.0 {
-            ring.extend(inner.to_path(CURVE_TOLERANCE).reverse_subpaths());
-        }
-        return boolean::clean_region(&ring, FillRule::NonZero);
-    }
-    let weight = node.stroke.weight;
-    if weight <= 0.0 {
-        return BezPath::new();
-    }
-    let parts = outline
-        .paths
-        .iter()
-        .map(|path| {
-            let closed = node.kind != NodeKind::Line && is_closed(&path.path);
-            let align = if closed {
-                node.stroke.align
-            } else {
-                StrokeAlign::Center
-            };
-            let stroked = |width: f64| {
-                let stroked = kurbo::stroke(
-                    &path.path,
-                    &kurbo_stroke(node, width),
-                    &Default::default(),
-                    CURVE_TOLERANCE,
-                );
-                boolean::clean_region(&stroked, FillRule::NonZero)
-            };
-            match align {
-                StrokeAlign::Center => stroked(weight),
-                StrokeAlign::Inside => boolean::combine(
-                    BooleanOp::Intersect,
-                    vec![
-                        stroked(2.0 * weight),
-                        boolean::clean_region(&path.path, path.fill_rule),
-                    ],
-                ),
-                StrokeAlign::Outside => boolean::combine(
-                    BooleanOp::Subtract,
-                    vec![
-                        stroked(2.0 * weight),
-                        boolean::clean_region(&path.path, path.fill_rule),
-                    ],
-                ),
-            }
-        })
-        .filter(|part| !part.elements().is_empty())
-        .collect::<Vec<_>>();
-    match parts.len() {
-        0 => BezPath::new(),
-        1 => parts.into_iter().next().unwrap_or_default(),
-        _ => boolean::combine(BooleanOp::Union, parts),
-    }
-}
-
-/// The node's stroke style at `width`, in kurbo's terms.
-fn kurbo_stroke(node: &Node, width: f64) -> Stroke {
-    let style = &node.stroke;
-    let cap = match style.cap {
-        StrokeCap::Butt => Cap::Butt,
-        StrokeCap::Round => Cap::Round,
-        StrokeCap::Square => Cap::Square,
-    };
-    let join = match style.join {
-        StrokeJoin::Miter => Join::Miter,
-        StrokeJoin::Bevel => Join::Bevel,
-        StrokeJoin::Round => Join::Round,
-    };
-    let stroke = Stroke::new(width)
-        .with_caps(cap)
-        .with_join(join)
-        .with_miter_limit(style.miter_limit.max(1.0));
-    let dashes_valid =
-        style.dashes.iter().all(|dash| *dash >= 0.0) && style.dashes.iter().sum::<f64>() > 0.0;
-    if dashes_valid {
-        stroke.with_dashes(0.0, &style.dashes)
-    } else {
-        stroke
     }
 }
 
