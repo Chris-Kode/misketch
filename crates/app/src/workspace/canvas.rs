@@ -38,7 +38,7 @@ use crate::{
         comments::{self, CommentTarget, PopoverParts},
         grid::PixelGrid,
         import,
-        overlay::Overlay,
+        overlay::{Loupe, Overlay},
         picking::Picker,
         presence::Presence,
         rulers,
@@ -1059,6 +1059,19 @@ impl CanvasView {
             overlay.hover.push(bounds.corners());
         }
         self.current_tool().overlay(&mut overlay, &view);
+        if self.eyedropper.is_some()
+            && let Some(pointer) = view.pointer
+        {
+            overlay.loupe = Some(Loupe {
+                at: pointer.page,
+                pixels: self.tiles.pixels_around(
+                    pointer.position,
+                    projection,
+                    metrics::LOUPE_CELLS,
+                    tools::canvas_color(cx),
+                ),
+            });
+        }
         if overlay.vector.is_none()
             && let Some(paint) = self.edited_paint
         {

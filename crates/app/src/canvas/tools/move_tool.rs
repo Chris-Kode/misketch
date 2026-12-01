@@ -659,18 +659,34 @@ fn layer_candidates(cx: &ToolContext, layers: &[NodeId]) -> Vec<Rect> {
         .collect();
     parents.sort();
     parents.dedup();
-    let reach = cx.projection().page_length(gpui::px(SNAP_REACH));
-    let area = moving.inflate(reach, reach);
-    let mut siblings: Vec<Rect> = document
-        .nodes_in_rect(page, area)
+    let sibling_count: usize = parents
+        .iter()
+        .map(|parent| document.children(*parent).len())
+        .sum();
+    // Few siblings are cheaper to list than to look up in the page's
+    // spatial index, which visits everything near the layers at any depth.
+    let nearby: Vec<NodeId> = if sibling_count <= SNAP_CANDIDATES {
+        parents
+            .iter()
+            .flat_map(|parent| document.children(*parent).iter().copied())
+            .collect()
+    } else {
+        let reach = cx.projection().page_length(gpui::px(SNAP_REACH));
+        document
+            .nodes_in_rect(page, moving.inflate(reach, reach))
+            .into_iter()
+            .map(|hit| hit.id)
+            .filter(|id| {
+                document
+                    .parent(*id)
+                    .is_some_and(|parent| parents.contains(&parent))
+            })
+            .collect()
+    };
+    let mut siblings: Vec<Rect> = nearby
         .into_iter()
-        .filter(|hit| !layers.contains(&hit.id))
-        .filter(|hit| {
-            document
-                .parent(hit.id)
-                .is_some_and(|parent| parents.contains(&parent))
-        })
-        .map(|hit| document.world_bounds(hit.id))
+        .filter(|id| !layers.contains(id))
+        .map(|id| document.world_bounds(id))
         .collect();
     let center = moving.center();
     siblings.sort_by(|a, b| {

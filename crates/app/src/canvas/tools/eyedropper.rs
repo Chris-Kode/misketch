@@ -1,18 +1,19 @@
 //! The eyedropper: a loupe follows the pointer with the pixels under it
-//! magnified and the color's hex; a click picks the color the canvas shows
+//! magnified and the color's hex (drawn by the canvas from the pixels on
+//! screen); a click picks the color the canvas shows
 //! there (`canvas.color_at`, over the theme's canvas color where the page
 //! has no background) and either fills your selection with it or hands it
 //! to whoever asked (the color picker). Esc cancels.
 
 use gpui::{App, CursorStyle};
 use misketch_core::Color;
-use misketch_core::geometry::Rect;
 use misketch_editor::Targets;
 use misketch_editor::commands::{CanvasColorAt, FillSet};
 
 use super::{Pointer, Tool, ToolContext, ToolView};
-use crate::canvas::overlay::{Loupe, Overlay};
-use crate::theme::{Theme, metrics};
+use crate::canvas::overlay::Overlay;
+use crate::canvas::tiles::{over_opaque, premultiplied};
+use crate::theme::Theme;
 
 /// Receives the picked color, or `None` when picking was cancelled.
 pub type ColorCallback = Box<dyn FnOnce(Option<Color>, &mut App)>;
@@ -28,7 +29,6 @@ enum Destination {
 /// The eyedropper. See the module documentation.
 pub struct Eyedropper {
     destination: Option<Destination>,
-    loupe: Option<Loupe>,
 }
 
 impl Eyedropper {
@@ -45,7 +45,6 @@ impl Eyedropper {
     fn to(destination: Destination) -> Self {
         Self {
             destination: Some(destination),
-            loupe: None,
         }
     }
 
@@ -67,7 +66,7 @@ impl Tool for Eyedropper {
                 x: pointer.page.x,
                 y: pointer.page.y,
             })
-            .map(|color| over(color, canvas));
+            .map(|color| over_opaque(&premultiplied(color), canvas));
         match destination {
             Destination::SelectionFill => {
                 if let Some(color) = picked {
@@ -78,9 +77,7 @@ impl Tool for Eyedropper {
         }
     }
 
-    fn moved(&mut self, pointer: &Pointer, cx: &mut ToolContext) {
-        self.loupe = Some(sample(pointer, cx));
-    }
+    fn moved(&mut self, _pointer: &Pointer, _cx: &mut ToolContext) {}
 
     fn release(&mut self, _pointer: &Pointer, _cx: &mut ToolContext) {}
 
@@ -103,39 +100,8 @@ impl Tool for Eyedropper {
         CursorStyle::Crosshair
     }
 
-    fn overlay(&self, overlay: &mut Overlay, view: &ToolView) {
-        if view.pointer.is_some() {
-            overlay.loupe.clone_from(&self.loupe);
-        }
-    }
-}
-
-/// The pixels around the pointer, one per screen pixel at your zoom, the
-/// center one being the pixel `canvas.color_at` reads.
-fn sample(pointer: &Pointer, cx: &ToolContext) -> Loupe {
-    let zoom = cx.projection().zoom();
-    let cells = metrics::LOUPE_CELLS;
-    let reach = (cells / 2) as f64 / zoom;
-    let side = cells as f64 / zoom;
-    let origin = pointer.page - misketch_core::geometry::Vec2::new(reach, reach);
-    let area = Rect::new(origin.x, origin.y, origin.x + side, origin.y + side);
-    let image = cx.render_area(area);
-    let canvas = canvas_color(cx.app_ref());
-    let width = image.width() as usize;
-    let pixels = image.premultiplied_rgba();
-    let pixels = (0..cells * cells)
-        .map(|index| {
-            let (column, row) = (index % cells, index / cells);
-            let at = (row * width + column) * 4;
-            pixels
-                .get(at..at + 4)
-                .map_or(canvas, |pixel| premultiplied_over(pixel, canvas))
-        })
-        .collect();
-    Loupe {
-        at: pointer.page,
-        pixels,
-    }
+    /// The loupe is the canvas's to draw: it reads the pixels on screen.
+    fn overlay(&self, _overlay: &mut Overlay, _view: &ToolView) {}
 }
 
 /// Sets the first fill of each selected layer to `color` (adding one to
@@ -161,36 +127,8 @@ fn fill_selection(color: Color, cx: &mut ToolContext) {
 }
 
 /// The theme's canvas color, where the page shows nothing.
-fn canvas_color(cx: &App) -> Color {
+pub fn canvas_color(cx: &App) -> Color {
     let rgba = gpui::Rgba::from(Theme::of(cx).colors().canvas);
     let channel = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
     Color::rgb(channel(rgba.r), channel(rgba.g), channel(rgba.b))
-}
-
-/// `color` (straight alpha) over the opaque `canvas`.
-fn over(color: Color, canvas: Color) -> Color {
-    let alpha = u16::from(color.a);
-    let premultiply = |channel: u8| ((u16::from(channel) * alpha + 127) / 255) as u8;
-    premultiplied_over(
-        &[
-            premultiply(color.r),
-            premultiply(color.g),
-            premultiply(color.b),
-            color.a,
-        ],
-        canvas,
-    )
-}
-
-/// A premultiplied RGBA pixel over the opaque `canvas`.
-fn premultiplied_over(pixel: &[u8], canvas: Color) -> Color {
-    let rest = 255 - u16::from(pixel[3]);
-    let mix = |channel: u8, under: u8| {
-        (u16::from(channel) + (u16::from(under) * rest + 127) / 255).min(255) as u8
-    };
-    Color::rgb(
-        mix(pixel[0], canvas.r),
-        mix(pixel[1], canvas.g),
-        mix(pixel[2], canvas.b),
-    )
 }

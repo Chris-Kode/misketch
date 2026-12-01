@@ -26,7 +26,7 @@ use misketch_editor::{Command, Editor};
 
 pub use self::comment::CommentTool;
 pub use self::create::ShapeTool;
-pub use self::eyedropper::Eyedropper;
+pub use self::eyedropper::{Eyedropper, canvas_color};
 pub use self::gradient::{EditedPaint, GradientTool};
 pub use self::guide::{GuideTool, guide_cursor};
 pub use self::hand::HandTool;
@@ -194,25 +194,8 @@ impl<'a> ToolContext<'a> {
         }
     }
 
-    /// Draws `area` of the page (page coordinates) at your zoom, exactly as
-    /// the canvas shows it: one pixel per screen pixel.
-    pub fn render_area(&self, area: misketch_core::geometry::Rect) -> misketch_render::Image {
-        let session = self.session.read(self.cx);
-        session.renderer().render_area(
-            session.editor().document(),
-            self.projection.page(),
-            area,
-            self.projection.zoom(),
-        )
-    }
-
     /// The app, for clipboard access and the like.
     pub fn app(&mut self) -> &mut App {
-        self.cx
-    }
-
-    /// The app, read-only (the theme, settings).
-    pub fn app_ref(&self) -> &App {
         self.cx
     }
 }
