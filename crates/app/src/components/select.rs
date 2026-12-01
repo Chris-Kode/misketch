@@ -59,6 +59,20 @@ impl Select {
         }
     }
 
+    /// Replaces the options, for choices that follow the file (the frames
+    /// of a page). The chosen index is kept; set it again if it moved.
+    pub fn set_options(
+        &mut self,
+        options: impl IntoIterator<Item = impl Into<SharedString>>,
+        cx: &mut Context<Self>,
+    ) {
+        let options: Vec<SharedString> = options.into_iter().map(Into::into).collect();
+        if self.options != options {
+            self.options = options;
+            cx.notify();
+        }
+    }
+
     fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let entity = cx.entity();
         let options = self.options.clone();

@@ -32,8 +32,8 @@ impl Fields {
             match *name {
                 "layout_item" => fields.item = true,
                 "text" => fields.text = true,
-                "layout" | "kind" => fields.container = true,
-                "transform" | "size" | "visible" | "stroke" | "strokes" => {}
+                "layout" | "kind" | "grid" => fields.container = true,
+                "transform" | "size" | "visible" | "stroke" | "strokes" | "grid_cell" => {}
                 _ => continue,
             }
             fields.geometry = true;
@@ -233,7 +233,8 @@ impl Solver<'_, '_> {
         let Some(parent) = self.node(parent_id).filter(|parent| flows(parent)) else {
             return;
         };
-        if node.layout_item.absolute {
+        // A grid sizes fill tracks to their content when it hugs.
+        if node.layout_item.absolute || parent.layout.mode == LayoutMode::Grid {
             return;
         }
         let primary = usize::from(parent.layout.mode == LayoutMode::Vertical);

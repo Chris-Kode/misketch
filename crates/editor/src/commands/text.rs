@@ -1,6 +1,6 @@
 //! Text content and typography.
 
-use misketch_core::text::Mixed;
+use misketch_core::text::{FontAxis, FontFeature, LeadingTrim, ListKind, ListStyle, Mixed, fonts};
 use misketch_core::{
     NodeId, NodeKind, TextAlign, TextAutoResize, TextDecoration, TextVerticalAlign,
 };
@@ -21,6 +21,13 @@ pub(super) fn register(registry: &mut Registry) {
     registry.add::<TextSetAutoResize>();
     registry.add::<TextToggle>();
     registry.add::<TextAdjustFontSize>();
+    registry.add::<TextSetList>();
+    registry.add::<TextChangeListLevel>();
+    registry.add::<TextSetLink>();
+    registry.add::<TextSetParagraphOptions>();
+    registry.add::<TextParagraphs>();
+    registry.add::<TextFontFeatures>();
+    registry.add::<TextFontAxes>();
 }
 
 /// The text layers among the targets.
@@ -378,5 +385,264 @@ impl Command for TextAdjustFontSize {
             });
         })?;
         Ok(())
+    }
+}
+
+/// Turns paragraphs into list items, or back into plain paragraphs.
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
+pub struct TextSetList {
+    /// Text layers to change. Omit to use the selection.
+    #[serde(default)]
+    pub layers: Targets,
+    /// `bulleted` or `numbered`; `null` makes the paragraphs plain again.
+    pub kind: Option<ListKind>,
+    /// A character index (not bytes) in the first paragraph to change. Omit
+    /// `start` and `end` for every paragraph.
+    pub start: Option<usize>,
+    /// A character index in the last paragraph to change. Defaults to the
+    /// end.
+    pub end: Option<usize>,
+}
+
+impl Command for TextSetList {
+    type Output = ();
+    const ID: &'static str = "text.set_list";
+    const LABEL: &'static str = "Set list";
+    const DESCRIPTION: &'static str = "Makes every paragraph touched by a character range (or all paragraphs of the layers) a bulleted or numbered list item, keeping each item's nesting level, or with kind null a plain paragraph again. Numbers count consecutive items per level. Returns nothing.";
+    const CATEGORY: Category = Category::Text;
+    const KIND: CommandKind = CommandKind::Edit;
+    const NEEDS_SELECTION: bool = true;
+
+    fn run(self, context: &mut Context) -> Result<(), CommandError> {
+        let texts = text_layers(context, &self.layers)?;
+        update_targets(context, &texts, |node| {
+            let range = byte_range(&node.text.characters, self.start, self.end);
+            node.text.set_list(range, self.kind);
+        })?;
+        Ok(())
+    }
+}
+
+/// Indents or outdents list items.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+pub struct TextChangeListLevel {
+    /// Text layers to change. Omit to use the selection.
+    #[serde(default)]
+    pub layers: Targets,
+    /// Levels to add: 1 nests one level deeper (Tab), -1 one level out
+    /// (Shift-Tab). The level stays between 0 and 8.
+    pub delta: i32,
+    /// A character index in the first paragraph to change. Omit `start`
+    /// and `end` for every paragraph.
+    pub start: Option<usize>,
+    /// A character index in the last paragraph to change. Defaults to the
+    /// end.
+    pub end: Option<usize>,
+}
+
+impl Command for TextChangeListLevel {
+    type Output = ();
+    const ID: &'static str = "text.change_list_level";
+    const LABEL: &'static str = "Change list level";
+    const DESCRIPTION: &'static str = "Nests the list items touched by a character range deeper (delta 1) or less deep (delta -1), between level 0 and 8; plain paragraphs are left alone. Returns nothing.";
+    const CATEGORY: Category = Category::Text;
+    const KIND: CommandKind = CommandKind::Edit;
+    const NEEDS_SELECTION: bool = true;
+
+    fn run(self, context: &mut Context) -> Result<(), CommandError> {
+        let texts = text_layers(context, &self.layers)?;
+        update_targets(context, &texts, |node| {
+            let range = byte_range(&node.text.characters, self.start, self.end);
+            node.text.change_list_level(range, self.delta);
+        })?;
+        Ok(())
+    }
+}
+
+/// Links a range of text to a URL, or removes the link.
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
+pub struct TextSetLink {
+    /// Text layers to change. Omit to use the selection.
+    #[serde(default)]
+    pub layers: Targets,
+    /// The URL to link to; `null` removes links from the range.
+    pub url: Option<String>,
+    /// First character of the range (character index). Omit `start` and
+    /// `end` for the whole text.
+    pub start: Option<usize>,
+    /// One past the last character. Defaults to the end.
+    pub end: Option<usize>,
+}
+
+impl Command for TextSetLink {
+    type Output = ();
+    const ID: &'static str = "text.set_link";
+    const LABEL: &'static str = "Set link";
+    const DESCRIPTION: &'static str = "Links a character range (or whole text layers) to a URL, or with url null removes the link. A link keeps the range's own style; underline or color it with text.set_style. Returns nothing.";
+    const CATEGORY: Category = Category::Text;
+    const KIND: CommandKind = CommandKind::Edit;
+    const NEEDS_SELECTION: bool = true;
+
+    fn run(self, context: &mut Context) -> Result<(), CommandError> {
+        let texts = text_layers(context, &self.layers)?;
+        let url = self.url.filter(|url| !url.trim().is_empty());
+        update_targets(context, &texts, |node| {
+            let range = byte_range(&node.text.characters, self.start, self.end);
+            node.text.set_link(range, url.clone());
+        })?;
+        Ok(())
+    }
+}
+
+/// Layer-wide paragraph settings.
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
+pub struct TextSetParagraphOptions {
+    /// Text layers to change. Omit to use the selection.
+    #[serde(default)]
+    pub layers: Targets,
+    /// Let opening quotes, brackets and dashes hang into the left margin.
+    /// Omit to keep.
+    pub hanging_punctuation: Option<bool>,
+    /// Let list markers hang into the margin so list text aligns with plain
+    /// paragraphs. Omit to keep.
+    pub hanging_list: Option<bool>,
+    /// `none` (full line boxes) or `cap_height` (from the first line's cap
+    /// height to the last baseline, Figma's vertical trim). Omit to keep.
+    pub leading_trim: Option<LeadingTrim>,
+}
+
+impl Command for TextSetParagraphOptions {
+    type Output = ();
+    const ID: &'static str = "text.set_paragraph_options";
+    const LABEL: &'static str = "Set paragraph options";
+    const DESCRIPTION: &'static str = "Sets hanging punctuation, hanging list markers and vertical trim (leading trim) of text layers. Returns nothing.";
+    const CATEGORY: Category = Category::Text;
+    const KIND: CommandKind = CommandKind::Edit;
+    const NEEDS_SELECTION: bool = true;
+
+    fn run(self, context: &mut Context) -> Result<(), CommandError> {
+        let texts = text_layers(context, &self.layers)?;
+        update_targets(context, &texts, |node| {
+            if let Some(hanging) = self.hanging_punctuation {
+                node.text.hanging_punctuation = hanging;
+            }
+            if let Some(hanging) = self.hanging_list {
+                node.text.hanging_list = hanging;
+            }
+            if let Some(trim) = self.leading_trim {
+                node.text.leading_trim = trim;
+            }
+        })?;
+        Ok(())
+    }
+}
+
+/// Lists a text layer's paragraphs.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+pub struct TextParagraphs {
+    /// The text layer to read.
+    pub layer: NodeId,
+}
+
+/// One paragraph, in character indices.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct ParagraphInfo {
+    /// First character of the paragraph.
+    pub start: usize,
+    /// One past its last character, before the line break.
+    pub end: usize,
+    /// Its list settings (`kind` and nesting `level`), or null.
+    pub list: Option<ListStyle>,
+    /// The link at the paragraph's first character, if any.
+    pub link: Option<String>,
+}
+
+impl Command for TextParagraphs {
+    type Output = Vec<ParagraphInfo>;
+    const ID: &'static str = "text.paragraphs";
+    const LABEL: &'static str = "List paragraphs";
+    const DESCRIPTION: &'static str = "Returns a text layer's paragraphs with their character ranges (indices, not bytes), list settings and the link at their start.";
+    const CATEGORY: Category = Category::Text;
+    const KIND: CommandKind = CommandKind::Query;
+
+    fn run(self, context: &mut Context) -> Result<Vec<ParagraphInfo>, CommandError> {
+        text_layers(context, &Targets::layers([self.layer]))?;
+        let document = context.document();
+        let text = &document
+            .node(self.layer)
+            .ok_or_else(|| CommandError::failed("The text layer no longer exists."))?
+            .text;
+        Ok(text
+            .paragraphs()
+            .into_iter()
+            .map(|paragraph| ParagraphInfo {
+                start: character_index(&text.characters, paragraph.range.start),
+                end: character_index(&text.characters, paragraph.range.end),
+                list: paragraph.list,
+                link: text.link_at(paragraph.range.start).map(str::to_owned),
+            })
+            .collect())
+    }
+}
+
+/// Lists the OpenType features a font offers.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+pub struct TextFontFeatures {
+    /// Font family, such as `Inter`. Missing families answer for the
+    /// default family.
+    pub family: String,
+    /// Weight of the face to ask about. Defaults to 400.
+    pub weight: Option<u16>,
+    /// Ask about the italic face. Defaults to false.
+    #[serde(default)]
+    pub italic: bool,
+}
+
+/// The features a face offers.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct FontFeatures {
+    /// Feature tags the face supports, as accepted by `features` in
+    /// `text.set_style`.
+    pub features: Vec<FontFeature>,
+    /// Whether the face has real small capitals (`small_caps` and
+    /// `all_small_caps` cases).
+    pub small_caps: bool,
+}
+
+impl Command for TextFontFeatures {
+    type Output = FontFeatures;
+    const ID: &'static str = "text.font_features";
+    const LABEL: &'static str = "List font features";
+    const DESCRIPTION: &'static str = "Returns the OpenType features (tags such as tnum, frac, zero, ss01) a font face offers, and whether it has small capitals.";
+    const CATEGORY: Category = Category::Text;
+    const KIND: CommandKind = CommandKind::Query;
+
+    fn run(self, _context: &mut Context) -> Result<FontFeatures, CommandError> {
+        let weight = self.weight.unwrap_or(400);
+        Ok(FontFeatures {
+            features: fonts::features(&self.family, weight, self.italic),
+            small_caps: fonts::has_small_caps(&self.family, weight, self.italic),
+        })
+    }
+}
+
+/// Lists a font family's variable axes.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+pub struct TextFontAxes {
+    /// Font family, such as `Roboto Flex`. Missing families answer for the
+    /// default family.
+    pub family: String,
+}
+
+impl Command for TextFontAxes {
+    type Output = Vec<FontAxis>;
+    const ID: &'static str = "text.font_axes";
+    const LABEL: &'static str = "List font axes";
+    const DESCRIPTION: &'static str = "Returns the variable axes of a font family (tag, name, min, default, max), for `variations` in text.set_style. Empty for families without variable fonts.";
+    const CATEGORY: Category = Category::Text;
+    const KIND: CommandKind = CommandKind::Query;
+
+    fn run(self, _context: &mut Context) -> Result<Vec<FontAxis>, CommandError> {
+        Ok(fonts::axes(&self.family))
     }
 }

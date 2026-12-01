@@ -22,6 +22,8 @@ pub(super) fn register(registry: &mut Registry) {
     registry.add::<PrototypeClick>();
     registry.add::<PrototypePointer>();
     registry.add::<PrototypeKey>();
+    registry.add::<PrototypeBack>();
+    registry.add::<PrototypeRestart>();
     registry.add::<PrototypeScroll>();
     registry.add::<PrototypeWait>();
     registry.add::<PrototypeScreenshot>();
@@ -37,7 +39,8 @@ pub struct PlayerStatus {
     pub screen_name: String,
     /// Frames open as overlays, bottom first.
     pub overlays: Vec<NodeId>,
-    /// Whether a back action has somewhere to go.
+    /// Whether prototype.back has an overlay to close or a screen to return
+    /// to.
     pub can_go_back: bool,
     /// The presentation screen's `[width, height]` in pixels.
     pub size: [f64; 2],
@@ -262,6 +265,61 @@ impl Command for PrototypeKey {
         drive(context, self.at_ms, |player, now| {
             player.key(&self.key, now)
         })
+    }
+}
+
+/// Goes back in the prototype.
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
+pub struct PrototypeBack {
+    /// The time on a real clock, for a window. Omit to use the player's.
+    pub at_ms: Option<f64>,
+}
+
+impl Command for PrototypeBack {
+    type Output = PlayerStatus;
+    const ID: &'static str = "prototype.back";
+    const LABEL: &'static str = "Back";
+    const DESCRIPTION: &'static str = "Goes back in the playing prototype, as the presentation's Back button: closes the topmost overlay, or returns to the previous screen with the reverse of the transition that led there (nothing happens when `can_go_back` is false). Returns the player's status.";
+    const CATEGORY: Category = Category::Prototype;
+    const KIND: CommandKind = CommandKind::View;
+
+    fn run(self, context: &mut Context) -> Result<PlayerStatus, CommandError> {
+        drive(context, self.at_ms, |player, now| player.back(now))
+    }
+}
+
+/// Starts the prototype over.
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
+pub struct PrototypeRestart {
+    /// The time on a real clock, for a window. Omit to use the player's.
+    pub at_ms: Option<f64>,
+}
+
+impl Command for PrototypeRestart {
+    type Output = PlayerStatus;
+    const ID: &'static str = "prototype.restart";
+    const LABEL: &'static str = "Restart";
+    const DESCRIPTION: &'static str = "Starts the playing prototype over on the frame it started on, from the file as it is now: closes overlays, forgets the way back, resets scrolling and undoes variable and variant changes made while playing. Returns the player's status.";
+    const CATEGORY: Category = Category::Prototype;
+    const KIND: CommandKind = CommandKind::View;
+
+    fn run(self, context: &mut Context) -> Result<PlayerStatus, CommandError> {
+        let (player, clock) = context
+            .player_mut()
+            .ok_or_else(|| CommandError::failed(NOT_PLAYING))?;
+        let (start, now) = (
+            player.start(),
+            self.at_ms.map_or(*clock, |at| clock.max(at)),
+        );
+        let mut player = Player::new(context.document(), start, now).map_err(|_| {
+            CommandError::failed(format!(
+                "Frame {start}, where the prototype started, is no longer a top-level frame. Start again with prototype.play."
+            ))
+        })?;
+        player.advance(now);
+        let status = status(&mut player, now);
+        context.start_player(player, now);
+        Ok(status)
     }
 }
 

@@ -265,6 +265,82 @@ impl TextData {
         }
     }
 
+    /// What Enter does: replaces `range` with a paragraph break and returns
+    /// the caret offset after it. The new paragraph continues the list the
+    /// caret was in (it takes the style of the text before it). Enter in an
+    /// empty list item instead leaves the list one level (an outdent for a
+    /// nested item, a plain paragraph at level 0) and the caret stays.
+    pub fn break_paragraph(&mut self, range: Range<usize>) -> usize {
+        let range = self.clamp(range);
+        if range.is_empty()
+            && let Some(paragraph) = self.paragraph_at(range.start)
+            && paragraph.range.is_empty()
+            && paragraph.list.is_some()
+        {
+            self.leave_list(range.start);
+            return range.start;
+        }
+        self.replace(range, "\n").end
+    }
+
+    /// Starts a list when the text typed at the beginning of a plain
+    /// paragraph, up to `caret`, is a list marker: `- `, `* ` or `• ` start
+    /// a bulleted list, `1. ` or `1) ` a numbered one. Call it after typing
+    /// a space. Removes the marker, makes the paragraph a list item and
+    /// returns the new caret offset; `None` (nothing changed) otherwise.
+    ///
+    /// A list needs a character to live on: when removing the marker
+    /// empties the whole text, the paragraph stays plain.
+    pub fn start_list_from_marker(&mut self, caret: usize) -> Option<usize> {
+        let paragraph = self.paragraph_at(caret)?;
+        if paragraph.list.is_some() || caret < paragraph.range.start {
+            return None;
+        }
+        let kind = match &self.characters[paragraph.range.start..caret] {
+            "- " | "* " | "• " => ListKind::Bulleted,
+            "1. " | "1) " => ListKind::Numbered,
+            _ => return None,
+        };
+        let start = paragraph.range.start;
+        self.replace(start..caret, "");
+        self.set_list(start..start, Some(kind));
+        Some(start)
+    }
+
+    /// What Backspace at the start of a list item does: leaves the list one
+    /// level (outdent, or a plain paragraph at level 0) instead of deleting
+    /// the line break before it. Returns whether it applied; when it did not
+    /// (the caret is not at the start of a list item), delete as usual.
+    pub fn leave_list_at_start(&mut self, caret: usize) -> bool {
+        let Some(paragraph) = self.paragraph_at(caret) else {
+            return false;
+        };
+        if paragraph.range.start != caret || paragraph.list.is_none() {
+            return false;
+        }
+        self.leave_list(caret);
+        true
+    }
+
+    /// The paragraph containing `offset` (at its end included).
+    fn paragraph_at(&self, offset: usize) -> Option<Paragraph> {
+        self.paragraphs()
+            .into_iter()
+            .find(|paragraph| paragraph.range.start <= offset && offset <= paragraph.range.end)
+    }
+
+    /// Moves the list item at `offset` one level out, or out of the list.
+    fn leave_list(&mut self, offset: usize) {
+        match self
+            .paragraph_at(offset)
+            .and_then(|paragraph| paragraph.list)
+        {
+            Some(list) if list.level > 0 => self.change_list_level(offset..offset, -1),
+            Some(_) => self.set_list(offset..offset, None),
+            None => {}
+        }
+    }
+
     /// Changes the nesting level of the list items `range` touches by
     /// `delta` (Tab is `+1`, Shift-Tab `-1`), between 0 and
     /// [`MAX_LIST_LEVEL`]. Plain paragraphs are left alone.

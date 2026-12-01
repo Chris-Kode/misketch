@@ -251,7 +251,7 @@ impl Workspace {
         cx.subscribe_in(
             &inspector,
             window,
-            move |_, inspector, event: &InspectorEvent, window, cx| match *event {
+            move |this, inspector, event: &InspectorEvent, window, cx| match *event {
                 InspectorEvent::EditingPaint(paint) => {
                     paint_canvas.update(cx, |canvas, cx| canvas.set_edited_paint(paint, cx));
                 }
@@ -276,6 +276,14 @@ impl Workspace {
                         )
                     });
                 }
+                // A flow's Play button presents from the flow's first screen.
+                InspectorEvent::Play { flow_start } => crate::presentation::present(
+                    &this.session,
+                    crate::presentation::Start::Screen(flow_start),
+                    cx,
+                ),
+                // The canvas follows prototype mode once it can draw it.
+                InspectorEvent::ModeChanged(_) => {}
             },
         )
         .detach();
@@ -356,6 +364,19 @@ impl Workspace {
             "version.save_named" => self.open_save_version(window, cx),
             "version.history" => self.open_version_history(window, cx),
             "find.open" => self.open_find(window, cx),
+            // The person presents in a window of their own; the agent drives
+            // its own player through prototype.play.
+            "prototype.present" | "prototype.play" => {
+                let arguments = command.arguments();
+                let screen = serde_json::from_value(arguments["start"].clone()).ok();
+                let flow = arguments["flow"].as_str().map(str::to_string);
+                let start = match (screen, flow) {
+                    (Some(screen), _) => crate::presentation::Start::Screen(screen),
+                    (None, Some(flow)) => crate::presentation::Start::Flow(flow),
+                    (None, None) => crate::presentation::Start::Default,
+                };
+                crate::presentation::present(&self.session, start, cx)
+            }
             "comments.list" => self.toggle_comments(window, cx),
             // The person's ⌘⇧E asks what and how to export; the agent runs
             // export.run with the layers' own settings.

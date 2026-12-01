@@ -10,8 +10,8 @@
 
 use gpui::{Context, Entity, IntoElement, SharedString, Subscription, Window, div, prelude::*};
 use misketch_core::{
-    BoundProperty, LetterSpacing, LineHeight, Node, NodeKind, StyleSlot, TextAlign, TextAutoResize,
-    TextCase, TextDecoration, TextStyle, TextVerticalAlign,
+    BoundProperty, LetterSpacing, LineHeight, Node, NodeKind, PropertyTarget, StyleSlot, TextAlign,
+    TextAutoResize, TextCase, TextDecoration, TextStyle, TextVerticalAlign,
     text::{
         Mixed,
         fonts::{self, FontFace},
@@ -21,7 +21,10 @@ use std::rc::Rc;
 
 use misketch_editor::{Properties, Targets, TextStyleArgs, commands::TextSetStyle};
 
-use super::{Controls, cell, held_row, row, side_popover, style_slot::StyleSlotControl};
+use super::{
+    Controls, cell, held_row, property_binding::PropertyBinding, row, side_popover,
+    style_slot::StyleSlotControl,
+};
 use crate::{
     components::{
         PanelSection, Select,
@@ -255,6 +258,8 @@ pub struct TextSection {
     max_lines: NumberControl,
     current_face: Option<FontFace>,
     style: StyleSlotControl<TextSection>,
+    /// Binds the characters to a text property of the component.
+    characters_property: PropertyBinding<TextSection>,
 }
 
 impl Section for TextSection {
@@ -504,6 +509,11 @@ impl Section for TextSection {
             max_lines,
             current_face: None,
             style: StyleSlotControl::new(StyleSlot::Text, edits, |section| &mut section.style),
+            characters_property: PropertyBinding::new(
+                PropertyTarget::Characters,
+                edits,
+                |section| &mut section.characters_property,
+            ),
         }
     }
 
@@ -520,6 +530,7 @@ impl Section for TextSection {
             return false;
         }
         self.style.show(inspection);
+        self.characters_property.show(selection);
         let range = self.edits.text_range();
         self.family = shown_across(selection, range, |style| style.font_family.clone());
         let face = shown_across(selection, range, |style| FontFace {
@@ -746,8 +757,13 @@ impl Render for TextSection {
                 ]))
                 .child(row([self.case.element("case")]))
         });
-        PanelSection::new("Text")
+        let mut section = PanelSection::new("Text");
+        if let Some(apply) = self.characters_property.button(cx) {
+            section = section.action(apply);
+        }
+        section
             .action(button)
+            .children(self.characters_property.bound(cx))
             .children(style)
             .children(typography)
             .child(row([self.auto_resize.element("auto-resize")]))

@@ -448,3 +448,50 @@ pub fn screen_of(document: &crate::Document, id: NodeId) -> Option<NodeId> {
             is_frame && on_page
         })
 }
+
+/// A device a prototype can be presented on, from [`device_presets`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DevicePreset {
+    /// The id commands take, such as `iphone_16`.
+    pub id: &'static str,
+    /// The name shown, such as `iPhone 16`.
+    pub name: &'static str,
+    /// Screen width in pixels.
+    pub width: f64,
+    /// Screen height in pixels.
+    pub height: f64,
+}
+
+impl DevicePreset {
+    /// The device to store in [`PrototypeSettings::device`].
+    pub fn device(&self) -> Device {
+        Device {
+            name: self.name.to_owned(),
+            width: self.width,
+            height: self.height,
+        }
+    }
+}
+
+/// The device presets, in the order a picker lists them.
+pub fn device_presets() -> &'static [DevicePreset] {
+    const fn preset(id: &'static str, name: &'static str, width: f64, height: f64) -> DevicePreset {
+        DevicePreset {
+            id,
+            name,
+            width,
+            height,
+        }
+    }
+    const PRESETS: &[DevicePreset] = &[
+        preset("iphone_16", "iPhone 16", 393.0, 852.0),
+        preset("iphone_16_pro_max", "iPhone 16 Pro Max", 440.0, 956.0),
+        preset("iphone_se", "iPhone SE", 375.0, 667.0),
+        preset("android_compact", "Android Compact", 412.0, 917.0),
+        preset("android_medium", "Android Medium", 700.0, 840.0),
+        preset("ipad", "iPad", 820.0, 1180.0),
+        preset("macbook_air", "MacBook Air", 1280.0, 832.0),
+        preset("desktop", "Desktop", 1440.0, 1024.0),
+    ];
+    PRESETS
+}

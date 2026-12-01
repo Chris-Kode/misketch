@@ -23,6 +23,7 @@ mod clipboard;
 mod command;
 pub mod commands;
 mod comments;
+mod css;
 mod describe;
 mod editor;
 mod event;
