@@ -99,7 +99,8 @@ impl Session {
             .and_then(|stored| serde_json::from_value(stored).ok())
             .unwrap_or_default();
         let editor = Editor::new(project.document().clone(), project.assets().clone())
-            .with_comments(comments);
+            .with_comments(comments)
+            .with_versions(project.versions());
         let renderer = Renderer::new(project.assets().clone());
 
         // Tiles finish on worker threads; this channel brings the news to
