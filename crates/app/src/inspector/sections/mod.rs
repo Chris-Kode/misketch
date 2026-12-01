@@ -3,6 +3,7 @@
 
 mod alignment;
 mod auto_layout;
+mod code;
 mod color_row;
 mod component_properties;
 mod components;
@@ -68,6 +69,7 @@ pub fn design(edits: &Edits, window: &mut Window, cx: &mut App) -> Vec<SectionSl
         SectionSlot::new::<layout_grids::LayoutGridsSection>(edits, window, cx),
         SectionSlot::new::<text::TextSection>(edits, window, cx),
         SectionSlot::new::<export::ExportSection>(edits, window, cx),
+        SectionSlot::new::<code::CodeSection>(edits, window, cx),
     ]
 }
 
