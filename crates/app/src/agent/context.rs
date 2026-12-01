@@ -17,8 +17,15 @@ pub fn describe_view(editor: &Editor) -> String {
     };
     let document = editor.document();
     let mut note = String::from("<misketch_view>\n");
-    let page_name = document.node(you.page).map(|page| page.name.as_str()).unwrap_or("");
-    let _ = writeln!(note, "The person is on page \"{page_name}\" (id {}).", you.page);
+    let page_name = document
+        .node(you.page)
+        .map(|page| page.name.as_str())
+        .unwrap_or("");
+    let _ = writeln!(
+        note,
+        "The person is on page \"{page_name}\" (id {}).",
+        you.page
+    );
     let view = you.viewport.visible_rect();
     let _ = writeln!(
         note,
@@ -34,7 +41,9 @@ pub fn describe_view(editor: &Editor) -> String {
     } else {
         note.push_str("They have selected:\n");
         for id in you.selection.iter().take(LISTED_SELECTION) {
-            let Some(node) = document.node(*id) else { continue };
+            let Some(node) = document.node(*id) else {
+                continue;
+            };
             let bounds = document.world_bounds(*id);
             let _ = writeln!(
                 note,

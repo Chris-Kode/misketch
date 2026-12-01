@@ -226,8 +226,11 @@ impl Workspace {
             &thread,
             window,
             |this, _, event: &ThreadEvent, window, cx| match event {
-                ThreadEvent::Send(text) => this.source.ask_agent(text, window, cx),
-                ThreadEvent::ViewChanges(_) => this.focus_region(Region::History, window, cx),
+                ThreadEvent::RevealRun(_) => this.focus_region(Region::History, window, cx),
+                ThreadEvent::OpenMcpSettings => {
+                    let dialog = crate::agent::mcp_settings_dialog(&this.session, window, cx);
+                    this.open_dialog(dialog, window, cx);
+                }
             },
         )
         .detach();
@@ -245,9 +248,6 @@ impl Workspace {
         history.update(cx, |panel, cx| panel.set_items(placeholder::history(), cx));
         inspector.update(cx, |panel, cx| {
             panel.set_sections(placeholder::inspector(), window, cx)
-        });
-        thread.update(cx, |panel, cx| {
-            panel.set_messages(placeholder::thread(), cx)
         });
         canvas.update(cx, |canvas, cx| {
             canvas.set_presence(placeholder::presence(), cx)
@@ -481,7 +481,9 @@ impl Workspace {
             }
             match event {
                 CommandBarEvent::Run(id) => this.run_command(id, window, cx),
-                CommandBarEvent::Ask(request) => this.source.ask_agent(request, window, cx),
+                CommandBarEvent::Ask(request) => {
+                    this.thread.update(cx, |thread, cx| thread.ask(request, cx))
+                }
                 CommandBarEvent::Dismissed => {}
             }
             cx.notify();
@@ -746,8 +748,6 @@ impl CommandSource for CommandsWithHost {
     }
 
     fn run(&self, _: &str, _: &mut Window, _: &mut App) {}
-
-    fn ask_agent(&self, _: &str, _: &mut Window, _: &mut App) {}
 }
 
 impl Render for Workspace {

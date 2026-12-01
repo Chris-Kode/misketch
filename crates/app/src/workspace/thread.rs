@@ -1,17 +1,26 @@
-//! The Thread panel (DESIGN.md §7.4): the file's messages to and from the
-//! agent and people, as left-aligned rows that begin with the avatar and
-//! name (never bubbles), and a composer.
+//! The Thread panel (DESIGN.md §7.4): the conversation with Claude as
+//! left-aligned rows that begin with the avatar and name (never bubbles),
+//! the working run's status line and controls, and a composer.
+//!
+//! The panel shows the project's [`Agent`]; sending, stopping and reverting
+//! go to it. A message that changed the file ends with
+//! `N changes · view in history`, which asks the owner to reveal the run.
 
+use chrono::TimeZone;
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, ScrollHandle,
-    SharedString, Subscription, Window, div, point, prelude::*, px,
+    SharedString, Subscription, Task, WeakEntity, Window, div, point, prelude::*, px,
 };
+use misketch_editor::RunId;
+use std::time::Duration;
 
 use crate::{
-    actor::Avatar,
-    components::{IconButton, ScrollArea, TextInput, TextInputEvent},
+    actor::{Actor, Avatar},
+    agent::{self, Agent, Author, Message, Progress},
+    components::{
+        Button, ButtonKind, EmptyState, IconButton, ScrollArea, TextInput, TextInputEvent,
+    },
     icons::Icon,
-    seams::ThreadMessage,
     session::Session,
     theme::{Theme, ThemeStyled, TypeStyle, metrics, radius},
 };
@@ -19,21 +28,25 @@ use crate::{
 /// What the thread asks its owner to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ThreadEvent {
-    /// The person sent a message (to the file, or to the agent).
-    Send(SharedString),
-    /// Show the changes of the message at this index in history.
-    ViewChanges(usize),
+    /// Show this run in the history panel (`view in history`).
+    RevealRun(u64),
+    /// Open the MCP servers settings.
+    OpenMcpSettings,
 }
 
-/// The thread. Feed it with [`ThreadPanel::set_messages`].
+/// The thread of one project window.
 pub struct ThreadPanel {
-    _session: Entity<Session>,
+    session: Entity<Session>,
+    agent: Entity<Agent>,
+    weak_self: WeakEntity<Self>,
     focus_handle: FocusHandle,
-    entity: gpui::WeakEntity<ThreadPanel>,
-    messages: Vec<ThreadMessage>,
     composer: Entity<TextInput>,
     scroll: ScrollHandle,
-    _subscription: Subscription,
+    /// Message count and reply length at the last render, to keep the view
+    /// pinned to the newest text while it streams.
+    seen: (usize, usize),
+    _subscriptions: Vec<Subscription>,
+    _ticking: Task<()>,
 }
 
 impl EventEmitter<ThreadEvent> for ThreadPanel {}
@@ -45,64 +58,128 @@ impl Focusable for ThreadPanel {
 }
 
 impl ThreadPanel {
-    /// An empty thread.
+    /// The thread of `session`'s project, continuing its saved conversation.
     pub fn new(session: Entity<Session>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let agent = Agent::for_session(&session, cx);
         let composer = cx.new(|cx| {
             let mut input = TextInput::new(window, cx);
-            input.set_placeholder("Message the file, or ask Claude");
+            input.set_placeholder("Ask Claude");
             input
         });
-        let subscription =
-            cx.subscribe_in(
-                &composer,
-                window,
-                |this, _, event, window, cx| match event {
-                    TextInputEvent::Submitted => this.send(cx),
-                    TextInputEvent::Cancelled => window.focus(&this.focus_handle, cx),
-                    TextInputEvent::Changed | TextInputEvent::Blurred => cx.notify(),
-                },
-            );
-        Self {
-            _session: session,
+        let typing = cx.subscribe_in(
+            &composer,
+            window,
+            |this, _, event, window, cx| match event {
+                TextInputEvent::Submitted => this.send(cx),
+                TextInputEvent::Cancelled => window.focus(&this.focus_handle, cx),
+                TextInputEvent::Changed | TextInputEvent::Blurred => cx.notify(),
+            },
+        );
+        let conversation = cx.observe(&agent, |this, _, cx| {
+            this.follow_newest(cx);
+            cx.notify();
+        });
+        // The status line counts seconds while Claude works.
+        let ticking = cx.spawn(async move |panel: WeakEntity<Self>, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let alive = panel.update(cx, |panel, cx| {
+                    if panel.agent.read(cx).is_working() {
+                        cx.notify();
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        });
+        let mut panel = Self {
+            session,
+            agent,
+            weak_self: cx.weak_entity(),
             focus_handle: cx.focus_handle(),
-            entity: cx.weak_entity(),
-            messages: Vec::new(),
             composer,
             scroll: ScrollHandle::new(),
-            _subscription: subscription,
-        }
+            seen: (0, 0),
+            _subscriptions: vec![typing, conversation],
+            _ticking: ticking,
+        };
+        panel.follow_newest(cx);
+        panel
     }
 
-    /// Shows `messages`, oldest first, scrolled to the newest.
-    pub fn set_messages(&mut self, messages: Vec<ThreadMessage>, cx: &mut Context<Self>) {
-        self.messages = messages;
-        self.scroll.set_offset(point(px(0.), px(f32::MIN)));
-        cx.notify();
+    /// Sends `request` to Claude, as typed in the command bar's "Ask
+    /// Claude" or the composer.
+    pub fn ask(&mut self, request: &str, cx: &mut Context<Self>) {
+        self.agent.update(cx, |agent, cx| agent.ask(request, cx));
     }
 
     fn send(&mut self, cx: &mut Context<Self>) {
-        let text: SharedString = self.composer.read(cx).text().trim().to_string().into();
+        let text = self.composer.read(cx).text().trim().to_owned();
         if text.is_empty() {
             return;
         }
         self.composer.update(cx, |input, cx| input.set_text("", cx));
-        cx.emit(ThreadEvent::Send(text));
+        self.ask(&text, cx);
     }
 
-    fn render_message(&self, index: usize, message: &ThreadMessage, cx: &App) -> impl IntoElement {
-        let colors = Theme::of(cx).colors();
-        let panel = self.entity.clone();
+    /// Scrolls to the bottom when a message arrives or the reply grows.
+    fn follow_newest(&mut self, cx: &App) {
+        let agent = self.agent.read(cx);
+        let messages = agent.messages();
+        let seen = (
+            messages.len(),
+            messages.last().map_or(0, |message| message.text.len()),
+        );
+        if seen != self.seen {
+            self.seen = seen;
+            self.scroll.set_offset(point(px(0.), px(f32::MIN)));
+        }
+    }
+
+    /// The run a message made, if it is still in this session's history
+    /// and belongs to that message (run ids restart when the app does).
+    fn live_run(&self, index: usize, message: &Message, cx: &App) -> Option<(RunId, bool)> {
+        let run = RunId(message.run?);
+        let request = self.agent.read(cx).messages()[..index]
+            .iter()
+            .rev()
+            .find(|earlier| earlier.author == Author::You)?;
+        let history = self.session.read(cx).editor().history();
+        let recorded = history.run(run)?;
+        (recorded.request == request.text).then_some((run, recorded.reverted))
+    }
+
+    fn render_message(&self, index: usize, message: &Message, cx: &App) -> impl IntoElement {
+        let colors = *Theme::of(cx).colors();
+        let author = match message.author {
+            Author::You => Actor::human("You", 0),
+            Author::Claude => Actor::agent("Claude"),
+        };
+        let agent = self.agent.read(cx);
+        let working = agent.reply_in_progress() == Some(index);
+        let progress = working.then(|| agent.progress(cx)).flatten();
+        let run = (!working)
+            .then(|| self.live_run(index, message, cx))
+            .flatten();
+        let text = if message.text.is_empty() && working {
+            None
+        } else {
+            Some(message.text.clone())
+        };
+
         div()
             .flex()
             .gap(metrics::SPACE_2)
             .px(metrics::PANEL_PADDING)
-            .child(Avatar::new(&message.author))
+            .child(Avatar::new(&author))
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .flex_1()
                     .min_w_0()
+                    .gap(metrics::SPACE_1)
                     .child(
                         div()
                             .flex()
@@ -113,48 +190,186 @@ impl ThreadPanel {
                                 div()
                                     .type_style(TypeStyle::UiStrong)
                                     .text_color(colors.text)
-                                    .child(message.author.name.clone()),
+                                    .child(author.name.clone()),
                             )
                             .child(
                                 div()
                                     .type_style(TypeStyle::Label)
                                     .text_color(colors.text_2)
-                                    .child(message.time.clone()),
+                                    .child(clock(message.time)),
                             ),
                     )
-                    .child(
-                        div()
-                            .type_style(TypeStyle::Body)
-                            .text_color(colors.text)
-                            .child(message.text.clone()),
-                    )
-                    .when_some(message.changes, |this, changes| {
+                    .when_some(text, |this, text| {
                         this.child(
                             div()
                                 .flex()
                                 .gap(metrics::SPACE_1)
-                                .type_style(TypeStyle::Label)
-                                .text_color(colors.text_2)
-                                .child(format!("{changes} changes ·"))
-                                .child(
-                                    div()
-                                        .id(("view-changes", index))
-                                        .text_color(colors.accent)
-                                        .cursor_pointer()
-                                        .hover(|style| style.underline())
-                                        .child("view in history")
-                                        .on_click(move |_, _, cx| {
-                                            panel
-                                                .update(cx, |_, cx| {
-                                                    cx.emit(ThreadEvent::ViewChanges(index))
-                                                })
-                                                .ok();
-                                        }),
-                                ),
+                                .type_style(TypeStyle::Body)
+                                .text_color(if message.problem {
+                                    colors.danger
+                                } else {
+                                    colors.text
+                                })
+                                .when(message.problem, |this| {
+                                    this.child(
+                                        div()
+                                            .flex_none()
+                                            .pt(metrics::HAIRLINE)
+                                            .child(Icon::Warning),
+                                    )
+                                })
+                                .child(div().flex_1().min_w_0().child(text)),
                         )
+                    })
+                    .when_some(progress, |this, progress| {
+                        this.child(self.render_progress(progress, cx))
+                    })
+                    .when(message.changes > 0 && run.is_some(), |this| {
+                        let (run, reverted) = run.unwrap_or((RunId(0), false));
+                        this.child(self.render_changes(message.changes, run, reverted, cx))
                     }),
             )
     }
+
+    /// The working run: a mono status line with a changing count, then
+    /// Stop and Follow (DESIGN.md §7.3, §7.5). No spinner.
+    fn render_progress(&self, progress: Progress, cx: &App) -> impl IntoElement {
+        let colors = Theme::of(cx).colors();
+        let changes = match progress.changes {
+            1 => "1 change".to_owned(),
+            count => format!("{count} changes"),
+        };
+        let stop = self.agent.downgrade();
+        let follow = self.agent.downgrade();
+        div()
+            .flex()
+            .items_center()
+            .gap(metrics::SPACE_2)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .type_style(TypeStyle::Label)
+                    .text_color(colors.text_2)
+                    .child(format!(
+                        "{} · {changes} · {}s",
+                        progress.status, progress.seconds
+                    )),
+            )
+            .child(
+                Button::new("thread-follow", "Follow")
+                    .kind(ButtonKind::Quiet)
+                    .on_click(move |_, _, cx| {
+                        let _ = follow.update(cx, |agent, cx| agent.follow(cx));
+                    }),
+            )
+            .child(
+                Button::new("thread-stop", "Stop")
+                    .kind(ButtonKind::Quiet)
+                    .on_click(move |_, _, cx| {
+                        let _ = stop.update(cx, |agent, cx| agent.stop(cx));
+                    }),
+            )
+    }
+
+    /// `N changes · view in history`, and Revert run.
+    fn render_changes(
+        &self,
+        changes: usize,
+        run: RunId,
+        reverted: bool,
+        cx: &App,
+    ) -> impl IntoElement {
+        let colors = *Theme::of(cx).colors();
+        let count = match changes {
+            1 => "1 change ·".to_owned(),
+            count => format!("{count} changes ·"),
+        };
+        let thread = self.agent.downgrade();
+        let reveal = self.weak();
+        div()
+            .flex()
+            .items_center()
+            .gap(metrics::SPACE_1)
+            .type_style(TypeStyle::Label)
+            .text_color(colors.text_2)
+            .child(count)
+            .child(
+                div()
+                    .id(("view-in-history", run.0))
+                    .text_color(colors.accent)
+                    .cursor_pointer()
+                    .hover(|style| style.underline())
+                    .child("view in history")
+                    .on_click(move |_, _, cx| {
+                        let _ = reveal.update(cx, |_, cx| cx.emit(ThreadEvent::RevealRun(run.0)));
+                    }),
+            )
+            .child(div().flex_1())
+            .map(|this| {
+                if reverted {
+                    this.child(div().text_color(colors.text_3).child("reverted"))
+                } else {
+                    this.child(
+                        Button::new(("revert-run", run.0), "Revert run")
+                            .kind(ButtonKind::Quiet)
+                            .on_click(move |_, _, cx| {
+                                let _ = thread.update(cx, |agent, cx| agent.revert_run(run.0, cx));
+                            }),
+                    )
+                }
+            })
+    }
+
+    fn weak(&self) -> WeakEntity<Self> {
+        self.weak_self.clone()
+    }
+
+    fn render_empty(&self, cx: &App) -> impl IntoElement {
+        let text = agent::claude_problem(cx).unwrap_or_else(|| {
+            "Ask Claude to change this file. You see its cursor and every change as it works."
+                .to_owned()
+        });
+        EmptyState::new(text)
+    }
+
+    fn render_header(&self, cx: &App) -> impl IntoElement {
+        let agent = self.agent.downgrade();
+        let settings = self.weak();
+        let busy = self.agent.read(cx).is_working();
+        div()
+            .flex()
+            .flex_none()
+            .justify_end()
+            .gap(metrics::SPACE_1)
+            .px(metrics::PANEL_PADDING)
+            .pb(metrics::SPACE_2)
+            .child(
+                Button::new("thread-mcp", "MCP servers")
+                    .kind(ButtonKind::Quiet)
+                    .on_click(move |_, _, cx| {
+                        let _ = settings.update(cx, |_, cx| cx.emit(ThreadEvent::OpenMcpSettings));
+                    }),
+            )
+            .child(
+                Button::new("thread-new", "New conversation")
+                    .kind(ButtonKind::Quiet)
+                    .disabled(busy)
+                    .on_click(move |_, _, cx| {
+                        let _ = agent.update(cx, |agent, cx| agent.new_conversation(cx));
+                    }),
+            )
+    }
+}
+
+/// Time of day in mono, `12:04`.
+fn clock(time: u64) -> SharedString {
+    chrono::Local
+        .timestamp_millis_opt(time as i64)
+        .single()
+        .map(|time| time.format("%H:%M").to_string())
+        .unwrap_or_default()
+        .into()
 }
 
 impl Render for ThreadPanel {
@@ -164,11 +379,14 @@ impl Render for ThreadPanel {
         let focused = self.composer.read(cx).is_focused(window);
         let empty = self.composer.read(cx).text().trim().is_empty();
         let messages: Vec<_> = self
-            .messages
+            .agent
+            .read(cx)
+            .messages()
             .iter()
             .enumerate()
             .map(|(index, message)| self.render_message(index, message, cx).into_any_element())
             .collect();
+        let has_messages = !messages.is_empty();
         let entity = cx.entity();
         div()
             .id("thread")
@@ -176,20 +394,25 @@ impl Render for ThreadPanel {
             .size_full()
             .flex()
             .flex_col()
-            .child(
-                div().flex_1().min_h_0().child(
-                    ScrollArea::new("thread-scroll")
-                        .track_scroll(&self.scroll)
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(metrics::SPACE_4)
-                                .pb(metrics::SPACE_3)
-                                .children(messages),
-                        ),
-                ),
-            )
+            .when(has_messages, |this| this.child(self.render_header(cx)))
+            .child(div().flex_1().min_h_0().map(|this| {
+                if has_messages {
+                    this.child(
+                        ScrollArea::new("thread-scroll")
+                            .track_scroll(&self.scroll)
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(metrics::SPACE_4)
+                                    .pb(metrics::SPACE_3)
+                                    .children(messages),
+                            ),
+                    )
+                } else {
+                    this.child(self.render_empty(cx))
+                }
+            }))
             .child(
                 div()
                     .flex_none()

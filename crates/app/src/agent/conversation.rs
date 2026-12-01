@@ -101,7 +101,10 @@ impl Conversation {
             fs::rename(&temporary, &path)
         })();
         if let Err(error) = result {
-            eprintln!("misketch: could not save the thread to {}: {error}", path.display());
+            eprintln!(
+                "misketch: could not save the thread to {}: {error}",
+                path.display()
+            );
         }
     }
 }

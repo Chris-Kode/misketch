@@ -23,17 +23,13 @@ pub struct CommandInfo {
     pub enabled: bool,
 }
 
-/// Where commands come from and where they go: the editor's command registry
-/// and the agent.
+/// Where commands come from and where they go: the editor's command registry.
 pub trait CommandSource {
     /// Every command, in a stable order.
     fn commands(&self, cx: &App) -> Vec<CommandInfo>;
 
     /// Runs the command `id` as the person.
     fn run(&self, id: &str, window: &mut Window, cx: &mut App);
-
-    /// Sends a plain-language request to the agent ("Ask Claude").
-    fn ask_agent(&self, request: &str, window: &mut Window, cx: &mut App);
 }
 
 /// Identifies a layer across updates.
@@ -126,20 +122,6 @@ pub enum HistoryItem {
         /// Its entries, oldest first.
         entries: Vec<HistoryEntry>,
     },
-}
-
-/// One message in the file thread (DESIGN.md §7.4): a left-aligned row
-/// starting with the avatar and name, never a bubble.
-#[derive(Clone, Debug)]
-pub struct ThreadMessage {
-    /// Who wrote it.
-    pub author: Actor,
-    /// Time, preformatted (`12:04`).
-    pub time: SharedString,
-    /// The message text.
-    pub text: SharedString,
-    /// For messages that changed the file: the number of changes.
-    pub changes: Option<usize>,
 }
 
 /// A value shown in an inspector field.

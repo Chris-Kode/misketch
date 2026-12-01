@@ -12,7 +12,7 @@ use crate::{
     icons::Icon,
     seams::{
         CommandInfo, CommandSource, HistoryEntry, HistoryItem, InspectorField, InspectorPaint,
-        InspectorSection, InspectorValue, Layer, Presence, SectionAction, ThreadMessage,
+        InspectorSection, InspectorValue, Layer, Presence, SectionAction,
     },
     toolbar::Tool,
 };
@@ -120,10 +120,6 @@ impl CommandSource for PlaceholderCommands {
 
     fn run(&self, id: &str, _: &mut Window, _: &mut App) {
         eprintln!("misketch: run {id} (no editor yet)");
-    }
-
-    fn ask_agent(&self, request: &str, _: &mut Window, _: &mut App) {
-        eprintln!("misketch: ask Claude \"{request}\" (no agent yet)");
     }
 }
 
@@ -253,31 +249,6 @@ pub fn history() -> Vec<HistoryItem> {
         },
         HistoryItem::Entry(entry(&ana, "Set fill", "12:01")),
         HistoryItem::Entry(entry(&ana, "Move", "12:03")),
-    ]
-}
-
-/// A short exchange in the file thread.
-pub fn thread() -> Vec<ThreadMessage> {
-    vec![
-        ThreadMessage {
-            author: you(),
-            time: "11:58".into(),
-            text: "Name the layers in Hero after what they show.".into(),
-            changes: None,
-        },
-        ThreadMessage {
-            author: claude(),
-            time: "11:58".into(),
-            text: "Renamed 4 layers in Hero. The image has no alt text, so I named it Hero image."
-                .into(),
-            changes: Some(4),
-        },
-        ThreadMessage {
-            author: you(),
-            time: "12:04".into(),
-            text: "Make the call to action match the header button.".into(),
-            changes: None,
-        },
     ]
 }
 

@@ -9,6 +9,7 @@
 
 mod context;
 mod conversation;
+mod mcp_settings;
 mod remote;
 
 use std::collections::{HashMap, VecDeque};
@@ -16,7 +17,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui::{App, AppContext, Context, Entity, EntityId, Global, Subscription, Task, WeakEntity};
+use gpui::{
+    App, AppContext, BorrowAppContext, Context, Entity, EntityId, Global, Subscription, Task,
+    WeakEntity,
+};
 use misketch_agent::{
     ClaudeCode, EditorTools, Event, McpServerStatus, Session as ClaudeSession, SessionOptions,
     ToolServer, TurnOutcome, TurnSummary,
@@ -24,8 +28,9 @@ use misketch_agent::{
 use misketch_editor::{ActorId, RunId, RunOutcome, Status};
 use serde_json::json;
 
-pub use conversation::{Author, Message};
 use conversation::Conversation;
+pub use conversation::{Author, Message};
+pub use mcp_settings::dialog as mcp_settings_dialog;
 
 use crate::session::{RemoteEditor, Session};
 
@@ -94,7 +99,10 @@ impl Agent {
     /// Code and the tool server.
     pub fn for_session(session: &Entity<Session>, cx: &mut App) -> Entity<Agent> {
         let key = session.entity_id();
-        if let Some(agent) = cx.try_global::<Agents>().and_then(|agents| agents.0.get(&key)) {
+        if let Some(agent) = cx
+            .try_global::<Agents>()
+            .and_then(|agents| agents.0.get(&key))
+        {
             return agent.clone();
         }
         let agent = cx.new(|cx| Agent::new(session, cx));
@@ -116,7 +124,9 @@ impl Agent {
         if request.is_empty() {
             return;
         }
-        self.conversation.messages.push(Message::new(Author::You, request));
+        self.conversation
+            .messages
+            .push(Message::new(Author::You, request));
         self.save();
         self.waiting.push_back(request.to_owned());
         self.start_next_turn(cx);
@@ -181,7 +191,9 @@ impl Agent {
     /// behind it are dropped. The run ends as `stopped`.
     pub fn stop(&mut self, cx: &mut Context<Self>) {
         self.waiting.clear();
-        let Some(turn) = self.turn.as_mut() else { return };
+        let Some(turn) = self.turn.as_mut() else {
+            return;
+        };
         turn.stopping = true;
         match &self.live {
             Some(live) => live.session.interrupt(),
@@ -276,11 +288,17 @@ impl Agent {
             cx.notify();
             return;
         };
-        let Some(request) = self.waiting.pop_front() else { return };
-        let Some(session) = self.session.upgrade() else { return };
+        let Some(request) = self.waiting.pop_front() else {
+            return;
+        };
+        let Some(session) = self.session.upgrade() else {
+            return;
+        };
 
         let view = context::describe_view(session.read(cx).editor());
-        self.conversation.messages.push(Message::new(Author::Claude, ""));
+        self.conversation
+            .messages
+            .push(Message::new(Author::Claude, ""));
         self.turn = Some(Turn {
             request: request.clone(),
             run: None,
@@ -322,7 +340,9 @@ impl Agent {
         cx.spawn(async move |agent, cx| {
             let started = begin.await;
             let _ = agent.update(cx, |agent, cx| {
-                let Some(turn) = agent.turn.as_mut() else { return };
+                let Some(turn) = agent.turn.as_mut() else {
+                    return;
+                };
                 if let Some((actor, run)) = started {
                     turn.actor = Some(actor);
                     turn.run = run;
@@ -331,7 +351,10 @@ impl Agent {
                 let sent = agent.live.as_ref().map(|live| live.session.send(&message));
                 if !matches!(sent, Some(Ok(()))) {
                     agent.finish_turn(
-                        TurnEnd::Stopped(Some("Claude Code stopped before the message reached it. Send it again.".into())),
+                        TurnEnd::Stopped(Some(
+                            "Claude Code stopped before the message reached it. Send it again."
+                                .into(),
+                        )),
                         cx,
                     );
                 }
@@ -341,21 +364,31 @@ impl Agent {
         cx.notify();
     }
 
-    fn start_claude(&mut self, claude: &ClaudeCode, endpoint: misketch_agent::HttpEndpoint, cx: &mut Context<Self>) {
+    fn start_claude(
+        &mut self,
+        claude: &ClaudeCode,
+        endpoint: misketch_agent::HttpEndpoint,
+        cx: &mut Context<Self>,
+    ) {
         let mut options = SessionOptions::new(self.project_folder.clone(), endpoint);
         options.resume = self.conversation.claude_session.clone();
         let resumed = options.resume.is_some();
         let session = match claude.start(&options) {
             Ok(session) => Arc::new(session),
             Err(error) => {
-                self.conversation.messages.push(Message::problem(error.to_string()));
+                self.conversation
+                    .messages
+                    .push(Message::problem(error.to_string()));
                 return;
             }
         };
         let events = session.events();
         let pump = cx.spawn(async move |agent, cx| {
             while let Some(event) = events.next().await {
-                if agent.update(cx, |agent, cx| agent.on_event(event, cx)).is_err() {
+                if agent
+                    .update(cx, |agent, cx| agent.on_event(event, cx))
+                    .is_err()
+                {
                     break;
                 }
             }
@@ -391,7 +424,10 @@ impl Agent {
                         "MCP server {names} did not connect, so its tools are missing from this conversation. Check it in MCP servers."
                     ));
                     // The notice goes before the reply being written.
-                    let at = self.turn.as_ref().map_or(self.conversation.messages.len(), |turn| turn.reply);
+                    let at = self
+                        .turn
+                        .as_ref()
+                        .map_or(self.conversation.messages.len(), |turn| turn.reply);
                     self.conversation.messages.insert(at, notice);
                     if let Some(turn) = self.turn.as_mut() {
                         turn.reply += 1;
@@ -436,7 +472,10 @@ impl Agent {
     }
 
     fn turn_finished(&mut self, summary: TurnSummary, cx: &mut Context<Self>) {
-        let resume_failed = self.live.as_ref().is_some_and(|live| live.resumed && !live.started);
+        let resume_failed = self
+            .live
+            .as_ref()
+            .is_some_and(|live| live.resumed && !live.started);
         if resume_failed && matches!(summary.outcome, TurnOutcome::Failed { .. }) {
             // The saved conversation is gone from Claude Code (cleared, or a
             // different machine): start a new one and send the request again.
@@ -447,9 +486,12 @@ impl Agent {
             TurnOutcome::Success => TurnEnd::Done,
             TurnOutcome::Interrupted => TurnEnd::Stopped(None),
             TurnOutcome::MaxTurns => TurnEnd::Stopped(Some(
-                "Claude reached its turn limit before finishing. Send a follow-up to continue.".into(),
+                "Claude reached its turn limit before finishing. Send a follow-up to continue."
+                    .into(),
             )),
-            TurnOutcome::Failed { reason } => TurnEnd::Stopped(Some(format!("Claude stopped: {reason}"))),
+            TurnOutcome::Failed { reason } => {
+                TurnEnd::Stopped(Some(format!("Claude stopped: {reason}")))
+            }
         };
         if let (TurnEnd::Done, Some(turn)) = (&end, &self.turn)
             && let Some(reply) = self.conversation.messages.get_mut(turn.reply)
@@ -461,7 +503,10 @@ impl Agent {
     }
 
     fn claude_exited(&mut self, code: Option<i32>, stderr: String, cx: &mut Context<Self>) {
-        let resume_failed = self.live.as_ref().is_some_and(|live| live.resumed && !live.started);
+        let resume_failed = self
+            .live
+            .as_ref()
+            .is_some_and(|live| live.resumed && !live.started);
         self.live = None;
         if self.turn.is_none() {
             return;
@@ -475,7 +520,9 @@ impl Agent {
         let message = if detail.is_empty() {
             format!("Claude Code exited with {code}. Send the message again to restart it.")
         } else {
-            format!("Claude Code exited with {code}: {detail}. Send the message again to restart it.")
+            format!(
+                "Claude Code exited with {code}: {detail}. Send the message again to restart it."
+            )
         };
         self.finish_turn(TurnEnd::Stopped(Some(message)), cx);
     }
@@ -493,7 +540,9 @@ impl Agent {
             if let Some(actor) = turn.actor {
                 let remote = self.remote.clone();
                 cx.background_executor()
-                    .spawn(async move { remote.call(move |editor| editor.end_run(actor, RunOutcome::Stopped)) })
+                    .spawn(async move {
+                        remote.call(move |editor| editor.end_run(actor, RunOutcome::Stopped))
+                    })
                     .detach();
             }
         }
@@ -509,7 +558,9 @@ impl Agent {
             TurnEnd::Stopped(problem) => (RunOutcome::Stopped, problem),
         };
         let reply = self.conversation.messages.get_mut(turn.reply);
-        let asks_question = reply.as_ref().is_some_and(|reply| reply.text.trim_end().ends_with('?'));
+        let asks_question = reply
+            .as_ref()
+            .is_some_and(|reply| reply.text.trim_end().ends_with('?'));
         if let Some(reply) = reply {
             reply.run = turn.run.map(|run| run.0);
             if reply.text.trim().is_empty() {
@@ -529,7 +580,9 @@ impl Agent {
                 _ => self.conversation.messages.push(Message::problem(problem)),
             }
         }
-        self.conversation.messages.retain(|message| !message.text.is_empty());
+        self.conversation
+            .messages
+            .retain(|message| !message.text.is_empty());
         self.save();
 
         if let (Some(actor), Some(run)) = (turn.actor, turn.run) {
@@ -563,8 +616,15 @@ impl Agent {
         cx.notify();
     }
 
-    fn run_as_person(&mut self, id: &'static str, arguments: serde_json::Value, cx: &mut Context<Self>) {
-        let Some(session) = self.session.upgrade() else { return };
+    fn run_as_person(
+        &mut self,
+        id: &'static str,
+        arguments: serde_json::Value,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(session) = self.session.upgrade() else {
+            return;
+        };
         session.update(cx, |session, cx| {
             if let Err(error) = session.run_json(id, arguments, cx) {
                 eprintln!("misketch: {id} failed: {error}");
@@ -622,7 +682,9 @@ fn install_double_escape(cx: &mut App) {
     cx.set_global(DoubleEscape(subscription));
 }
 
-struct DoubleEscape(#[expect(dead_code, reason = "kept alive for the app's lifetime")] Subscription);
+struct DoubleEscape(
+    #[expect(dead_code, reason = "kept alive for the app's lifetime")] Subscription,
+);
 
 impl Global for DoubleEscape {}
 
@@ -646,14 +708,17 @@ impl Discovery {
             .spawn(async { ClaudeCode::find().map_err(|error| error.to_string()) });
         cx.spawn(async move |cx| {
             let result = find.await;
-            let _ = cx.update(|cx| cx.default_global::<Discovery>().result = Some(result));
+            cx.update(|cx| {
+                cx.update_global::<Discovery, _>(|discovery, _| discovery.result = Some(result))
+            });
         })
         .detach();
     }
 
     /// Claude Code, why it cannot be used, or `None` while still looking.
     fn result(cx: &App) -> Option<Result<ClaudeCode, String>> {
-        cx.try_global::<Discovery>().and_then(|discovery| discovery.result.clone())
+        cx.try_global::<Discovery>()
+            .and_then(|discovery| discovery.result.clone())
     }
 }
 
