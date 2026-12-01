@@ -7,6 +7,8 @@ use kurbo::{Affine, Rect};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::derived::DerivedGeometry;
+use crate::layout::{self, Touch};
 use crate::{Node, NodeId, NodeKind, NodePatch};
 
 /// Why a set of nodes could not be assembled into a [`Document`].
@@ -37,6 +39,10 @@ pub struct Document {
     nodes: HashMap<NodeId, Arc<Node>>,
     root: NodeId,
     next_id: u64,
+    /// Outlines, bounds and hit-testing indexes derived from `nodes`. Shared
+    /// by clones and validated against node identity, so edits never need
+    /// to invalidate it.
+    derived: DerivedGeometry,
 }
 
 impl Default for Document {
@@ -53,6 +59,7 @@ impl Document {
             nodes: HashMap::new(),
             root,
             next_id: 1,
+            derived: DerivedGeometry::default(),
         };
         let mut root_node = Node::new(NodeKind::Document);
         root_node.id = root;
@@ -126,6 +133,7 @@ impl Document {
             nodes,
             root,
             next_id,
+            derived: DerivedGeometry::default(),
         })
     }
 
@@ -231,6 +239,7 @@ impl Document {
             document: self,
             ops: Vec::new(),
             inverse: Vec::new(),
+            touches: Vec::new(),
         }
     }
 
@@ -251,6 +260,23 @@ impl Document {
     /// redoes the original. Parts that no longer apply are skipped.
     pub fn revert(&mut self, change: &Change) -> Change {
         self.apply(&change.inverse)
+    }
+
+    /// The shared allocation holding a node. Its address identifies this
+    /// version of the node: edits replace the allocation.
+    pub(crate) fn node_arc(&self, id: NodeId) -> Option<&Arc<Node>> {
+        self.nodes.get(&id)
+    }
+
+    /// The cache of geometry derived from this document's nodes.
+    pub(crate) fn derived(&self) -> &DerivedGeometry {
+        &self.derived
+    }
+
+    /// A marker of the current state of every node, for caches that depend
+    /// on the whole tree.
+    pub(crate) fn version(&self) -> DocumentVersion {
+        DocumentVersion(self.nodes.clone())
     }
 
     fn node_mut(&mut self, id: NodeId) -> Option<&mut Node> {
@@ -368,6 +394,19 @@ impl Document {
     }
 }
 
+/// The state of a document's nodes at one moment, from
+/// [`Document::version`]. Holding it keeps that state alive, so any later
+/// edit copies the node map and the two can no longer compare equal.
+#[derive(Clone)]
+pub(crate) struct DocumentVersion(HashMap<NodeId, Arc<Node>>);
+
+impl DocumentVersion {
+    /// Whether `document`'s nodes are exactly those of this version.
+    pub(crate) fn is_current(&self, document: &Document) -> bool {
+        self.0.ptr_eq(&document.nodes)
+    }
+}
+
 /// One primitive, reversible operation on the document tree. Every edit, however
 /// large, is recorded as a list of these.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -457,6 +496,8 @@ pub struct Edit<'a> {
     document: &'a mut Document,
     ops: Vec<Op>,
     inverse: Vec<Op>,
+    /// What the recorded operations touched, for settling derived layout.
+    touches: Vec<Touch>,
 }
 
 impl Deref for Edit<'_> {
@@ -537,7 +578,23 @@ impl Edit<'_> {
     }
 
     /// Ends the edit and returns the record of what changed.
+    ///
+    /// Derived layout (auto layout, group bounds, text auto-resize, layout
+    /// sizing rules) is settled first, and the operations that settling
+    /// performs are part of the returned change, so reverting it restores the
+    /// derived values exactly.
     pub fn finish(mut self) -> Change {
+        // Replay ([`Document::apply`], [`Document::revert`]) ends here too.
+        // Every state a change leads to was settled when it was recorded, and
+        // settling is deterministic and writes nothing that is already within
+        // tolerance, so replaying a change (or its inverse) onto the state it
+        // was recorded against settles to no further operations: undo → redo
+        // → undo round trips record exactly the original operations. Only when
+        // replay meets a document that others have changed since does settling
+        // add operations, and those are recorded in the replayed change, so
+        // reverting *that* stays exact as well.
+        let touches = std::mem::take(&mut self.touches);
+        layout::settle(&mut self, touches);
         self.inverse.reverse();
         Change {
             ops: self.ops,
@@ -546,8 +603,10 @@ impl Edit<'_> {
     }
 
     fn record(&mut self, op: Op) -> bool {
+        let old_parent = self.document.parent(op.node_id());
         match self.document.apply_op(&op, &mut self.inverse) {
             Some(applied) => {
+                self.touches.push(Touch::new(&applied, old_parent));
                 self.ops.push(applied);
                 true
             }

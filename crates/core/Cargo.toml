@@ -7,12 +7,16 @@ publish.workspace = true
 
 [dependencies]
 blake3 = "1"
+cosmic-text = "0.19"
 imbl.workspace = true
 kurbo.workspace = true
+linesweeper = "0.5"
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+swash = "0.2"
 thiserror.workspace = true
+unicode-segmentation = "1"
 
 [lints]
 workspace = true

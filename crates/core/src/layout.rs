@@ -98,7 +98,8 @@ impl Padding {
 pub struct AutoLayout {
     /// Flow direction, or none.
     pub mode: LayoutMode,
-    /// Wrap children onto new lines when they run out of room.
+    /// Horizontal containers with a fixed width only: wrap children onto new
+    /// lines when they run out of room, as Figma does. Ignored otherwise.
     #[serde(skip_serializing_if = "is_default")]
     pub wrap: bool,
     /// Space between adjacent children along the direction, in pixels.
@@ -109,13 +110,16 @@ pub struct AutoLayout {
     /// Space between the container's edges and its children.
     #[serde(skip_serializing_if = "is_default")]
     pub padding: Padding,
-    /// Distribution of children along the direction.
+    /// Distribution of children along the direction. With wrapping it
+    /// applies to each line.
     #[serde(skip_serializing_if = "is_default")]
     pub primary_align: PrimaryAlign,
-    /// Alignment of children across the direction.
+    /// Alignment of children across the direction. With wrapping it aligns
+    /// the block of lines in the container and the children in each line.
     #[serde(skip_serializing_if = "is_default")]
     pub cross_align: CrossAlign,
-    /// Count the container's stroke as part of its padding.
+    /// Count strokes in the layout: the container's own inner stroke adds to
+    /// its padding, and each child's outer stroke adds to the room it takes.
     #[serde(skip_serializing_if = "is_default")]
     pub strokes_included: bool,
     /// Draw the first child on top instead of the last.
@@ -124,6 +128,11 @@ pub struct AutoLayout {
 }
 
 /// How a layer's width or height is decided.
+///
+/// The document keeps these consistent when it settles an edit: `Hug`
+/// applies only to auto layout containers and text (for text it mirrors
+/// [`crate::TextAutoResize`]), `Fill` only inside an auto layout parent, and
+/// groups are always `Fixed` because their box follows their children.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Sizing {
@@ -216,3 +225,11 @@ pub struct Guide {
     /// Offset along that axis, in pixels.
     pub position: f64,
 }
+
+mod auto_layout;
+mod flow;
+mod resize;
+mod settle;
+mod solver;
+
+pub(crate) use settle::{Touch, settle};
