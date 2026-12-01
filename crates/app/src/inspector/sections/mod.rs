@@ -8,6 +8,7 @@ mod color_row;
 mod component_properties;
 mod components;
 mod constraints;
+mod effect_kinds;
 mod effects;
 mod export;
 mod fill;

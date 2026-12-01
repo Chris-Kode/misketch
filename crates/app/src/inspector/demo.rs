@@ -501,6 +501,23 @@ fn critic(
             ));
             if subject == "grid-child" { tile } else { grid }
         }
+        "effects" => {
+            let rectangle = key("rectangle");
+            for effect in [
+                json!({ "type": "layer_blur", "radius": 12, "visible": true,
+                        "progressive": { "start": [0.5, 0.0], "end": [0.5, 1.0], "start_radius": 0 } }),
+                json!({ "type": "noise", "mode": "duo", "size": 2, "density": 0.4, "opacity": 1, "visible": true }),
+                json!({ "type": "texture", "size": 6, "radius": 3, "clip_to_shape": true, "visible": true }),
+                json!({ "type": "glass", "light_intensity": 0.6, "depth": 12, "dispersion": 0.2, "frost": 4, "visible": true }),
+            ] {
+                report(session.run_json(
+                    "effect.add",
+                    json!({ "layers": [rectangle], "effect": effect }),
+                    cx,
+                ));
+            }
+            rectangle
+        }
         "image" => {
             let rectangle = key("rectangle");
             if let Ok(path) = std::env::var("MISKETCH_INSPECTOR_DEMO_IMAGE")
