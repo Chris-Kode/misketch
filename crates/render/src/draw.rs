@@ -2,6 +2,9 @@
 //! stacked paints, layer opacity and blend modes with isolation, clipping,
 //! masks and effects.
 
+use std::cell::Cell;
+use std::collections::HashSet;
+
 use kurbo::{Affine, Rect, Vec2};
 use misketch_core::{
     BlendMode, Document, Effect, MaskKind, Node, NodeId, NodeKind, PaintKind, Shadow, StrokeCap,
@@ -97,16 +100,103 @@ pub(crate) struct Painter<'a> {
     pub images: &'a ImageCache,
     /// Device pixels per page pixel.
     pub zoom: f64,
+    /// Draw only one side of lifted layers; `None` draws everything.
+    split: Option<&'a Split>,
+    /// Whether drawing has reached the lifted layers.
+    passed: Cell<bool>,
+}
+
+/// Divides a page into what is drawn beneath a set of lifted sibling layers
+/// and what is drawn above them, leaving the lifted layers out. Drawing
+/// the beneath part, then the lifted layers, then the above part gives the
+/// same pixels as drawing the page, provided the lifted layers' ancestors
+/// draw straight onto the page (no layers of their own; see
+/// [`Painter::draws_directly`]).
+pub(crate) struct Split {
+    /// The lifted layers.
+    pub lifted: HashSet<NodeId>,
+    /// Their parent and its ancestors, which are always traversed.
+    pub path: HashSet<NodeId>,
+    /// The part to draw.
+    pub side: Side,
+}
+
+/// One part of a [`Split`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Side {
+    /// Everything drawn before the first lifted layer, background included.
+    Beneath,
+    /// Everything drawn after the first lifted layer, except lifted layers.
+    Above,
+}
+
+impl<'a> Painter<'a> {
+    /// A painter for one snapshot at `zoom` device pixels per page pixel.
+    pub(crate) fn new(
+        document: &'a Document,
+        scene: &'a Scene,
+        images: &'a ImageCache,
+        zoom: f64,
+    ) -> Self {
+        Self {
+            document,
+            scene,
+            images,
+            zoom,
+            split: None,
+            passed: Cell::new(false),
+        }
+    }
+
+    /// The same painter drawing only one side of `split`.
+    pub(crate) fn split(self, split: &'a Split) -> Self {
+        Self {
+            split: Some(split),
+            ..self
+        }
+    }
 }
 
 impl Painter<'_> {
-    /// Draws a page's layers, over its background color when asked.
+    /// Draws a page's layers.
     pub(crate) fn draw_page(&self, page: NodeId, page_to_device: Affine, surface: &mut Surface) {
+        self.passed.set(false);
         self.draw_children(page, page_to_device, surface, None);
+    }
+
+    /// Whether what is reached now is drawn under the current split.
+    fn drawing(&self) -> bool {
+        match self.split.map(|split| split.side) {
+            None => true,
+            Some(Side::Beneath) => !self.passed.get(),
+            Some(Side::Above) => self.passed.get(),
+        }
+    }
+
+    /// Whether the node is an ancestor of lifted layers in a split.
+    fn on_path(&self, id: NodeId) -> bool {
+        self.split.is_some_and(|split| split.path.contains(&id))
+    }
+
+    /// Whether a node draws straight onto what is beneath it (no layer of
+    /// its own), so a split through its children stays exact.
+    pub(crate) fn draws_directly(&self, id: NodeId) -> bool {
+        match (self.document.node(id), self.scene.get(id)) {
+            (Some(node), Some(entry)) => {
+                node.visible
+                    && node.opacity > 0.0
+                    && node.kind != NodeKind::Boolean
+                    && !self.needs_layer(id, node, &entry.shape)
+            }
+            _ => false,
+        }
     }
 
     /// Fills the surface with the page's canvas color (its first fill).
     pub(crate) fn draw_background(&self, page: NodeId, surface: &mut Surface) {
+        if self.split.is_some_and(|split| split.side == Side::Above) {
+            return;
+        }
         if let Some(color) = page_background(self.document, page) {
             surface.pixmap.fill(skia_color(color, 1.0));
         }
@@ -136,6 +226,22 @@ impl Painter<'_> {
         let (Some(node), Some(entry)) = (self.document.node(id), self.scene.get(id)) else {
             return;
         };
+        if let Some(split) = self.split {
+            if split.lifted.contains(&id) {
+                self.passed.set(true);
+                return;
+            }
+            if split.path.contains(&id) {
+                // Ancestors of the lifted layers draw directly (checked when
+                // lifting); their children decide the side.
+                let to_device = parent_to_device * node.transform;
+                self.draw_content(id, node, entry, to_device, surface, clip, node.opacity);
+                return;
+            }
+            if !self.drawing() {
+                return;
+            }
+        }
         if !node.visible || node.opacity <= 0.0 || node.kind == NodeKind::Slice {
             return;
         }
@@ -229,7 +335,12 @@ impl Painter<'_> {
             .bounds
             .and_then(|bounds| round_out(to_device.transform_rect_bbox(bounds)))
             .and_then(|rect| surface.local_area(rect));
-        let Some(area) = area else {
+        let on_path = self.on_path(id);
+        let Some(area) = area.or_else(|| {
+            on_path
+                .then(|| surface.local_area(surface.rect()))
+                .flatten()
+        }) else {
             return;
         };
         let placement = Placement {
@@ -265,7 +376,7 @@ impl Painter<'_> {
                 );
             }
             self.draw_color_glyphs(shape, to_device, surface, clip, opacity);
-        } else if let Some(path) = &shape.path {
+        } else if let Some(path) = shape.path.as_ref().filter(|_| self.drawing()) {
             let rule = to_skia_fill_rule(shape.fill_rule);
             self.paint_with(
                 surface,
@@ -300,7 +411,9 @@ impl Painter<'_> {
             }
         }
 
-        self.draw_stroke(node, shape, placement, surface, clip, opacity);
+        if self.drawing() {
+            self.draw_stroke(node, shape, placement, surface, clip, opacity);
+        }
     }
 
     fn draw_stroke(
@@ -499,7 +612,7 @@ impl Painter<'_> {
         let mut index = 0;
         while index < children.len() {
             let child = children[index];
-            if let Some(kind) = mask_of(child) {
+            if let Some(kind) = mask_of(child).filter(|_| self.drawing()) {
                 let end = children[index + 1..]
                     .iter()
                     .position(|sibling| mask_of(*sibling).is_some())
@@ -956,6 +1069,10 @@ fn composite(
 
 /// Composites `source` onto `target` (same size, same place).
 fn composite_pixmap(target: &mut Pixmap, source: &Pixmap, blend: BlendMode) {
+    if matches!(blend, BlendMode::Normal | BlendMode::PassThrough) {
+        over(target, source, (0, 0), None);
+        return;
+    }
     if blend == BlendMode::PlusDarker {
         plus_darker(target, source);
         return;
@@ -985,4 +1102,50 @@ fn colorize(alpha: &[u8], width: u32, height: u32, shadow: &Shadow) -> Pixmap {
 fn mul_u8(a: u8, b: u8) -> u8 {
     let product = u16::from(a) * u16::from(b) + 128;
     ((product + (product >> 8)) >> 8) as u8
+}
+
+/// Composites premultiplied `source` over `target`, with the source's
+/// top-left corner at `offset` in the target, keeping only what `coverage`
+/// (the target's size) lets through. Written out because it runs for every
+/// tile of a gesture and the general pipeline is several times slower.
+pub(crate) fn over(
+    target: &mut Pixmap,
+    source: &Pixmap,
+    offset: (i32, i32),
+    coverage: Option<&Mask>,
+) {
+    let (target_width, target_height) = (target.width() as i32, target.height() as i32);
+    let (source_width, source_height) = (source.width() as i32, source.height() as i32);
+    let (x0, y0) = (offset.0.max(0), offset.1.max(0));
+    let x1 = (offset.0 + source_width).min(target_width);
+    let y1 = (offset.1 + source_height).min(target_height);
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    let source_data = source.data();
+    let coverage = coverage.map(Mask::data);
+    let target_data = target.data_mut();
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let from = (((y - offset.1) * source_width + (x - offset.0)) * 4) as usize;
+            let at = (y * target_width + x) as usize;
+            let amount = coverage.map_or(255, |coverage| coverage[at]);
+            let alpha = source_data[from + 3];
+            if alpha == 0 || amount == 0 {
+                continue;
+            }
+            let to = at * 4;
+            if alpha == 255 && amount == 255 {
+                target_data[to..to + 4].copy_from_slice(&source_data[from..from + 4]);
+                continue;
+            }
+            let alpha = mul_u8(alpha, amount);
+            let keep = 255 - alpha;
+            for channel in 0..4 {
+                let value = mul_u8(source_data[from + channel], amount);
+                target_data[to + channel] =
+                    value.saturating_add(mul_u8(target_data[to + channel], keep));
+            }
+        }
+    }
 }
