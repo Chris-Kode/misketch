@@ -38,7 +38,7 @@ impl Image {
     /// bytes.
     pub fn to_rgba(&self) -> Vec<u8> {
         let mut straight = self.pixels.clone();
-        for pixel in straight.chunks_exact_mut(4) {
+        for pixel in straight.as_chunks_mut::<4>().0 {
             let alpha = u32::from(pixel[3]);
             if alpha != 0 && alpha != 255 {
                 for channel in &mut pixel[..3] {
