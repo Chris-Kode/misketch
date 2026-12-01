@@ -1,6 +1,6 @@
 //! The settings of the effects beyond shadows, shown in an effect's
-//! popover: a blur's progressive ramp (its start radius; the ramp's ends
-//! are dragged on the canvas), noise (grain colors, size, density),
+//! popover: a blur's progressive ramp (its start radius, and where it
+//! starts and ends as percentages of the layer's width and height), noise (grain colors, size, density),
 //! texture (size, radius, clip to shape) and glass (light, refraction,
 //! depth, dispersion, frost). Fractions show as percentages.
 
@@ -117,6 +117,8 @@ pub(super) struct EffectKinds {
     shown: Shown,
     progressive: Toggle,
     start_radius: NumberControl,
+    /// The ramp's start and end points: x, y, x, y.
+    ramp_points: [NumberControl; 4],
     ramped: bool,
     noise_mode: Choice<NoiseMode>,
     grain_size: NumberControl,
@@ -197,6 +199,16 @@ impl EffectKinds {
                 1.,
             ),
         );
+        type RampPoint = fn(&mut Effect) -> Option<&mut f64>;
+        let points: [(&'static str, RampPoint); 4] = [
+            ("X", |effect| ramp(effect).map(|ramp| &mut ramp.start[0])),
+            ("Y", |effect| ramp(effect).map(|ramp| &mut ramp.start[1])),
+            ("X", |effect| ramp(effect).map(|ramp| &mut ramp.end[0])),
+            ("Y", |effect| ramp(effect).map(|ramp| &mut ramp.end[1])),
+        ];
+        let ramp_points = points.map(|(label, part)| {
+            controls.number_in(label, "%", (0., 100.), amount(index, part, 100.))
+        });
         let grain_size = controls.number_in(
             "",
             "",
@@ -280,6 +292,7 @@ impl EffectKinds {
             shown: Shown::Nothing,
             progressive,
             start_radius,
+            ramp_points,
             ramped: false,
             noise_mode,
             grain_size,
@@ -299,6 +312,9 @@ impl EffectKinds {
     pub fn show(&mut self, inspection: &Inspection, window: &mut Window, cx: &mut App) -> bool {
         let blur = self.progressive.show(inspection);
         self.ramped = self.start_radius.show(inspection, window, cx);
+        for point in &mut self.ramp_points {
+            point.show(inspection, window, cx);
+        }
         let noise = self.noise_mode.show(inspection, cx);
         for control in [
             &mut self.grain_size,
@@ -349,7 +365,17 @@ impl EffectKinds {
             Shown::Blur => rows
                 .child(self.progressive.element("progressive-blur"))
                 .when(self.ramped, |this| {
-                    this.child(labeled("Start", self.start_radius.field(), cx))
+                    let [start_x, start_y, end_x, end_y] = &self.ramp_points;
+                    let pair = |x: &NumberControl, y: &NumberControl| {
+                        div()
+                            .flex()
+                            .gap(metrics::SPACE_1)
+                            .child(div().flex_1().min_w_0().child(x.field()))
+                            .child(div().flex_1().min_w_0().child(y.field()))
+                    };
+                    this.child(labeled("Start blur", self.start_radius.field(), cx))
+                        .child(labeled("From", pair(start_x, start_y), cx))
+                        .child(labeled("To", pair(end_x, end_y), cx))
                 }),
             Shown::Noise => {
                 let mode = self.noise_mode.value().copied();
