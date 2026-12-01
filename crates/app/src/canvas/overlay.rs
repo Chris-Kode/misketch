@@ -308,10 +308,11 @@ impl<'a> Painter<'a> {
         );
     }
 
-    fn vector_marks(&self, marks: &VectorMarks, window: &mut Window) {
+    /// A hairline along a page-space path.
+    pub fn path(&self, path: &BezPath, color: Hsla, window: &mut Window) {
         let to = |point: Point| self.projection.to_window(point);
         let mut builder = PathBuilder::stroke(metrics::HAIRLINE);
-        for element in marks.path.elements() {
+        for element in path.elements() {
             match *element {
                 PathEl::MoveTo(point) => builder.move_to(to(point)),
                 PathEl::LineTo(point) => builder.line_to(to(point)),
@@ -320,9 +321,13 @@ impl<'a> Painter<'a> {
                 PathEl::ClosePath => builder.close(),
             }
         }
-        if let Ok(path) = builder.build() {
-            window.paint_path(path, self.colors.accent);
+        if let Ok(built) = builder.build() {
+            window.paint_path(built, color);
         }
+    }
+
+    fn vector_marks(&self, marks: &VectorMarks, window: &mut Window) {
+        self.path(&marks.path, self.colors.accent, window);
         if let Some(preview) = &marks.preview {
             self.segment(preview, self.colors.accent, window);
         }

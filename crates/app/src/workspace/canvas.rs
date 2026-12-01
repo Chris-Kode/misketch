@@ -816,9 +816,14 @@ impl CanvasView {
             session.frame(&projection.render_viewport())
         });
         window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
-            self.tiles.paint(&frame, &projection, window);
-            let rule = Theme::of(cx).colors().rule;
             let options = self.view_options(cx);
+            if options.outlines {
+                let document = self.session.read(cx).editor().document();
+                crate::canvas::outlines::paint(document, &projection, window, cx);
+            } else {
+                self.tiles.paint(&frame, &projection, window);
+            }
+            let rule = Theme::of(cx).colors().rule;
             if options.pixel_grid {
                 self.grid.paint(&projection, rule, window);
             }

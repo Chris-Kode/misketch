@@ -4,7 +4,8 @@
 //! and `<layers>` small rectangles in a grid to load the canvas. With
 //! `MISKETCH_CANVAS_AGENT` set, a stand-in agent also joins and wanders
 //! over the page, reading and selecting layers, to show presence; with
-//! `MISKETCH_CANVAS_VIEW` set, rulers and layout grids start shown.
+//! `MISKETCH_CANVAS_VIEW=rulers,layout_grids,outlines` (any of the view
+//! options), those start shown.
 
 use gpui::{App, Entity};
 use serde_json::{Value, json};
@@ -109,7 +110,10 @@ pub fn populate(session: &Entity<Session>, cx: &mut App) {
         let _ = session.run_json("selection.clear", Value::Null, cx);
         let _ = session.run_json("view.zoom_to_fit", Value::Null, cx);
         if std::env::var_os("MISKETCH_CANVAS_VIEW").is_some() {
-            for option in ["rulers", "layout_grids"] {
+            for option in std::env::var("MISKETCH_CANVAS_VIEW")
+                .unwrap_or_default()
+                .split(',')
+            {
                 let _ = session.run_json(
                     "view.set_option",
                     json!({ "option": option, "enabled": true }),
