@@ -106,6 +106,7 @@ pub struct Edits {
     editing_paint: Rc<std::cell::Cell<Option<(NodeId, usize)>>>,
     color_pick: Rc<RefCell<ColorPick>>,
     play: Rc<std::cell::Cell<Option<NodeId>>>,
+    open_interaction: Rc<std::cell::Cell<Option<(NodeId, usize)>>>,
 }
 
 /// A request for a color from the canvas' eyedropper.
@@ -129,6 +130,7 @@ impl Edits {
             editing_paint: Rc::default(),
             color_pick: Rc::default(),
             play: Rc::default(),
+            open_interaction: Rc::default(),
         }
     }
 
@@ -195,6 +197,17 @@ impl Edits {
     /// Takes the pending request to present a flow, if any.
     pub fn take_play_request(&self) -> Option<NodeId> {
         self.play.take()
+    }
+
+    /// Asks the Interactions section to open the popover of interaction
+    /// `index` of `layer` once it shows that layer.
+    pub fn request_interaction(&self, layer: NodeId, index: usize) {
+        self.open_interaction.set(Some((layer, index)));
+    }
+
+    /// Takes the pending request to open an interaction's popover.
+    pub fn take_interaction_request(&self) -> Option<(NodeId, usize)> {
+        self.open_interaction.take()
     }
 
     /// The text being edited in place, if any (see [`TextRange`]).

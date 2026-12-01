@@ -4,7 +4,10 @@
 //! `prototype.set_device`; Play asks the workspace to present the flow.
 
 use gpui::{Context, Entity, IntoElement, SharedString, Subscription, Window, div, prelude::*};
-use misketch_core::{Color, prototype::Flow};
+use misketch_core::{
+    Color,
+    prototype::{Flow, device_presets},
+};
 use misketch_editor::commands::{DeviceInput, PrototypeSetDevice};
 
 use super::{color_row::ColorRow, labeled, row_with};
@@ -14,19 +17,6 @@ use crate::{
     inspector::{Edits, Inspection, Section, Write, color},
     theme::{Theme, ThemeStyled, TypeStyle, metrics},
 };
-
-/// The device presets `prototype.set_device` accepts, as (id, name). The
-/// editor matches a stored device to a preset by name.
-const DEVICES: [(&str, &str); 8] = [
-    ("iphone_16", "iPhone 16"),
-    ("iphone_16_pro_max", "iPhone 16 Pro Max"),
-    ("iphone_se", "iPhone SE"),
-    ("android_compact", "Android Compact"),
-    ("android_medium", "Android Medium"),
-    ("ipad", "iPad"),
-    ("macbook_air", "MacBook Air"),
-    ("desktop", "Desktop"),
-];
 
 /// The select's first option: each frame at its own size.
 const NO_DEVICE: &str = "No device";
@@ -61,7 +51,11 @@ pub struct PrototypeSettingsSection {
 impl PrototypeSettingsSection {
     fn device_options(custom: Option<&SharedString>) -> Vec<SharedString> {
         std::iter::once(SharedString::from(NO_DEVICE))
-            .chain(DEVICES.iter().map(|(_, name)| SharedString::from(*name)))
+            .chain(
+                device_presets()
+                    .iter()
+                    .map(|preset| SharedString::from(preset.name)),
+            )
             .chain(custom.cloned())
             .collect()
     }
@@ -77,8 +71,8 @@ impl Section for PrototypeSettingsSection {
                 let SelectEvent::Changed(index) = *event;
                 let input = match index {
                     0 => DeviceInput::Preset("none".into()),
-                    index => match DEVICES.get(index - 1) {
-                        Some((id, _)) => DeviceInput::Preset((*id).into()),
+                    index => match device_presets().get(index - 1) {
+                        Some(preset) => DeviceInput::Preset(preset.id.into()),
                         // The custom device is already the stored one.
                         None => return,
                     },
@@ -115,9 +109,9 @@ impl Section for PrototypeSettingsSection {
         let device = settings.device.as_ref().map(|device| device.name.clone());
         if self.shown_device.as_ref() != Some(&device) {
             let preset = device.as_ref().map(|name| {
-                DEVICES
+                device_presets()
                     .iter()
-                    .position(|(_, preset)| preset == name)
+                    .position(|preset| preset.name == name)
                     .map(|index| index + 1)
             });
             self.custom_device = match (&device, preset) {
@@ -127,7 +121,7 @@ impl Section for PrototypeSettingsSection {
             let selected = match preset {
                 None => 0,
                 Some(Some(index)) => index,
-                Some(None) => DEVICES.len() + 1,
+                Some(None) => device_presets().len() + 1,
             };
             let options = Self::device_options(self.custom_device.as_ref());
             self.device.update(cx, |select, cx| {

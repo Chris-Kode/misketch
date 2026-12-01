@@ -1110,6 +1110,14 @@ impl Section for InteractionsSection {
         if self.open.is_some_and(|open| open >= count) {
             self.open = None;
         }
+        // A connection chosen on the canvas opens its interaction.
+        if let Some((layer, index)) = self.edits.take_interaction_request()
+            && selection.nodes().len() == 1
+            && first.id() == layer
+            && index < count
+        {
+            self.open = Some(index);
+        }
         for detail in &self.details {
             detail.update(cx, |detail, cx| detail.show(inspection, window, cx));
         }
