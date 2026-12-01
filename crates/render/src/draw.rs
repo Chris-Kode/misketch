@@ -14,7 +14,7 @@ use tiny_skia::{IntRect, Mask, MaskType, Pixmap, PixmapPaint, Transform};
 
 use crate::effects::gaussian_blur;
 use crate::geometry::{max_scale, to_skia_fill_rule, to_skia_path, to_skia_transform};
-use crate::images::ImageCache;
+use crate::images::{ImageCache, LayerKey};
 use crate::paint::{Placement, plus_darker, skia_blend, skia_color, source};
 use crate::scene::{
     Entry, Region, Scene, Shape, blur_extent, blur_sigma, drawing_order, draws_children,
@@ -261,6 +261,15 @@ impl Painter<'_> {
             self.draw_content(id, node, entry, to_device, surface, clip, node.opacity);
             return;
         }
+        let blend = match node.blend_mode {
+            BlendMode::PassThrough => BlendMode::Normal,
+            mode => mode,
+        };
+        if let Some(layer) = self.cached_layer(id, node, entry, to_device, device_bounds) {
+            let origin = (device_bounds.x(), device_bounds.y());
+            composite(surface, &layer, origin, node.opacity, blend, clip);
+            return;
+        }
         // Effects read pixels around what is visible (blur, offset shadows),
         // so the layer extends past the surface by their reach.
         let margin = (effect_reach(node) * max_scale(to_device)).ceil() as i32 + 2;
@@ -273,11 +282,53 @@ impl Painter<'_> {
         self.draw_content(id, node, entry, to_device, &mut layer, None, 1.0);
         self.apply_effects(node, &entry.shape, to_device, &mut layer);
         self.draw_backdrop_blur(node, &entry.shape, to_device, &layer, surface, clip);
-        let blend = match node.blend_mode {
-            BlendMode::PassThrough => BlendMode::Normal,
-            mode => mode,
+        composite(
+            surface,
+            &layer.pixmap,
+            layer.origin,
+            node.opacity,
+            blend,
+            clip,
+        );
+    }
+
+    /// The whole layer of a node without children whose effects (shadows,
+    /// blurs) are worth keeping: drawn once per shape version and placement
+    /// and shared by every tile it spans. `None` when the node is not cached
+    /// and must be drawn per tile.
+    fn cached_layer(
+        &self,
+        id: NodeId,
+        node: &Node,
+        entry: &Entry,
+        to_device: Affine,
+        device_bounds: IntRect,
+    ) -> Option<std::sync::Arc<Pixmap>> {
+        const LARGEST: u64 = 4096 * 1024;
+        let effects = node.effects.iter().filter(|effect| effect.is_visible());
+        let worth_it = effects
+            .clone()
+            .any(|effect| !matches!(effect, Effect::BackgroundBlur(_)))
+            && !effects
+                .clone()
+                .any(|effect| matches!(effect, Effect::BackgroundBlur(_)))
+            && (!draws_children(node) || self.document.children(id).is_empty())
+            && u64::from(device_bounds.width()) * u64::from(device_bounds.height()) <= LARGEST;
+        if !worth_it {
+            return None;
+        }
+        let [a, b, c, d, e, f] = to_device.as_coeffs();
+        let key = LayerKey {
+            node: id,
+            version: entry.version,
+            placement: [a, b, c, d, e - e.floor(), f - f.floor()].map(f64::to_bits),
         };
-        composite(surface, &layer, node.opacity, blend, clip);
+        self.images.layer(key, || {
+            let mut layer = Surface::new(device_bounds)?;
+            self.draw_content(id, node, entry, to_device, &mut layer, None, 1.0);
+            self.apply_effects(node, &entry.shape, to_device, &mut layer);
+            Some(layer.pixmap)
+        })
     }
 
     /// Whether the node must be drawn on a layer of its own and composited:
@@ -768,7 +819,14 @@ impl Painter<'_> {
             self.draw_node(*sibling, to_device, &mut group, None);
         }
         group.pixmap.apply_mask(&mask);
-        composite(surface, &group, 1.0, BlendMode::Normal, clip);
+        composite(
+            surface,
+            &group.pixmap,
+            group.origin,
+            1.0,
+            BlendMode::Normal,
+            clip,
+        );
     }
 
     /// Fills the outlines of a node and its descendants in opaque white,
@@ -1158,15 +1216,13 @@ fn limit_mask(mask: &mut Mask, clip: Option<&Mask>, invert: bool) {
 /// an optional mask (the size of `surface`).
 fn composite(
     surface: &mut Surface,
-    layer: &Surface,
+    layer: &Pixmap,
+    origin: (i32, i32),
     opacity: f64,
     blend: BlendMode,
     clip: Option<&Mask>,
 ) {
-    let (dx, dy) = (
-        layer.origin.0 - surface.origin.0,
-        layer.origin.1 - surface.origin.1,
-    );
+    let (dx, dy) = (origin.0 - surface.origin.0, origin.1 - surface.origin.1);
     let opacity = opacity.clamp(0.0, 1.0) as f32;
     if blend == BlendMode::PlusDarker {
         let Some(mut placed) = Pixmap::new(surface.pixmap.width(), surface.pixmap.height()) else {
@@ -1176,14 +1232,7 @@ fn composite(
             opacity,
             ..Default::default()
         };
-        placed.draw_pixmap(
-            dx,
-            dy,
-            layer.pixmap.as_ref(),
-            &paint,
-            Transform::identity(),
-            clip,
-        );
+        placed.draw_pixmap(dx, dy, layer.as_ref(), &paint, Transform::identity(), clip);
         plus_darker(&mut surface.pixmap, &placed);
         return;
     }
@@ -1192,14 +1241,9 @@ fn composite(
         blend_mode: skia_blend(blend),
         quality: tiny_skia::FilterQuality::Nearest,
     };
-    surface.pixmap.draw_pixmap(
-        dx,
-        dy,
-        layer.pixmap.as_ref(),
-        &paint,
-        Transform::identity(),
-        clip,
-    );
+    surface
+        .pixmap
+        .draw_pixmap(dx, dy, layer.as_ref(), &paint, Transform::identity(), clip);
 }
 
 /// Composites `source` onto `target` (same size, same place).

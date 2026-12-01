@@ -27,6 +27,7 @@ mod grid;
 mod image;
 mod images;
 mod lift;
+mod memo;
 mod paint;
 mod scene;
 mod svg;

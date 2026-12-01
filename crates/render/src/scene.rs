@@ -307,8 +307,22 @@ impl Scene {
         // ancestors whose outline is made of their children.
         let mut reshape = BTreeSet::new();
         let mut rebound = BTreeSet::new();
+        // A layer that only moved keeps its shape (and cached drawings).
+        let mut only_moves: HashMap<NodeId, bool> = HashMap::new();
+        for op in change.ops() {
+            if let Some(id) = op.node_id() {
+                let moves =
+                    matches!(op, Op::Patch { patch, .. } if patch.fields() == ["transform"]);
+                *only_moves.entry(id).or_insert(true) &= moves;
+            }
+        }
+        let moved_only = |id: NodeId| {
+            only_moves.get(&id).copied().unwrap_or(false) && self.entries.contains_key(&id)
+        };
         for &changed in touched.iter().filter(|id| new.contains(**id)) {
-            reshape.insert(changed);
+            if !moved_only(changed) {
+                reshape.insert(changed);
+            }
             rebound.insert(changed);
             for id in new.descendants(changed) {
                 if !self.entries.contains_key(&id) {

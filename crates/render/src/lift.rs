@@ -137,6 +137,27 @@ impl Lifting {
 impl Lift {
     /// Whether a tile of `page` showing `area` (page coordinates) can be
     /// composed from the lift's rasters.
+    /// Whether the cached parts of tile `(x, y)` at `scale` are drawn, so
+    /// composing it is cheap.
+    pub(crate) fn prepared(&self, scale: f64, x: i32, y: i32) -> bool {
+        let layers = self
+            .base
+            .layers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        [Side::Beneath, Side::Above].iter().all(|side| {
+            layers
+                .get(&(*side, scale.to_bits(), x, y))
+                .is_some_and(|slot| slot.get().is_some())
+        })
+    }
+
+    /// Draws the cached parts of tile `(x, y)` at `scale` ahead of use.
+    pub(crate) fn prepare(&self, images: &ImageCache, scale: f64, x: i32, y: i32) {
+        self.base.layer(Side::Beneath, images, scale, x, y);
+        self.base.layer(Side::Above, images, scale, x, y);
+    }
+
     pub(crate) fn composes(&self, page: NodeId, area: Rect) -> bool {
         page == self.base.page
             && !self

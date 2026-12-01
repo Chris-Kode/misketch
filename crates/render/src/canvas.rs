@@ -12,7 +12,7 @@ use tiny_skia::IntRect;
 use crate::draw::{Painter, page_background};
 use crate::geometry::overlaps;
 use crate::images::ImageCache;
-use crate::lift::Lifting;
+use crate::lift::{Lift, Lifting};
 use crate::scene::{Damage, EVERYWHERE, Scene};
 use crate::{Image, Renderer, render_region};
 
@@ -138,6 +138,7 @@ impl Canvas {
                 next_id: 0,
                 lifting: Lifting::default(),
                 loading: Some(Vec::new()),
+                warm: Vec::new(),
                 shutdown: false,
             }),
             work: Condvar::new(),
@@ -299,6 +300,9 @@ struct State {
     /// While the first scene is being built: the changes that arrived
     /// meanwhile, each with the document it produced.
     loading: Option<Vec<(Document, Change)>>,
+    /// Tiles drawn normally during a lift, whose lift parts are prepared
+    /// when there is nothing more urgent, so later changes compose them.
+    warm: Vec<TileKey>,
     shutdown: bool,
 }
 
@@ -533,6 +537,38 @@ impl State {
         }
     }
 
+    /// The most urgent work: queued tiles first, then lift parts to
+    /// prepare. Marks a tile as in flight when handing it out.
+    fn next_job(&mut self) -> Option<Job> {
+        if let Some(key) = self.queue.pop_front() {
+            let snapshot = self.snapshot.clone();
+            self.in_flight.insert(key, snapshot.generation);
+            // Tiles the gesture made stale are composed from the lift;
+            // new and approximate tiles are drawn.
+            let stale = self.tiles.get(&key).is_some_and(|tile| tile.stale);
+            let lift = self
+                .lifting
+                .current()
+                .filter(|lift| stale && lift.composes(key.page, key.page_rect()))
+                .cloned();
+            return Some(Job::Draw {
+                key,
+                snapshot,
+                lift,
+            });
+        }
+        while let Some(key) = self.warm.pop() {
+            if let Some(lift) = self
+                .lifting
+                .current()
+                .filter(|lift| lift.composes(key.page, key.page_rect()))
+            {
+                return Some(Job::Prepare(lift.clone(), key));
+            }
+        }
+        None
+    }
+
     /// Drops least recently shown tiles beyond the memory budget.
     fn evict(&mut self) {
         if self.bytes <= TILE_BUDGET_BYTES {
@@ -585,6 +621,18 @@ impl State {
             self.plan();
         }
     }
+}
+
+/// Work for a tile thread.
+enum Job {
+    /// Draw a tile from a snapshot, composing it from the lift if possible.
+    Draw {
+        key: TileKey,
+        snapshot: Arc<Snapshot>,
+        lift: Option<Lift>,
+    },
+    /// Draw the lift's cached parts of a tile ahead of use.
+    Prepare(Lift, TileKey),
 }
 
 /// A finished tile.
@@ -651,24 +699,14 @@ impl Shared {
     /// A worker thread: draws queued tiles until the canvas is dropped.
     fn work(&self) {
         loop {
-            let (key, snapshot, lift) = {
+            let job = {
                 let mut state = self.lock();
                 loop {
                     if state.shutdown {
                         return;
                     }
-                    if let Some(key) = state.queue.pop_front() {
-                        let snapshot = state.snapshot.clone();
-                        state.in_flight.insert(key, snapshot.generation);
-                        // Tiles the gesture made stale are composed from
-                        // the lift; new and approximate tiles are drawn.
-                        let stale = state.tiles.get(&key).is_some_and(|tile| tile.stale);
-                        let lift = state
-                            .lifting
-                            .current()
-                            .filter(|lift| stale && lift.composes(key.page, key.page_rect()))
-                            .cloned();
-                        break (key, snapshot, lift);
+                    if let Some(job) = state.next_job() {
+                        break job;
                     }
                     state = self
                         .work
@@ -676,30 +714,49 @@ impl Shared {
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
                 }
             };
-            let drawn = lift
-                .and_then(|lift| {
-                    let (pixmap, exact) =
-                        lift.compose(&snapshot.document, &self.images, key.scale(), key.x, key.y)?;
-                    Some(Drawn {
-                        image: Image::from_pixmap(pixmap),
-                        exact,
-                    })
-                })
-                .unwrap_or_else(|| Drawn {
-                    image: self.draw(&snapshot, key),
-                    exact: true,
-                });
-            let visible = {
-                let mut state = self.lock();
-                state.finish(key, snapshot.generation, drawn);
-                state
-                    .viewport
-                    .is_some_and(|last| last.viewport.page == key.page)
-            };
-            self.work.notify_all();
-            if visible {
-                (self.on_ready)();
+            match job {
+                Job::Prepare(lift, key) => lift.prepare(&self.images, key.scale(), key.x, key.y),
+                Job::Draw {
+                    key,
+                    snapshot,
+                    lift,
+                } => self.draw_tile(key, &snapshot, lift),
             }
+        }
+    }
+
+    /// Draws a tile, composing it from the lift when its parts are ready,
+    /// and publishes it.
+    fn draw_tile(&self, key: TileKey, snapshot: &Snapshot, lift: Option<Lift>) {
+        let ready = lift
+            .as_ref()
+            .filter(|lift| lift.prepared(key.scale(), key.x, key.y));
+        let composed = ready.as_ref().and_then(|lift| {
+            let (pixmap, exact) =
+                lift.compose(&snapshot.document, &self.images, key.scale(), key.x, key.y)?;
+            Some(Drawn {
+                image: Image::from_pixmap(pixmap),
+                exact,
+            })
+        });
+        let warm = composed.is_none() && lift.is_some();
+        let drawn = composed.unwrap_or_else(|| Drawn {
+            image: self.draw(snapshot, key),
+            exact: true,
+        });
+        let visible = {
+            let mut state = self.lock();
+            state.finish(key, snapshot.generation, drawn);
+            if warm && !state.warm.contains(&key) {
+                state.warm.push(key);
+            }
+            state
+                .viewport
+                .is_some_and(|last| last.viewport.page == key.page)
+        };
+        self.work.notify_all();
+        if visible {
+            (self.on_ready)();
         }
     }
 
