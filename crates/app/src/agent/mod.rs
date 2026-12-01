@@ -250,6 +250,13 @@ impl Agent {
             cx.notify();
         });
         let session_changes = cx.observe(session, |_, _, cx| cx.notify());
+        // Globals are not dropped when the app quits, so Claude Code is
+        // stopped here; closing the window drops the agent, which stops it
+        // too.
+        let quitting = cx.on_app_quit(|agent, _| {
+            agent.live = None;
+            async {}
+        });
         let mentions = cx.subscribe(session, |agent, session, event: &SessionEvent, cx| {
             if let SessionEvent::Mentioned {
                 actor,
@@ -288,7 +295,7 @@ impl Agent {
             waiting: VecDeque::new(),
             actor: None,
             mcp_servers: Vec::new(),
-            _subscriptions: vec![discovery, session_changes, mentions],
+            _subscriptions: vec![discovery, session_changes, mentions, quitting],
         }
     }
 
@@ -438,15 +445,25 @@ impl Agent {
                     live.started = true;
                 }
                 self.conversation.claude_session = Some(info.session_id);
-                let failed: Vec<String> = info
+                // Each failing server is reported once per conversation, not
+                // every time Claude Code starts again.
+                let reported = &self.conversation.reported_servers;
+                let failing: Vec<&McpServerStatus> = info
                     .mcp_servers
                     .iter()
                     .filter(|server| !server.is_connected() && server.name != "misketch")
+                    .filter(|server| !reported.contains(&server.name))
+                    .collect();
+                let newly_reported: Vec<String> =
+                    failing.iter().map(|server| server.name.clone()).collect();
+                let failed: Vec<String> = failing
+                    .into_iter()
                     .map(|server| match &server.error {
                         Some(error) => format!("{} ({error})", server.name),
                         None => server.name.clone(),
                     })
                     .collect();
+                self.conversation.reported_servers.extend(newly_reported);
                 self.mcp_servers = info.mcp_servers;
                 if !failed.is_empty() {
                     let names = failed.join(", ");
@@ -483,14 +500,17 @@ impl Agent {
                     }
                 }
             }
-            Event::ToolStarted { .. } | Event::ToolFinished { .. } => {
-                // Blocks after a tool call start a new paragraph.
-                if let Some(turn) = &self.turn
-                    && let Some(reply) = self.conversation.messages.get_mut(turn.reply)
-                {
-                    reply.text = turn.committed.clone();
+            Event::ToolStarted { .. } => {
+                // The reply is Claude's final message: what it says after its
+                // last tool call. Remarks between calls are working notes.
+                if let Some(turn) = self.turn.as_mut() {
+                    turn.committed.clear();
+                    if let Some(reply) = self.conversation.messages.get_mut(turn.reply) {
+                        reply.text.clear();
+                    }
                 }
             }
+            Event::ToolFinished { .. } => {}
             Event::TurnFinished(summary) => self.turn_finished(summary, cx),
             Event::AuthenticationFailed { message } => {
                 match self.turn.as_mut() {

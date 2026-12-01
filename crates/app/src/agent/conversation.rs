@@ -10,6 +10,10 @@ use serde::{Deserialize, Serialize};
 /// Where the conversation is kept, inside the project's state folder.
 const FILE: &str = "agent/conversation.json";
 
+/// The answer to a request whose run was cut off by quitting.
+const STOPPED_BY_CLOSING: &str =
+    "Stopped when misketch closed. Send the request again to continue.";
+
 /// Who wrote a message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -79,6 +83,9 @@ pub struct Conversation {
     /// Messages, oldest first.
     #[serde(default)]
     pub messages: Vec<Message>,
+    /// MCP servers already reported as failing in this conversation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reported_servers: Vec<String>,
 }
 
 impl Conversation {
@@ -93,6 +100,22 @@ impl Conversation {
         conversation
             .messages
             .retain(|message| !message.text.trim().is_empty());
+        // A request whose run was cut off by quitting gets an answer that
+        // says so, instead of hanging unanswered.
+        let mut index = 0;
+        while index < conversation.messages.len() {
+            let unanswered = conversation.messages[index].author == Author::You
+                && conversation
+                    .messages
+                    .get(index + 1)
+                    .is_none_or(|next| next.author == Author::You);
+            if unanswered {
+                let mut stopped = Message::new(Author::Claude, STOPPED_BY_CLOSING);
+                stopped.time = conversation.messages[index].time;
+                conversation.messages.insert(index + 1, stopped);
+            }
+            index += 1;
+        }
         conversation
     }
 

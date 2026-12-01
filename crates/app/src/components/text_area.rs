@@ -101,7 +101,7 @@ impl Layout {
             if position.y < y + height || last {
                 let local = point(
                     position.x.max(px(0.)),
-                    (position.y - y).clamp(px(0.), height - px(1.)),
+                    (position.y - y).clamp(px(0.), height - metrics::HAIRLINE),
                 );
                 let index = match line.closest_index_for_position(local, self.line_height) {
                     Ok(index) | Err(index) => index,
@@ -696,18 +696,18 @@ impl TextBlock {
     }
 }
 
-/// Shapes `text` wrapped at `width` into hard lines with their start
+/// Shapes `text` wrapped at `width` (unwrapped for `None`) into hard lines with their start
 /// offsets.
 fn shape(
     text: SharedString,
     runs: &[TextRun],
-    width: Pixels,
+    width: Option<Pixels>,
     window: &Window,
 ) -> Vec<(usize, WrappedLine)> {
     let font_size = window.text_style().font_size.to_pixels(window.rem_size());
     let lines = window
         .text_system()
-        .shape_text(text, font_size, runs, Some(width), None)
+        .shape_text(text, font_size, runs, width, None)
         .map(|lines| lines.into_vec())
         .unwrap_or_default();
     let mut start = 0;
@@ -746,11 +746,25 @@ impl Element for TextBlock {
         let mut style = Style::default();
         style.size.width = gpui::relative(1.).into();
         let layout = window.request_measured_layout(style, move |known, available, window, _| {
-            let width = known.width.unwrap_or(match available.width {
-                gpui::AvailableSpace::Definite(width) => width,
-                _ => px(10_000.),
+            // Without a width to fill, the area is as wide as its longest
+            // line.
+            let width = known.width.or(match available.width {
+                gpui::AvailableSpace::Definite(width) => Some(width),
+                _ => None,
             });
-            let lines = shape(text.clone(), &runs, width - metrics::CARET, window);
+            let lines = shape(
+                text.clone(),
+                &runs,
+                width.map(|width| width - metrics::CARET),
+                window,
+            );
+            let width = width.unwrap_or_else(|| {
+                lines
+                    .iter()
+                    .map(|(_, line)| line.width())
+                    .fold(px(0.), Pixels::max)
+                    + metrics::CARET
+            });
             let rows: usize = lines
                 .iter()
                 .map(|(_, line)| line.wrap_boundaries().len() + 1)
@@ -771,7 +785,12 @@ impl Element for TextBlock {
     ) -> Self::PrepaintState {
         let (text, runs) = self.runs(window, cx);
         let line_height = window.line_height();
-        let lines = shape(text, &runs, bounds.size.width - metrics::CARET, window);
+        let lines = shape(
+            text,
+            &runs,
+            Some(bounds.size.width - metrics::CARET),
+            window,
+        );
         let area = self.area.read(cx);
         let mut layout = Layout {
             lines,

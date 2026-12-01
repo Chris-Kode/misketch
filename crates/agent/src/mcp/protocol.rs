@@ -101,6 +101,13 @@ impl<H: ToolHost> Protocol<H> {
         let version = requested
             .filter(|requested| PROTOCOL_VERSIONS.contains(requested))
             .unwrap_or(PROTOCOL_VERSIONS[0]);
+        if let Some(client) = params
+            .get("clientInfo")
+            .and_then(|info| info.get("name"))
+            .and_then(Value::as_str)
+        {
+            self.host.connected(client);
+        }
         json!({
             "protocolVersion": version,
             "capabilities": { "tools": { "listChanged": self.announces_tool_changes } },

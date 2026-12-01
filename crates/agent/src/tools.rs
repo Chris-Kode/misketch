@@ -21,6 +21,13 @@ pub trait ToolHost: Send + Sync + 'static {
     /// arguments are reported as [`ToolOutput::error`], which the model reads
     /// and can correct.
     fn call(&self, name: &str, arguments: Value) -> ToolOutput;
+
+    /// A client introduced itself with the name it gives in `initialize`
+    /// (`clientInfo.name`, such as `claude-code`). Does nothing unless the
+    /// host wants to attribute work to clients.
+    fn connected(&self, client: &str) {
+        let _ = client;
+    }
 }
 
 /// One tool in the list a client sees.
@@ -133,5 +140,9 @@ impl<T: ToolHost> ToolHost for std::sync::Arc<T> {
 
     fn call(&self, name: &str, arguments: Value) -> ToolOutput {
         (**self).call(name, arguments)
+    }
+
+    fn connected(&self, client: &str) {
+        (**self).connected(client)
     }
 }

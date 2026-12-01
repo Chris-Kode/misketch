@@ -14,8 +14,11 @@ use gpui::{
     SharedString, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, actions, fill,
     point, prelude::*, px, relative, size,
 };
-use unicode_segmentation::UnicodeSegmentation;
 
+use super::text_editing::{
+    next_boundary, next_word_end, offset_to_utf16, previous_boundary, previous_word_start,
+    range_from_utf16, range_to_utf16, word_range_at,
+};
 use crate::theme::{Theme, metrics};
 
 actions!(
@@ -222,14 +225,14 @@ impl TextInput {
 
     fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected_range.is_empty() {
-            self.select_to(self.previous_boundary(self.cursor_offset()), cx);
+            self.select_to(previous_boundary(&self.content, self.cursor_offset()), cx);
         }
         self.replace_text_in_range(None, "", window, cx)
     }
 
     fn delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected_range.is_empty() {
-            self.select_to(self.next_boundary(self.cursor_offset()), cx);
+            self.select_to(next_boundary(&self.content, self.cursor_offset()), cx);
         }
         self.replace_text_in_range(None, "", window, cx)
     }
@@ -241,7 +244,7 @@ impl TextInput {
         cx: &mut Context<Self>,
     ) {
         if self.selected_range.is_empty() {
-            self.select_to(self.previous_word_start(self.cursor_offset()), cx);
+            self.select_to(previous_word_start(&self.content, self.cursor_offset()), cx);
         }
         self.replace_text_in_range(None, "", window, cx)
     }
@@ -253,14 +256,14 @@ impl TextInput {
         cx: &mut Context<Self>,
     ) {
         if self.selected_range.is_empty() {
-            self.select_to(self.next_word_end(self.cursor_offset()), cx);
+            self.select_to(next_word_end(&self.content, self.cursor_offset()), cx);
         }
         self.replace_text_in_range(None, "", window, cx)
     }
 
     fn left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {
         if self.selected_range.is_empty() {
-            self.move_to(self.previous_boundary(self.cursor_offset()), cx);
+            self.move_to(previous_boundary(&self.content, self.cursor_offset()), cx);
         } else {
             self.move_to(self.selected_range.start, cx)
         }
@@ -268,34 +271,34 @@ impl TextInput {
 
     fn right(&mut self, _: &Right, _: &mut Window, cx: &mut Context<Self>) {
         if self.selected_range.is_empty() {
-            self.move_to(self.next_boundary(self.selected_range.end), cx);
+            self.move_to(next_boundary(&self.content, self.selected_range.end), cx);
         } else {
             self.move_to(self.selected_range.end, cx)
         }
     }
 
     fn word_left(&mut self, _: &WordLeft, _: &mut Window, cx: &mut Context<Self>) {
-        self.move_to(self.previous_word_start(self.cursor_offset()), cx);
+        self.move_to(previous_word_start(&self.content, self.cursor_offset()), cx);
     }
 
     fn word_right(&mut self, _: &WordRight, _: &mut Window, cx: &mut Context<Self>) {
-        self.move_to(self.next_word_end(self.cursor_offset()), cx);
+        self.move_to(next_word_end(&self.content, self.cursor_offset()), cx);
     }
 
     fn select_left(&mut self, _: &SelectLeft, _: &mut Window, cx: &mut Context<Self>) {
-        self.select_to(self.previous_boundary(self.cursor_offset()), cx);
+        self.select_to(previous_boundary(&self.content, self.cursor_offset()), cx);
     }
 
     fn select_right(&mut self, _: &SelectRight, _: &mut Window, cx: &mut Context<Self>) {
-        self.select_to(self.next_boundary(self.cursor_offset()), cx);
+        self.select_to(next_boundary(&self.content, self.cursor_offset()), cx);
     }
 
     fn select_word_left(&mut self, _: &SelectWordLeft, _: &mut Window, cx: &mut Context<Self>) {
-        self.select_to(self.previous_word_start(self.cursor_offset()), cx);
+        self.select_to(previous_word_start(&self.content, self.cursor_offset()), cx);
     }
 
     fn select_word_right(&mut self, _: &SelectWordRight, _: &mut Window, cx: &mut Context<Self>) {
-        self.select_to(self.next_word_end(self.cursor_offset()), cx);
+        self.select_to(next_word_end(&self.content, self.cursor_offset()), cx);
     }
 
     fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
@@ -362,7 +365,7 @@ impl TextInput {
         let offset = self.index_for_mouse_position(event.position);
         match event.click_count {
             2 => {
-                let word = self.word_range_at(offset);
+                let word = word_range_at(&self.content, offset);
                 self.selecting_words_from = Some(word.clone());
                 self.selected_range = word;
                 self.selection_reversed = false;
@@ -397,7 +400,7 @@ impl TextInput {
         let offset = self.index_for_mouse_position(event.position);
         match self.selecting_words_from.clone() {
             Some(anchor) => {
-                let word = self.word_range_at(offset);
+                let word = word_range_at(&self.content, offset);
                 if offset < anchor.start {
                     self.selected_range = word.start..anchor.end;
                     self.selection_reversed = true;
@@ -448,81 +451,6 @@ impl TextInput {
         line.closest_index_for_x(position.x - origin.x)
     }
 
-    fn previous_boundary(&self, offset: usize) -> usize {
-        self.content
-            .grapheme_indices(true)
-            .rev()
-            .find_map(|(index, _)| (index < offset).then_some(index))
-            .unwrap_or(0)
-    }
-
-    fn next_boundary(&self, offset: usize) -> usize {
-        self.content
-            .grapheme_indices(true)
-            .find_map(|(index, _)| (index > offset).then_some(index))
-            .unwrap_or(self.content.len())
-    }
-
-    fn previous_word_start(&self, offset: usize) -> usize {
-        self.content
-            .unicode_word_indices()
-            .rev()
-            .find_map(|(index, _)| (index < offset).then_some(index))
-            .unwrap_or(0)
-    }
-
-    fn next_word_end(&self, offset: usize) -> usize {
-        self.content
-            .unicode_word_indices()
-            .find_map(|(index, word)| (index + word.len() > offset).then_some(index + word.len()))
-            .unwrap_or(self.content.len())
-    }
-
-    /// The word (or run of punctuation or spaces) touching `offset`.
-    fn word_range_at(&self, offset: usize) -> Range<usize> {
-        self.content
-            .split_word_bound_indices()
-            .map(|(index, word)| index..index + word.len())
-            .find(|range| {
-                range.contains(&offset) || range.end == offset && offset == self.content.len()
-            })
-            .unwrap_or(offset..offset)
-    }
-
-    fn offset_from_utf16(&self, offset: usize) -> usize {
-        let mut utf8_offset = 0;
-        let mut utf16_count = 0;
-        for character in self.content.chars() {
-            if utf16_count >= offset {
-                break;
-            }
-            utf16_count += character.len_utf16();
-            utf8_offset += character.len_utf8();
-        }
-        utf8_offset
-    }
-
-    fn offset_to_utf16(&self, offset: usize) -> usize {
-        let mut utf16_offset = 0;
-        let mut utf8_count = 0;
-        for character in self.content.chars() {
-            if utf8_count >= offset {
-                break;
-            }
-            utf8_count += character.len_utf8();
-            utf16_offset += character.len_utf16();
-        }
-        utf16_offset
-    }
-
-    fn range_to_utf16(&self, range: &Range<usize>) -> Range<usize> {
-        self.offset_to_utf16(range.start)..self.offset_to_utf16(range.end)
-    }
-
-    fn range_from_utf16(&self, range_utf16: &Range<usize>) -> Range<usize> {
-        self.offset_from_utf16(range_utf16.start)..self.offset_from_utf16(range_utf16.end)
-    }
-
     fn replace_range(&mut self, range: Range<usize>, new_text: &str) {
         self.content.replace_range(range, new_text);
     }
@@ -536,8 +464,8 @@ impl EntityInputHandler for TextInput {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<String> {
-        let range = self.range_from_utf16(&range_utf16);
-        actual_range.replace(self.range_to_utf16(&range));
+        let range = range_from_utf16(&self.content, &range_utf16);
+        actual_range.replace(range_to_utf16(&self.content, &range));
         Some(self.content[range].to_string())
     }
 
@@ -548,7 +476,7 @@ impl EntityInputHandler for TextInput {
         _cx: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
         Some(UTF16Selection {
-            range: self.range_to_utf16(&self.selected_range),
+            range: range_to_utf16(&self.content, &self.selected_range),
             reversed: self.selection_reversed,
         })
     }
@@ -559,7 +487,7 @@ impl EntityInputHandler for TextInput {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.selected_range = self.range_from_utf16(&range_utf16);
+        self.selected_range = range_from_utf16(&self.content, &range_utf16);
         self.selection_reversed = false;
         cx.notify();
     }
@@ -571,7 +499,7 @@ impl EntityInputHandler for TextInput {
     fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
         self.marked_range
             .as_ref()
-            .map(|range| self.range_to_utf16(range))
+            .map(|range| range_to_utf16(&self.content, range))
     }
 
     fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
@@ -588,7 +516,7 @@ impl EntityInputHandler for TextInput {
     ) {
         let range = range_utf16
             .as_ref()
-            .map(|range_utf16| self.range_from_utf16(range_utf16))
+            .map(|range_utf16| range_from_utf16(&self.content, range_utf16))
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
         let new_text = new_text.replace('\n', " ");
@@ -610,17 +538,18 @@ impl EntityInputHandler for TextInput {
     ) {
         let range = range_utf16
             .as_ref()
-            .map(|range_utf16| self.range_from_utf16(range_utf16))
+            .map(|range_utf16| range_from_utf16(&self.content, range_utf16))
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
         self.replace_range(range.clone(), new_text);
         self.marked_range =
             (!new_text.is_empty()).then(|| range.start..range.start + new_text.len());
-        let insertion_start_utf16 = self.offset_to_utf16(range.start);
+        let insertion_start_utf16 = offset_to_utf16(&self.content, range.start);
         let inserted_length_utf16 = new_text.encode_utf16().count();
         self.selected_range = new_selected_range_utf16
             .map(|selected| {
-                self.range_from_utf16(
+                range_from_utf16(
+                    &self.content,
                     &(insertion_start_utf16 + selected.start.min(inserted_length_utf16)
                         ..insertion_start_utf16 + selected.end.min(inserted_length_utf16)),
                 )
@@ -640,7 +569,7 @@ impl EntityInputHandler for TextInput {
     ) -> Option<Bounds<Pixels>> {
         let layout = self.last_layout.as_ref()?;
         let origin = self.last_text_origin?;
-        let range = self.range_from_utf16(&range_utf16);
+        let range = range_from_utf16(&self.content, &range_utf16);
         Some(Bounds::from_corners(
             point(origin.x + layout.x_for_index(range.start), bounds.top()),
             point(origin.x + layout.x_for_index(range.end), bounds.bottom()),
@@ -656,7 +585,7 @@ impl EntityInputHandler for TextInput {
         let origin = self.last_text_origin?;
         let layout = self.last_layout.as_ref()?;
         let index = layout.closest_index_for_x(point.x - origin.x);
-        Some(self.offset_to_utf16(index))
+        Some(offset_to_utf16(&self.content, index))
     }
 }
 
