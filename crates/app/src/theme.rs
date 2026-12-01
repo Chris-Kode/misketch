@@ -353,6 +353,14 @@ pub mod metrics {
     pub const CARET: Pixels = HAIRLINE;
     /// Pixels of pointer travel per unit step when scrubbing a field label.
     pub const SCRUB_PIXELS_PER_STEP: f32 = 1.;
+    /// Width of the inspector's popovers (color picker, effect details):
+    /// the inspector's content width. Not in DESIGN.md.
+    pub const INSPECTOR_POPOVER_WIDTH: Pixels = px(240.);
+    /// Height of the color picker's saturation/brightness square. Not in
+    /// DESIGN.md.
+    pub const COLOR_SQUARE_HEIGHT: Pixels = px(160.);
+    /// Width of the alpha field beside the color inputs. Not in DESIGN.md.
+    pub const COLOR_ALPHA_FIELD: Pixels = px(72.);
 }
 
 /// Corner radii (DESIGN.md §5.2). `R0` documents the square default.

@@ -1,0 +1,180 @@
+//! How the inspector changes the file: every change is a command run
+//! through the session (DESIGN.md §2), a scrub or a drag is one gesture (one
+//! history entry, cancelled by Esc), and previews reach the editor at most
+//! once per frame however fast the pointer moves.
+
+use std::{cell::RefCell, rc::Rc};
+
+use gpui::{App, Context, Entity, Window};
+use misketch_core::Node;
+use misketch_editor::{Command, Properties, Targets, commands::LayerSet};
+
+use super::selection::Selection;
+use crate::session::Session;
+
+type WriteFn = dyn Fn(&Selection, &mut Session, &mut Context<Session>);
+
+/// One change the inspector makes. It is given the selection as it was when
+/// the gesture began, so relative edits (`+10`, a scrub on a mixed value)
+/// always start from the original values instead of compounding.
+#[derive(Clone)]
+pub struct Write(Rc<WriteFn>);
+
+impl Write {
+    /// Sets properties on each selected layer: `change` gets the layer as it
+    /// was when the gesture began and answers what to set on it (`None`
+    /// leaves the layer alone). Layers that get equal properties share one
+    /// `layer.set` call.
+    pub fn layers(change: impl Fn(&Node) -> Option<Properties> + 'static) -> Self {
+        Self(Rc::new(move |start, session, cx| {
+            let mut groups: Vec<(Properties, Vec<_>)> = Vec::new();
+            for node in start.nodes() {
+                let Some(properties) = change(node) else {
+                    continue;
+                };
+                match groups.iter_mut().find(|(group, _)| *group == properties) {
+                    Some((_, ids)) => ids.push(node.id()),
+                    None => groups.push((properties, vec![node.id()])),
+                }
+            }
+            for (properties, ids) in groups {
+                report(session.run(
+                    LayerSet {
+                        layers: Targets::layers(ids),
+                        properties,
+                    },
+                    cx,
+                ));
+            }
+        }))
+    }
+
+    /// Runs `command` as it is.
+    pub fn command<C: Command + Clone>(command: C) -> Self {
+        Self(Rc::new(move |_, session, cx| {
+            report(session.run(command.clone(), cx))
+        }))
+    }
+
+    /// Runs the command `id` with JSON `arguments`.
+    pub fn command_json(id: &'static str, arguments: serde_json::Value) -> Self {
+        Self(Rc::new(move |_, session, cx| {
+            report(session.run_json(id, arguments.clone(), cx))
+        }))
+    }
+}
+
+/// A failed inspector command changed nothing; the field shows the file's
+/// value again on the next refresh, so the message is for developers.
+fn report<T>(result: Result<T, misketch_editor::CommandError>) {
+    if let Err(error) = result {
+        eprintln!("misketch: inspector command failed: {error}");
+    }
+}
+
+#[derive(Default)]
+struct State {
+    /// The selection when the current gesture began.
+    gesture: Option<Selection>,
+    /// The latest preview, waiting for the next frame.
+    pending: Option<Write>,
+    frame_requested: bool,
+}
+
+/// The inspector's one way to change the file. Cheap to clone; clones share
+/// the gesture in progress.
+#[derive(Clone)]
+pub struct Edits {
+    session: Entity<Session>,
+    state: Rc<RefCell<State>>,
+}
+
+impl Edits {
+    /// Edits through `session`, as the person at this computer.
+    pub fn new(session: Entity<Session>) -> Self {
+        Self {
+            session,
+            state: Rc::default(),
+        }
+    }
+
+    /// Shows `write` while a scrub or drag is in progress. The first preview
+    /// begins a gesture; each later one replaces the last, and the newest is
+    /// applied on the next frame.
+    pub fn preview(&self, write: Write, window: &mut Window, cx: &mut App) {
+        self.begin(cx);
+        let mut state = self.state.borrow_mut();
+        state.pending = Some(write);
+        if !state.frame_requested {
+            state.frame_requested = true;
+            let edits = self.clone();
+            window.on_next_frame(move |_, cx| edits.flush(cx));
+        }
+    }
+
+    /// Applies `write` and records everything since the gesture began (or
+    /// just this change) as one history entry.
+    pub fn commit(&self, write: Write, cx: &mut App) {
+        self.begin(cx);
+        self.state.borrow_mut().pending = None;
+        self.apply(&write, cx);
+        self.end(cx);
+    }
+
+    /// Ends the gesture in progress, applying its last preview, as one
+    /// history entry. Nothing happens without a gesture.
+    pub fn finish(&self, cx: &mut App) {
+        if self.state.borrow().gesture.is_none() {
+            return;
+        }
+        self.flush(cx);
+        self.end(cx);
+    }
+
+    /// Abandons the gesture in progress and restores the file as it was
+    /// when it began (Esc during a scrub or drag).
+    pub fn cancel(&self, cx: &mut App) {
+        let mut state = self.state.borrow_mut();
+        state.pending = None;
+        if state.gesture.take().is_some() {
+            drop(state);
+            self.session
+                .update(cx, |session, cx| session.cancel_gesture(cx));
+        }
+    }
+
+    fn begin(&self, cx: &mut App) {
+        if self.state.borrow().gesture.is_some() {
+            return;
+        }
+        let start = Selection::of(self.session.read(cx).editor());
+        self.state.borrow_mut().gesture = Some(start);
+        self.session
+            .update(cx, |session, _| session.begin_gesture());
+    }
+
+    fn end(&self, cx: &mut App) {
+        if self.state.borrow_mut().gesture.take().is_some() {
+            self.session
+                .update(cx, |session, cx| session.end_gesture(cx));
+        }
+    }
+
+    fn flush(&self, cx: &mut App) {
+        let write = {
+            let mut state = self.state.borrow_mut();
+            state.frame_requested = false;
+            state.pending.take()
+        };
+        if let Some(write) = write {
+            self.apply(&write, cx);
+        }
+    }
+
+    fn apply(&self, write: &Write, cx: &mut App) {
+        let start = self.state.borrow().gesture.clone();
+        let start = start.unwrap_or_else(|| Selection::of(self.session.read(cx).editor()));
+        self.session
+            .update(cx, |session, cx| (write.0)(&start, session, cx));
+    }
+}

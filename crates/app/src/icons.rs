@@ -180,6 +180,24 @@ icons! {
         r#"<path d="M8 2.75L13.75 13H2.25ZM8 6.5V9"/><circle cx="8" cy="11" r=".25"/>"#;
     Error => "error", "An error status.",
         r#"<circle cx="8" cy="8" r="5.25"/><path d="M8 5.25V8.5"/><circle cx="8" cy="10.75" r=".25"/>"#;
+
+    // Inspector.
+    TidyUp => "tidy-up", "Tidy up: arrange in an even grid.",
+        r#"<path d="M2.75 2.75H6.25V6.25H2.75ZM9.75 2.75H13.25V6.25H9.75ZM2.75 9.75H6.25V13.25H2.75ZM9.75 9.75H13.25V13.25H9.75Z"/>"#;
+    TextAlignLeft => "text-align-left", "Align text left.",
+        r#"<path d="M2.75 3.75H13.25M2.75 7H9.25M2.75 10.25H13.25M2.75 13.5H9.25"/>"#;
+    TextAlignCenter => "text-align-center", "Align text center.",
+        r#"<path d="M2.75 3.75H13.25M4.75 7H11.25M2.75 10.25H13.25M4.75 13.5H11.25"/>"#;
+    TextAlignRight => "text-align-right", "Align text right.",
+        r#"<path d="M2.75 3.75H13.25M6.75 7H13.25M2.75 10.25H13.25M6.75 13.5H13.25"/>"#;
+    TextAlignJustified => "text-align-justified", "Justify text.",
+        r#"<path d="M2.75 3.75H13.25M2.75 7H13.25M2.75 10.25H13.25M2.75 13.5H13.25"/>"#;
+    TextAlignTop => "text-align-top", "Align text to the top.",
+        r#"<path d="M2.25 2.75H13.75M8 13.25V5.75M5.25 8.5L8 5.75L10.75 8.5"/>"#;
+    TextAlignMiddle => "text-align-middle", "Align text to the middle.",
+        r#"<path d="M2.25 8H13.75M8 1.75V5.25M8 10.75V14.25M6 3.5L8 5.25L10 3.5M6 12.5L8 10.75L10 12.5"/>"#;
+    TextAlignBottom => "text-align-bottom", "Align text to the bottom.",
+        r#"<path d="M2.25 13.25H13.75M8 2.75V10.25M5.25 7.5L8 10.25L10.75 7.5"/>"#;
 }
 
 impl Icon {

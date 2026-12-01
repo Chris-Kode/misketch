@@ -11,12 +11,13 @@
 mod canvas;
 mod dialogs;
 mod history;
+mod host;
 mod inspector;
 mod layers;
 mod thread;
 mod top_bar;
 
-use std::{path::Path, rc::Rc, time::Instant};
+use std::{path::Path, time::Instant};
 
 use misketch_core::ProjectError;
 
@@ -28,7 +29,7 @@ use gpui::{
 use self::{
     canvas::{CanvasEvent, CanvasView},
     history::{HistoryEvent, HistoryPanel},
-    inspector::{InspectorEvent, InspectorPanel},
+    inspector::InspectorPanel,
     layers::LayersPanel,
     thread::{ThreadEvent, ThreadPanel},
 };
@@ -37,13 +38,13 @@ use crate::{
     app::{self, FocusNext, FocusPrevious},
     command_bar::{CommandBar, CommandBarEvent},
     commands,
+    components::toast::{Toast, ToastKind},
     components::{ButtonKind, Dialog, Menu, MenuSlot, PanelSection, Splitter},
     keymap::{self, RunCommand},
-    menu_bar,
-    placeholder::{self, PlaceholderCommands},
-    seams::{CommandInfo, CommandSource, Layer, LayerAction},
-    session::Session,
-    theme::{AppearancePreference, Theme, ThemeStyled, metrics, motion},
+    menu_bar, placeholder,
+    seams::CommandInfo,
+    session::{Session, SessionEvent},
+    theme::{Theme, ThemeStyled, metrics, motion},
     toolbar::{Tool, Toolbar},
     window_state,
 };
@@ -116,7 +117,10 @@ pub fn show_error(message: String, cx: &mut App) {
     crate::start_screen::show_error(active, message, cx);
 }
 
-const ZOOM_STEPS: [f32; 11] = [0.1, 0.25, 0.5, 0.75, 1., 1.5, 2., 4., 8., 16., 32.];
+/// Where Help sends the person.
+const HELP_URL: &str = "https://github.com/Chris-Kode/misketch#readme";
+/// Where Report an issue sends the person.
+const REPORT_URL: &str = "https://github.com/Chris-Kode/misketch/issues/new";
 
 /// The keyboard regions `F6` cycles through, in order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -172,9 +176,11 @@ pub struct Workspace {
     page_menu: MenuSlot,
     zoom_menu: MenuSlot,
     tool_menu: MenuSlot,
-    source: Rc<dyn CommandSource>,
+    toast: Option<(usize, ToastKind, SharedString)>,
+    toast_count: usize,
+    toast_timer: Option<gpui::Task<()>>,
+    _session_events: gpui::Subscription,
     keyboard_region: Option<Region>,
-    document: Vec<Layer>,
     actors: Vec<Actor>,
 }
 
@@ -189,38 +195,22 @@ impl Workspace {
     pub fn new(session: Entity<Session>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let project: SharedString = session.read(cx).name().to_string().into();
         crate::recent_projects::record(session.read(cx).folder());
-        let source: Rc<dyn CommandSource> = Rc::new(PlaceholderCommands);
         let layers = cx.new(|cx| LayersPanel::new(session.clone(), window, cx));
-        cx.subscribe_in(
-            &layers,
-            window,
-            |this, _, action: &LayerAction, window, cx| {
-                this.apply_layer_action(action.clone(), window, cx)
-            },
-        )
-        .detach();
         let history = cx.new(|cx| HistoryPanel::new(session.clone(), window, cx));
         cx.subscribe_in(
             &history,
             window,
             |this, _, event: &HistoryEvent, window, cx| {
                 let HistoryEvent::RevertRun(run) = event;
-                this.run_command(&format!("history.revert_run:{run}"), window, cx)
+                let revert = RunCommand {
+                    id: "history.revert_run".into(),
+                    arguments: serde_json::json!({ "run": run }).to_string().into(),
+                };
+                this.run(&revert, window, cx)
             },
         )
         .detach();
         let inspector = cx.new(|cx| InspectorPanel::new(session.clone(), window, cx));
-        cx.subscribe_in(
-            &inspector,
-            window,
-            |this, _, event: &InspectorEvent, window, cx| match event {
-                InspectorEvent::Command(id) => this.run_command(id, window, cx),
-                InspectorEvent::Field { property, event } => {
-                    eprintln!("misketch: field {property} {event:?} (no editor yet)")
-                }
-            },
-        )
-        .detach();
         let thread = cx.new(|cx| ThreadPanel::new(session.clone(), window, cx));
         cx.subscribe_in(
             &thread,
@@ -235,29 +225,17 @@ impl Workspace {
         )
         .detach();
         let canvas = cx.new(|cx| CanvasView::new(session.clone(), window, cx));
-        cx.subscribe(&canvas, |_, _, _: &CanvasEvent, cx| cx.notify())
-            .detach();
+        cx.subscribe(&canvas, |this, _, event: &CanvasEvent, cx| match event {
+            CanvasEvent::ToolFinished => this.select_tool(Tool::Move, cx),
+        })
+        .detach();
 
-        let document = placeholder::layers();
-        layers.update(cx, |panel, cx| {
-            panel.set_layers(document.clone(), cx);
-            for id in placeholder::expanded_layers() {
-                panel.expand(id, cx);
-            }
-        });
         history.update(cx, |panel, cx| panel.set_items(placeholder::history(), cx));
-        inspector.update(cx, |panel, cx| {
-            panel.set_sections(placeholder::inspector(), window, cx)
-        });
-        canvas.update(cx, |canvas, cx| {
-            canvas.set_presence(placeholder::presence(), cx)
-        });
 
-        commands::bind_shortcuts(source.commands(cx), cx);
-        let all: Vec<CommandInfo> = commands::host_commands()
-            .chain(source.commands(cx))
-            .collect();
-        menu_bar::install(&all, cx);
+        let session_events = cx.subscribe_in(&session, window, Self::on_session_event);
+        cx.observe(&crate::updates::Updates::entity(cx), |_, _, cx| cx.notify())
+            .detach();
+        menu_bar::install(&commands::catalog(session.read(cx).editor()), cx);
         cx.observe_window_bounds(window, |_, window, _| window_state::remember(window))
             .detach();
         let focus_handle = cx.focus_handle();
@@ -284,16 +262,25 @@ impl Workspace {
             page_menu: MenuSlot::default(),
             zoom_menu: MenuSlot::default(),
             tool_menu: MenuSlot::default(),
-            source,
+            toast: None,
+            toast_count: 0,
+            toast_timer: None,
+            _session_events: session_events,
             keyboard_region: None,
-            document,
             actors: placeholder::actors(),
         }
     }
 
-    /// Runs a command by id: host commands here, the rest through the
-    /// command source.
+    /// Runs the command `id` with no arguments.
     fn run_command(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.run(&RunCommand::new(id), window, cx);
+    }
+
+    /// Runs a command: the shell's own here, the registry's through the
+    /// session (as the person at this computer). Failures show as a toast
+    /// with the command's own message.
+    fn run(&mut self, command: &RunCommand, window: &mut Window, cx: &mut Context<Self>) {
+        let id = command.id.as_ref();
         if let Some(tool) = Tool::from_command(id) {
             self.select_tool(tool, cx);
             return;
@@ -310,23 +297,44 @@ impl Workspace {
             "app.preferences" => self.open_preferences(window, cx),
             "app.about" => self.open_about(window, cx),
             "help.shortcuts" => self.open_shortcuts(window, cx),
-            "view.command_bar" => self.open_command_bar(window, cx),
-            "view.toggle_panels" => self.toggle_panels(window, cx),
+            "help.docs" => cx.open_url(HELP_URL),
+            "help.report" => cx.open_url(REPORT_URL),
             "view.next_region" => self.cycle_region(1, window, cx),
             "view.previous_region" => self.cycle_region(-1, window, cx),
-            "view.zoom_in" => self.step_zoom(1, cx),
-            "view.zoom_out" => self.step_zoom(-1, cx),
-            "view.zoom_reset" => self.set_zoom(1., cx),
-            "view.zoom_fit" => self.canvas.update(cx, |canvas, cx| canvas.reset_view(cx)),
-            "view.stop_following" if self.canvas.read(cx).is_following() => {
+            "view.share" => self.open_share_dialog(window, cx),
+            // Esc first stops following, then clears the selection.
+            "selection.clear" if self.canvas.read(cx).is_following() => {
                 self.canvas.update(cx, |canvas, cx| canvas.follow(None, cx))
             }
-            "view.stop_following" => {}
-            "view.theme_system" => Theme::set_preference(AppearancePreference::System, cx),
-            "view.theme_light" => Theme::set_preference(AppearancePreference::Light, cx),
-            "view.theme_dark" => Theme::set_preference(AppearancePreference::Dark, cx),
-            "view.share" => self.open_share_dialog(window, cx),
-            _ => self.source.run(id, window, cx),
+            // ⌘R without a name renames in place in the layer list.
+            "layer.rename" if command.arguments().get("name").is_none() => {
+                if !self.panels_visible {
+                    self.toggle_panels(window, cx);
+                }
+                self.layers
+                    .update(cx, |layers, cx| layers.rename_selection(window, cx));
+            }
+            "clipboard.paste" | "clipboard.paste_in_place" => {
+                let arguments = Self::paste_arguments(command, cx);
+                self.run_editor_command(id, arguments, cx);
+            }
+            _ => self.run_editor_command(id, command.arguments(), cx),
+        }
+    }
+
+    /// Runs a registry command through the session; a failure shows as a
+    /// toast with the command's own message.
+    fn run_editor_command(
+        &mut self,
+        id: &str,
+        arguments: serde_json::Value,
+        cx: &mut Context<Self>,
+    ) {
+        let result = self
+            .session
+            .update(cx, |session, cx| session.run_json(id, arguments, cx));
+        if let Err(error) = result {
+            self.show_toast(ToastKind::Error, error.to_string(), cx);
         }
     }
 
@@ -335,16 +343,36 @@ impl Workspace {
             cx.propagate();
             return;
         }
-        self.run_command(&action.id, window, cx);
+        self.run(action, window, cx);
     }
 
+    fn on_session_event(
+        &mut self,
+        _: &Entity<Session>,
+        event: &SessionEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            SessionEvent::Host(action) => self.handle_host_action(action, window, cx),
+            // What can run changes with the selection and the history.
+            SessionEvent::Selection(_) | SessionEvent::History => {
+                menu_bar::install(&commands::catalog(self.session.read(cx).editor()), cx);
+                cx.notify();
+            }
+            SessionEvent::Actor(_) | SessionEvent::Saved => cx.notify(),
+            SessionEvent::Document | SessionEvent::Pixels | SessionEvent::Hovered => {}
+        }
+    }
+
+    /// Asking Claude from the command bar: the request goes to the thread.
+    fn ask_agent(&mut self, request: &str, cx: &mut Context<Self>) {
+        self.thread.update(cx, |thread, cx| thread.ask(request, cx));
+    }
+
+    /// The catalog for this project, editor commands first.
     fn all_commands(&self, cx: &App) -> Vec<CommandInfo> {
-        // The editor's commands first: they are what the command bar is for.
-        self.source
-            .commands(cx)
-            .into_iter()
-            .chain(commands::host_commands())
-            .collect()
+        commands::catalog(self.session.read(cx).editor())
     }
 
     fn select_tool(&mut self, tool: Tool, cx: &mut Context<Self>) {
@@ -352,35 +380,18 @@ impl Workspace {
             .retain(|remembered| remembered.name() != tool.name());
         self.remembered_tools.push(self.tool);
         self.tool = tool;
+        self.canvas
+            .update(cx, |canvas, cx| canvas.set_tool(tool, cx));
         cx.notify();
     }
 
-    fn zoom(&self, cx: &App) -> f32 {
-        self.canvas.read(cx).viewport().zoom
-    }
-
-    fn set_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
-        self.canvas
-            .update(cx, |canvas, cx| canvas.zoom_to(zoom, cx));
-    }
-
-    fn step_zoom(&mut self, direction: isize, cx: &mut Context<Self>) {
-        let current = self.zoom(cx);
-        let next = if direction > 0 {
-            ZOOM_STEPS
-                .iter()
-                .copied()
-                .find(|step| *step > current + f32::EPSILON)
-        } else {
-            ZOOM_STEPS
-                .iter()
-                .rev()
-                .copied()
-                .find(|step| *step < current - f32::EPSILON)
-        };
-        if let Some(zoom) = next {
-            self.set_zoom(zoom, cx);
-        }
+    /// Your zoom, from your actor's viewport in the editor (the canvas and
+    /// the `view.*` commands both write it there).
+    fn zoom(&self, cx: &App) -> f64 {
+        let editor = self.session.read(cx).editor();
+        editor
+            .actor(editor.you())
+            .map_or(1., |you| you.viewport.zoom)
     }
 
     fn zoom_label(&self, cx: &App) -> SharedString {
@@ -470,20 +481,17 @@ impl Workspace {
             return;
         }
         let mut commands = self.all_commands(cx);
-        commands.retain(|command| command.id != "view.command_bar");
-        let source: Rc<dyn CommandSource> = Rc::new(CommandsWithHost { commands });
+        commands.retain(|command| command.id != "command_bar.open");
         let restore = window.focused(cx);
-        let bar = cx.new(|cx| CommandBar::new(source, window, cx));
+        let bar = cx.new(|cx| CommandBar::new(commands, window, cx));
         let subscription = cx.subscribe_in(&bar, window, move |this, _, event, window, cx| {
             this.command_bar = None;
             if let Some(focus) = restore.as_ref() {
                 window.focus(focus, cx);
             }
             match event {
-                CommandBarEvent::Run(id) => this.run_command(id, window, cx),
-                CommandBarEvent::Ask(request) => {
-                    this.thread.update(cx, |thread, cx| thread.ask(request, cx))
-                }
+                CommandBarEvent::Run(command) => this.run(command, window, cx),
+                CommandBarEvent::Ask(request) => this.ask_agent(request, cx),
                 CommandBarEvent::Dismissed => {}
             }
             cx.notify();
@@ -531,42 +539,6 @@ impl Workspace {
                 .action("Done", ButtonKind::Primary, |_, _| {}, cx)
         });
         self.open_dialog(dialog, window, cx);
-    }
-
-    fn apply_layer_action(&mut self, action: LayerAction, _: &mut Window, cx: &mut Context<Self>) {
-        fn visit(layers: &mut [Layer], f: &mut impl FnMut(&mut Layer)) {
-            for layer in layers {
-                f(layer);
-                visit(&mut layer.children, f);
-            }
-        }
-        match &action {
-            LayerAction::Select { id, extend } => visit(&mut self.document, &mut |layer| {
-                if layer.id == *id {
-                    layer.selected = !(*extend && layer.selected);
-                } else if !extend {
-                    layer.selected = false;
-                }
-            }),
-            LayerAction::Rename { id, name } => visit(&mut self.document, &mut |layer| {
-                if layer.id == *id {
-                    layer.name = name.clone();
-                }
-            }),
-            LayerAction::ToggleVisible(id) => visit(&mut self.document, &mut |layer| {
-                if layer.id == *id {
-                    layer.visible = !layer.visible;
-                }
-            }),
-            LayerAction::ToggleLocked(id) => visit(&mut self.document, &mut |layer| {
-                if layer.id == *id {
-                    layer.locked = !layer.locked;
-                }
-            }),
-        }
-        let document = self.document.clone();
-        self.layers
-            .update(cx, |panel, cx| panel.set_layers(document, cx));
     }
 
     fn open_tool_variants(&mut self, tool: Tool, window: &mut Window, cx: &mut Context<Self>) {
@@ -735,21 +707,6 @@ impl Workspace {
     }
 }
 
-/// The command bar's view of every command: host commands first, then the
-/// source's. Running is routed back through the workspace by the bar's
-/// events, so this source only lists.
-struct CommandsWithHost {
-    commands: Vec<CommandInfo>,
-}
-
-impl CommandSource for CommandsWithHost {
-    fn commands(&self, _: &App) -> Vec<CommandInfo> {
-        self.commands.clone()
-    }
-
-    fn run(&self, _: &str, _: &mut Window, _: &mut App) {}
-}
-
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = *Theme::of(cx).colors();
@@ -818,7 +775,14 @@ impl Render for Workspace {
                     // canvas; center on what stays visible.
                     .right(if overlay { right_width } else { px(0.) })
                     .flex()
-                    .justify_center()
+                    .flex_col()
+                    .items_center()
+                    .gap(metrics::SPACE_2)
+                    .children(
+                        self.toast
+                            .clone()
+                            .map(|(id, kind, text)| Toast::new(id, kind, text)),
+                    )
                     .child(toolbar),
             );
 

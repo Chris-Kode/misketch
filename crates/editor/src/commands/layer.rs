@@ -1,6 +1,7 @@
 //! Structure of the layer tree: renaming, deleting, duplicating, grouping,
 //! visibility, locking, stacking order, reparenting and flipping.
 
+use kurbo::Vec2;
 use misketch_core::{Node, NodeId, NodeKind};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -96,19 +97,25 @@ impl Command for LayerDelete {
     }
 }
 
-/// Duplicates layers in place.
+/// Duplicates layers.
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
 pub struct LayerDuplicate {
     /// Layers to duplicate. Omit to use the selection.
     #[serde(default)]
     pub layers: Targets,
+    /// Horizontal offset of the copies from the originals, in page pixels.
+    /// Omit `dx` and `dy` for Figma's behavior: in place, or repeating the
+    /// offset you gave the previous copies before duplicating them again.
+    pub dx: Option<f64>,
+    /// Vertical offset of the copies, in page pixels.
+    pub dy: Option<f64>,
 }
 
 impl Command for LayerDuplicate {
     type Output = CreatedLayers;
     const ID: &'static str = "layer.duplicate";
     const LABEL: &'static str = "Duplicate";
-    const DESCRIPTION: &'static str = "Duplicates layers (with everything inside them) in place, each just above its original, and selects the copies. Returns the copies' ids in order.";
+    const DESCRIPTION: &'static str = "Duplicates layers (with everything inside them) just above their originals and selects the copies. Copies land in place, at the offset given, or (when duplicating copies you just moved) repeating that move, so repeated duplicates step evenly. Returns the copies' ids in order.";
     const CATEGORY: Category = Category::Layer;
     const KIND: CommandKind = CommandKind::Edit;
     const SHORTCUTS: &'static [Shortcut] = &[Shortcut::new("cmd-d")];
@@ -119,16 +126,25 @@ impl Command for LayerDuplicate {
         let layers = context.targets(&self.layers)?;
         let source = context.document().clone();
         let layers = geometry::in_document_order(&source, &geometry::topmost(&source, &layers));
+        let offset = match (self.dx, self.dy) {
+            (None, None) => context.repeated_duplicate_offset(&layers),
+            (dx, dy) => Vec2::new(dx.unwrap_or_default(), dy.unwrap_or_default()),
+        };
         let ids: Vec<NodeId> = context.edit(|edit| {
-            layers
+            let ids: Vec<NodeId> = layers
                 .iter()
                 .filter_map(|id| {
                     let parent = edit.parent(*id)?;
                     let index = edit.index_in_parent(*id)? + 1;
                     edit.copy_from(&source, *id, parent, index)
                 })
-                .collect()
+                .collect();
+            if offset != Vec2::ZERO {
+                edit.move_by(ids.iter().copied(), offset);
+            }
+            ids
         });
+        context.remember_duplicate(layers, ids.clone());
         context.select(ids.iter().copied());
         Ok(CreatedLayers { ids })
     }

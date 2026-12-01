@@ -1,0 +1,71 @@
+//! Debug builds only: `MISKETCH_INSPECTOR_DEMO=<what>` fills an empty page
+//! with varied layers through `layer.create` and selects some of them with
+//! `selection.set`, so the inspector can be checked before the canvas can
+//! select anything. `<what>` is `rectangle`, `mixed`, `frame`, `child`,
+//! `text`, `line`, `gradient` or `none`.
+
+use gpui::{App, Entity};
+use serde_json::{Value, json};
+
+use crate::session::Session;
+
+/// Builds the demo document and selection if the variable asks for it.
+pub fn build(session: &Entity<Session>, cx: &mut App) {
+    let Ok(what) = std::env::var("MISKETCH_INSPECTOR_DEMO") else {
+        return;
+    };
+    session.update(cx, |session, cx| {
+        let created = session.run_json(
+            "layer.create",
+            json!({ "layers": [
+                { "kind": "frame", "key": "card", "name": "Card", "x": 0, "y": 0,
+                  "width": 320, "height": 200, "corner_radius": 12,
+                  "fills": ["#FFFFFF"], "strokes": ["#17140F1F"],
+                  "children": [
+                    { "kind": "rectangle", "key": "child", "name": "Badge", "x": 16, "y": 16,
+                      "width": 64, "height": 24, "corner_radius": [4, 4, 12, 12],
+                      "fills": ["#1F5EFF"] }
+                  ] },
+                { "kind": "frame", "key": "row", "name": "Row", "x": 0, "y": 240,
+                  "layout": { "direction": "horizontal", "gap": 12, "padding": 16 },
+                  "fills": ["#ECEBE6"],
+                  "children": [
+                    { "kind": "rectangle", "name": "A", "width": 40, "height": 40, "fills": ["#5FA868"] },
+                    { "kind": "rectangle", "name": "B", "width": 40, "height": 40, "fills": ["#D9A21B"] }
+                  ] },
+                { "kind": "rectangle", "key": "rectangle", "name": "Rectangle", "x": 360, "y": 0,
+                  "width": 120, "height": 80, "fills": ["#F2662B"], "strokes": ["#17140F"],
+                  "stroke": { "weight": 2, "align": "inside" } },
+                { "kind": "ellipse", "key": "gradient", "name": "Gradient", "x": 360, "y": 120,
+                  "width": 100, "height": 100,
+                  "fills": [{ "type": "gradient", "gradient": "linear",
+                              "stops": [{ "position": 0, "color": "#1F5EFF" },
+                                        { "position": 1, "color": "#E0709A" }],
+                              "start": [0, 0.5], "end": [1, 0.5] }],
+                  "effects": [{ "type": "drop_shadow", "color": "#00000040", "x": 0, "y": 4, "blur": 12 }] },
+                { "kind": "star", "key": "star", "name": "Star", "x": 500, "y": 0,
+                  "width": 80, "height": 80, "opacity": 0.5, "fills": ["#8E86E8"] },
+                { "kind": "text", "key": "text", "name": "Title", "x": 360, "y": 260,
+                  "characters": "Inspector", "font_size": 24, "fills": ["#17140F"] },
+                { "kind": "arrow", "key": "line", "name": "Arrow", "x": 500, "y": 140, "width": 120 }
+            ] }),
+            cx,
+        );
+        let Ok(created) = created else {
+            eprintln!("misketch: demo layers failed: {created:?}");
+            return;
+        };
+        let key = |name: &str| created["keys"][name].clone();
+        let selection: Vec<Value> = match what.as_str() {
+            "rectangle" => vec![key("rectangle")],
+            "mixed" => vec![key("rectangle"), key("star"), key("gradient")],
+            "frame" => vec![key("row")],
+            "child" => vec![key("child")],
+            "text" => vec![key("text")],
+            "line" => vec![key("line")],
+            "gradient" => vec![key("gradient")],
+            _ => Vec::new(),
+        };
+        let _ = session.run_json("selection.set", json!({ "layers": selection }), cx);
+    });
+}

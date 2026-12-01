@@ -50,6 +50,15 @@ impl Select {
         }
     }
 
+    /// Shows the option at `selected` as chosen (none shows "Mixed"), as
+    /// when the selection or another actor changes the value.
+    pub fn set_selected(&mut self, selected: Option<usize>, cx: &mut Context<Self>) {
+        if self.selected != selected {
+            self.selected = selected;
+            cx.notify();
+        }
+    }
+
     fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let entity = cx.entity();
         let options = self.options.clone();

@@ -7,44 +7,59 @@
 //! verification, `cmd` binds to Ctrl so scripted keystrokes can drive it.
 //! `ctrl` always means the Control key.
 //!
-//! A shortcut fires [`RunCommand`] with its command id, dispatched to the
-//! focused view and its ancestors. Shortcuts that would type text (a
-//! printable key alone or with Shift, such as `v` or `shift-a`) never fire
-//! while a text input has focus, so typing is never mistaken for a tool
-//! switch.
+//! A shortcut fires [`RunCommand`] with its command id and JSON arguments,
+//! dispatched to the focused view and its ancestors. Shortcuts without ⌘, ⌃
+//! or ⌥ (`v`, `shift-a`, `delete`, arrows, `tab`) never fire while a text
+//! input has focus, so typing is never mistaken for a command; function keys
+//! (`f6`) always fire. Tab and Shift-Tab also leave panels alone (their
+//! controls take focus in turn, inside a [`PANEL_CONTEXT`]).
 
 use gpui::{Action, App, KeyBinding, KeyBindingContextPredicate, SharedString};
 
 use crate::components::text_input;
 
-/// Runs the command with this id. Bound to every shortcut in the keymap.
+/// Runs a command. Bound to every shortcut in the keymap and to every menu
+/// item, so the same id and arguments reach the same handler.
 #[derive(Clone, Debug, PartialEq, Eq, Action)]
 #[action(namespace = misketch, no_json)]
 pub struct RunCommand {
-    /// The command id, such as `frame.create` or `view.toggle_panels`.
+    /// The command id, such as `layer.group` or `window.close`.
     pub id: SharedString,
+    /// The arguments as a JSON object (`{}` for none).
+    pub arguments: SharedString,
 }
+
+impl RunCommand {
+    /// Runs `id` with no arguments.
+    pub fn new(id: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            arguments: NO_ARGUMENTS.into(),
+        }
+    }
+
+    /// The arguments parsed as JSON; malformed text reads as no arguments.
+    pub fn arguments(&self) -> serde_json::Value {
+        serde_json::from_str(&self.arguments).unwrap_or_else(|_| serde_json::json!({}))
+    }
+}
+
+/// The JSON text of "no arguments".
+pub const NO_ARGUMENTS: &str = "{}";
 
 /// The key context of the window's root view. Shortcuts apply inside it.
 pub const ROOT_CONTEXT: &str = "Workspace";
 
-/// One shortcut: a key sequence in neutral notation and the command it runs.
+/// The key context of the side panels, where Tab moves between controls.
+pub const PANEL_CONTEXT: &str = "Panel";
+
+/// One shortcut: keys in neutral notation and the command they run.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Shortcut {
     /// The keys, in the notation described in the module docs.
     pub keys: SharedString,
-    /// The command id.
-    pub command: SharedString,
-}
-
-impl Shortcut {
-    /// A shortcut running `command` on `keys`.
-    pub fn new(keys: impl Into<SharedString>, command: impl Into<SharedString>) -> Self {
-        Self {
-            keys: keys.into(),
-            command: command.into(),
-        }
-    }
+    /// What the keys run.
+    pub command: RunCommand,
 }
 
 /// Installs `shortcuts` as the window's command bindings, replacing nothing
@@ -75,18 +90,18 @@ pub fn display(keys: &str) -> String {
 
 fn binding(shortcut: &Shortcut, cx: &App) -> gpui::Result<KeyBinding> {
     let keys = platform_keys(&shortcut.keys);
-    let context = if shortcut.keys.split_whitespace().all(is_single_key) {
-        format!("{ROOT_CONTEXT} && !{}", text_input::KEY_CONTEXT)
-    } else {
-        ROOT_CONTEXT.to_string()
-    };
+    let keystrokes: Vec<&str> = shortcut.keys.split_whitespace().collect();
+    let mut context = ROOT_CONTEXT.to_string();
+    if keystrokes.iter().all(|keystroke| types_or_edits(keystroke)) {
+        context.push_str(&format!(" && !{}", text_input::KEY_CONTEXT));
+    }
+    if keystrokes.iter().any(|keystroke| moves_focus(keystroke)) {
+        context.push_str(&format!(" && !{PANEL_CONTEXT}"));
+    }
     let predicate = KeyBindingContextPredicate::parse(&context)?;
-    let action = RunCommand {
-        id: shortcut.command.clone(),
-    };
     Ok(KeyBinding::load(
         &keys,
-        Box::new(action),
+        Box::new(shortcut.command.clone()),
         Some(predicate.into()),
         false,
         None,
@@ -94,13 +109,18 @@ fn binding(shortcut: &Shortcut, cx: &App) -> gpui::Result<KeyBinding> {
     )?)
 }
 
-/// Rewrites the neutral `cmd` to GPUI's per-platform `secondary`.
+/// Rewrites the neutral `cmd` to GPUI's per-platform `secondary`, and the
+/// registry's `minus` to the key itself.
 fn platform_keys(keys: &str) -> String {
     keys.split_whitespace()
         .map(|keystroke| {
             keystroke
                 .split('-')
-                .map(|part| if part == "cmd" { "secondary" } else { part })
+                .map(|part| match part {
+                    "cmd" => "secondary",
+                    "minus" => "-",
+                    other => other,
+                })
                 .collect::<Vec<_>>()
                 .join("-")
         })
@@ -118,12 +138,17 @@ fn modifiers_and_key(keystroke: &str) -> (Vec<&str>, &str) {
     (parts, key)
 }
 
-/// Whether typing this keystroke in a text field would insert text: a
-/// printable key with at most Shift held.
-fn is_single_key(keystroke: &str) -> bool {
+/// Whether a text field would use this keystroke itself: anything with at
+/// most Shift held, except function keys.
+fn types_or_edits(keystroke: &str) -> bool {
     let (modifiers, key) = modifiers_and_key(keystroke);
-    let printable = key.chars().count() == 1 || key == "space";
-    printable && modifiers.iter().all(|modifier| *modifier == "shift")
+    let function_key = key.len() > 1 && key.starts_with('f') && key[1..].parse::<u8>().is_ok();
+    !function_key && modifiers.iter().all(|modifier| *modifier == "shift")
+}
+
+/// Whether the keystroke is Tab or Shift-Tab, which move focus in panels.
+fn moves_focus(keystroke: &str) -> bool {
+    matches!(keystroke, "tab" | "shift-tab")
 }
 
 fn display_keystroke(keystroke: &str) -> String {
@@ -144,6 +169,7 @@ fn display_keystroke(keystroke: &str) -> String {
         "down" => "↓".to_string(),
         "left" => "←".to_string(),
         "right" => "→".to_string(),
+        "minus" => "-".to_string(),
         other => other.to_uppercase(),
     };
     glyphs.collect::<String>() + &key_name

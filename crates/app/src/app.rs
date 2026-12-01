@@ -9,8 +9,7 @@ use gpui::{
 use crate::{
     assets::Assets,
     commands,
-    components::{dialog, field, popover, text_input::TextInput},
-    menu_bar,
+    components::{dialog, drag, field, popover, text_input::TextInput},
     theme::{Theme, metrics},
 };
 
@@ -23,6 +22,7 @@ pub fn init(cx: &mut App) {
     Theme::init(cx);
     TextInput::bind_keys(cx);
     field::bind_keys(cx);
+    drag::bind_keys(cx);
     popover::bind_keys(cx);
     dialog::bind_keys(cx);
     cx.bind_keys([
@@ -30,8 +30,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("shift-tab", FocusPrevious, None),
     ]);
     commands::init(cx);
-    let host: Vec<_> = commands::host_commands().collect();
-    menu_bar::install(&host, cx);
+    crate::updates::Updates::init(cx);
 }
 
 /// Where the macOS traffic lights sit: panel padding from the left edge,
