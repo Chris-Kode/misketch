@@ -428,6 +428,30 @@ impl<'a> Context<'a> {
         &self.state.renderer
     }
 
+    /// The acting actor's prototype player and its clock, if one is playing.
+    pub(crate) fn player_mut(&mut self) -> Option<&mut (crate::Player, f64)> {
+        self.state.players.get_mut(&self.actor)
+    }
+
+    /// Starts (or replaces) the acting actor's player, with its clock at
+    /// `clock`, and announces the change to the actor's view.
+    pub(crate) fn start_player(&mut self, player: crate::Player, clock: f64) {
+        self.state.players.insert(self.actor, (player, clock));
+        self.announce_player();
+    }
+
+    /// Stops the acting actor's player.
+    pub(crate) fn stop_player(&mut self) {
+        if self.state.players.remove(&self.actor).is_some() {
+            self.announce_player();
+        }
+    }
+
+    /// Tells the windows that the acting actor's player changed.
+    pub(crate) fn announce_player(&mut self) {
+        self.state.events.push(crate::Event::Actor(self.actor));
+    }
+
     /// The offset to repeat when `layers` are exactly the copies the actor
     /// made last: how far they have moved from their originals. Zero
     /// otherwise.
