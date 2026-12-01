@@ -13,6 +13,10 @@ This project does not allow tests. Do not write, generate, or suggest tests of a
 
 Don't propose tests in code reviews either. Check changes by building and linting (`cargo check`, `cargo clippy`) and by running the program.
 
+## Interface design
+
+[DESIGN.md](DESIGN.md) is the design system for the client: color, type, spacing and motion tokens, the panel layout, components, and the parity rules that make people and the agent equal actors in a file. Read it before building or changing any interface, and follow it exactly: no value outside that file may appear in the interface. If a design needs something it does not cover, update DESIGN.md first.
+
 ## Code design
 
 Write code at two levels:
