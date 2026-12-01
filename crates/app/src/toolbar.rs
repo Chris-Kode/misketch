@@ -139,6 +139,12 @@ impl Tool {
         Tool::ALL.into_iter().find(|tool| tool.command() == id)
     }
 
+    /// Whether this tool and `other` share a toolbar slot (shape variants,
+    /// frame and section, pen and pencil).
+    pub fn shares_slot_with(self, other: Tool) -> bool {
+        self.slot() == other.slot()
+    }
+
     /// The toolbar slot that shows this tool: shapes share one slot, as do
     /// frame and section, and pen and pencil.
     fn slot(self) -> Slot {
@@ -183,8 +189,8 @@ const GROUPS: [&[Slot]; 3] = [
 pub struct Toolbar {
     active: Tool,
     remembered: Vec<Tool>,
-    on_select: Option<Rc<dyn Fn(Tool, &mut Window, &mut App)>>,
-    on_variants: Option<Rc<dyn Fn(Tool, &mut Window, &mut App)>>,
+    on_select: Option<Rc<dyn Fn(&Tool, &mut Window, &mut App)>>,
+    on_variants: Option<Rc<dyn Fn(&Tool, &mut Window, &mut App)>>,
 }
 
 impl Toolbar {
@@ -205,13 +211,13 @@ impl Toolbar {
     }
 
     /// Runs when a tool is chosen.
-    pub fn on_select(mut self, handler: impl Fn(Tool, &mut Window, &mut App) + 'static) -> Self {
+    pub fn on_select(mut self, handler: impl Fn(&Tool, &mut Window, &mut App) + 'static) -> Self {
         self.on_select = Some(Rc::new(handler));
         self
     }
 
     /// Runs when the active slot is clicked again, to offer its variants.
-    pub fn on_variants(mut self, handler: impl Fn(Tool, &mut Window, &mut App) + 'static) -> Self {
+    pub fn on_variants(mut self, handler: impl Fn(&Tool, &mut Window, &mut App) + 'static) -> Self {
         self.on_variants = Some(Rc::new(handler));
         self
     }
@@ -263,7 +269,7 @@ impl RenderOnce for Toolbar {
                     .on_click(move |_, window, cx| {
                         let handler = if active { &on_variants } else { &on_select };
                         if let Some(handler) = handler {
-                            handler(tool, window, cx);
+                            handler(&tool, window, cx);
                         }
                     });
                 if let Some(keys) = tool.shortcut() {

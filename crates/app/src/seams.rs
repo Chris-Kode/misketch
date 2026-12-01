@@ -181,11 +181,22 @@ pub struct InspectorPaint {
     pub opacity: f64,
 }
 
+/// A quiet button in an inspector section's title row ("Add fill").
+#[derive(Clone, Debug)]
+pub struct SectionAction {
+    /// The icon.
+    pub icon: Icon,
+    /// The command it runs (its label shows in the tooltip).
+    pub command: CommandInfo,
+}
+
 /// One inspector section: a title and rows of fields or paints.
 #[derive(Clone, Debug)]
 pub struct InspectorSection {
     /// Title ("Layout", "Fill").
     pub title: SharedString,
+    /// Buttons in the title row.
+    pub actions: Vec<SectionAction>,
     /// Field rows, two fields per row at most.
     pub rows: Vec<Vec<InspectorField>>,
     /// Paint rows.

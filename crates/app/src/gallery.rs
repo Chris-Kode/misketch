@@ -64,7 +64,7 @@ impl Gallery {
             }),
             cx.new(|cx| {
                 let mut field = Field::number("Y", 64., window, cx);
-                field.set_held_by(Some(Actor::agent("Claude")), cx);
+                field.set_held_by(Some(Actor::agent("Claude")), window, cx);
                 field
             }),
             cx.new(|cx| Field::text("#", "1F5EFF", window, cx).mono()),

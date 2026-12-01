@@ -429,9 +429,13 @@ impl Menu {
 }
 
 impl Render for Menu {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = *Theme::of(cx).colors();
         let entity = cx.entity();
+        // Submenus open to the right unless that would leave the window.
+        let opens_left = self.bounds.is_some_and(|bounds| {
+            bounds.right() + metrics::MENU_MIN_WIDTH > window.viewport_size().width
+        });
         let rows =
             self.entries.iter().enumerate().map(|(index, entry)| {
                 let highlighted = self.highlighted == Some(index);
@@ -505,9 +509,20 @@ impl Render for Menu {
                                         div()
                                             .absolute()
                                             .top(-metrics::SPACE_1 - metrics::HAIRLINE)
-                                            .left(relative(1.))
+                                            .map(|this| {
+                                                if opens_left {
+                                                    this.right(relative(1.))
+                                                } else {
+                                                    this.left(relative(1.))
+                                                }
+                                            })
                                             .child(
                                                 Popover::new(("submenu", index))
+                                                    .anchor(if opens_left {
+                                                        Anchor::TopRight
+                                                    } else {
+                                                        Anchor::TopLeft
+                                                    })
                                                     .priority(2)
                                                     .child(open.menu.clone()),
                                             ),

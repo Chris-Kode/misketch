@@ -7,9 +7,10 @@
 //! always means the Control key.
 //!
 //! A shortcut fires [`RunCommand`] with its command id, dispatched to the
-//! focused view and its ancestors. Shortcuts without `cmd`, `ctrl` or `alt`
-//! (single keys such as `v` or `shift-a`) never fire while a text input has
-//! focus, so typing is never mistaken for a tool switch.
+//! focused view and its ancestors. Shortcuts that would type text (a
+//! printable key alone or with Shift, such as `v` or `shift-a`) never fire
+//! while a text input has focus, so typing is never mistaken for a tool
+//! switch.
 
 use gpui::{Action, App, KeyBinding, KeyBindingContextPredicate, SharedString};
 
@@ -117,9 +118,12 @@ fn modifiers_and_key(keystroke: &str) -> (Vec<&str>, &str) {
     (parts, key)
 }
 
+/// Whether typing this keystroke in a text field would insert text: a
+/// printable key with at most Shift held.
 fn is_single_key(keystroke: &str) -> bool {
-    let (modifiers, _) = modifiers_and_key(keystroke);
-    modifiers.iter().all(|modifier| *modifier == "shift")
+    let (modifiers, key) = modifiers_and_key(keystroke);
+    let printable = key.chars().count() == 1 || key == "space";
+    printable && modifiers.iter().all(|modifier| *modifier == "shift")
 }
 
 fn display_keystroke(keystroke: &str) -> String {

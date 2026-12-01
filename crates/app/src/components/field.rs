@@ -17,6 +17,7 @@ use gpui::{
 use super::{
     drag::pointer_capture,
     expression::{self, NumberEdit},
+    swatch::Swatch,
     text_input::{TextInput, TextInputEvent},
 };
 use crate::{
@@ -48,6 +49,8 @@ pub enum FieldLabel {
     Text(SharedString),
     /// An icon label (corner radius, rotation).
     Icon(Icon),
+    /// A color swatch (paint rows: the swatch labels the hex value).
+    Swatch(gpui::Hsla),
 }
 
 impl From<&'static str> for FieldLabel {
@@ -151,13 +154,13 @@ impl Field {
 
     fn new(label: FieldLabel, value: Value, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| TextInput::new(window, cx));
-        input.update(cx, |input, _| input.set_placeholder("Mixed"));
+        input.update(cx, |input, _| {
+            input.set_placeholder("Mixed");
+            input.select_all_on_focus();
+        });
         let events = cx.subscribe_in(&input, window, Self::on_input_event);
         let input_focus = input.focus_handle(cx);
-        let select_on_focus = cx.on_focus(&input_focus, window, |this, _, cx| {
-            this.input.update(cx, |input, cx| input.select_all_text(cx));
-            cx.notify();
-        });
+        let redraw_on_focus = cx.on_focus(&input_focus, window, |_, _, cx| cx.notify());
         Self {
             input,
             label,
@@ -168,7 +171,7 @@ impl Field {
             value,
             scrub: None,
             held_by: None,
-            _subscriptions: vec![events, select_on_focus],
+            _subscriptions: vec![events, redraw_on_focus],
         }
     }
 
@@ -211,8 +214,19 @@ impl Field {
 
     /// Marks the field as being changed by `actor` (read-only for you), or
     /// releases it with `None`.
-    pub fn set_held_by(&mut self, actor: Option<Actor>, cx: &mut Context<Self>) {
+    pub fn set_held_by(
+        &mut self,
+        actor: Option<Actor>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let held = actor.is_some();
         self.held_by = actor;
+        self.input.update(cx, |input, _| input.set_tab_stop(!held));
+        if held && self.input.read(cx).is_focused(window) {
+            self.show_value(cx);
+            window.blur(cx);
+        }
         cx.notify();
     }
 
@@ -391,6 +405,7 @@ impl Render for Field {
         let label = match &self.label {
             FieldLabel::Text(text) => div().child(text.clone()).into_any_element(),
             FieldLabel::Icon(icon) => icon.element().into_any_element(),
+            FieldLabel::Swatch(color) => Swatch::new(*color).into_any_element(),
         };
         div()
             .key_context(KEY_CONTEXT)

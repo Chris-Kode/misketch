@@ -316,6 +316,9 @@ pub mod metrics {
     pub const AVATAR_RING: Pixels = px(2.);
     /// The presence bar on a layer row selected by another actor.
     pub const PRESENCE_BAR: Pixels = px(2.);
+    /// Your selection's resize handles. DESIGN.md sets no handle size; this
+    /// is the spacing scale's 8px step.
+    pub const HANDLE: Pixels = SPACE_2;
     /// The border that frames the viewport in follow mode.
     pub const FOLLOW_BORDER: Pixels = px(2.);
     /// Opacity of an idle actor's parked cursor.

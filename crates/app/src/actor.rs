@@ -403,3 +403,29 @@ impl CursorGlide {
         self.from + (self.to - self.from) * eased
     }
 }
+
+/// A 6px mark identifying an actor in dense rows (history): a square for an
+/// agent, a circle for a person, in their presence color.
+#[derive(IntoElement)]
+pub struct ActorMarker {
+    actor: Actor,
+}
+
+impl ActorMarker {
+    /// `actor`'s marker.
+    pub fn new(actor: &Actor) -> Self {
+        Self {
+            actor: actor.clone(),
+        }
+    }
+}
+
+impl RenderOnce for ActorMarker {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        div()
+            .flex_none()
+            .size(metrics::AGENT_MARKER)
+            .bg(self.actor.fill())
+            .when(!self.actor.is_agent(), |this| this.rounded_full())
+    }
+}

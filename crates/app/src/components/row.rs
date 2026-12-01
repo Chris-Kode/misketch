@@ -43,6 +43,7 @@ pub struct Row {
     on_hover: Option<Rc<dyn Fn(&bool, &mut Window, &mut App)>>,
     inset: bool,
     rounded: bool,
+    pin_controls: bool,
     blank_icon: bool,
     trailing_icon: Option<Icon>,
 }
@@ -72,6 +73,7 @@ impl Row {
             on_hover: None,
             inset: false,
             rounded: false,
+            pin_controls: false,
             blank_icon: false,
             trailing_icon: None,
         }
@@ -180,6 +182,13 @@ impl Row {
     /// Adds a control shown only while the row is hovered or selected.
     pub fn hover_control(mut self, control: impl IntoElement) -> Self {
         self.hover_controls.push(control.into_any_element());
+        self
+    }
+
+    /// Keeps the hover controls visible at rest (a locked or hidden layer
+    /// shows its state without hovering).
+    pub fn pin_controls(mut self, pinned: bool) -> Self {
+        self.pin_controls = pinned;
         self
     }
 
@@ -294,8 +303,11 @@ impl RenderOnce for Row {
                 .into_any_element(),
         };
 
-        let has_hover_controls = !self.hover_controls.is_empty();
-        div()
+        // Controls shown at rest sit in the row's flow; hover-only controls
+        // overlay its right end, so they never take room from the label.
+        let pinned_controls = self.selected || self.pin_controls;
+        let mut hover_controls = Some(self.hover_controls).filter(|controls| !controls.is_empty());
+        let row = div()
             .id(self.id)
             .group(group.clone())
             .relative()
@@ -353,18 +365,13 @@ impl RenderOnce for Row {
             })
             .when_some(self.leading, |this, leading| this.child(leading))
             .child(label)
-            .when(has_hover_controls, |this| {
-                let selected = self.selected;
+            .when(pinned_controls, |this| {
                 this.child(
                     div()
                         .flex()
                         .flex_none()
                         .items_center()
-                        .when(!selected, |this| {
-                            this.opacity(0.)
-                                .group_hover(group, |style| style.opacity(1.))
-                        })
-                        .children(self.hover_controls),
+                        .children(hover_controls.take().into_iter().flatten()),
                 )
             })
             .when_some(self.trailing, |this, trailing| {
@@ -387,6 +394,25 @@ impl RenderOnce for Row {
             })
             .when_some(self.trailing_icon, |this, icon| {
                 this.child(icon.element().text_color(icon_color))
-            })
+            });
+        match hover_controls.filter(|_| interactive) {
+            Some(controls) => row.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .right_0()
+                    .bottom_0()
+                    .flex()
+                    .items_center()
+                    .pl(metrics::SPACE_2)
+                    .pr(metrics::SPACE_1)
+                    .bg(colors.surface_hover)
+                    .when(self.rounded, |this| this.rounded(radius::R2))
+                    .opacity(0.)
+                    .group_hover(group, |style| style.opacity(1.))
+                    .children(controls),
+            ),
+            None => row,
+        }
     }
 }

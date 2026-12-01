@@ -79,6 +79,7 @@ pub struct TextInput {
     last_bounds: Option<Bounds<Pixels>>,
     is_selecting: bool,
     selecting_words_from: Option<Range<usize>>,
+    selects_all_on_focus: bool,
 }
 
 impl EventEmitter<TextInputEvent> for TextInput {}
@@ -140,6 +141,12 @@ impl TextInput {
     /// An empty, left-aligned input.
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle().tab_stop(true);
+        cx.on_focus(&focus_handle, window, |this, _, cx| {
+            if this.selects_all_on_focus {
+                this.select_all_text(cx);
+            }
+        })
+        .detach();
         cx.on_blur(&focus_handle, window, |this, _window, cx| {
             this.is_selecting = false;
             cx.emit(TextInputEvent::Blurred);
@@ -160,6 +167,7 @@ impl TextInput {
             last_bounds: None,
             is_selecting: false,
             selecting_words_from: None,
+            selects_all_on_focus: false,
         }
     }
 
@@ -186,6 +194,18 @@ impl TextInput {
     /// Sets the horizontal alignment of the text (numbers are right-aligned).
     pub fn set_alignment(&mut self, alignment: TextAlign) {
         self.alignment = alignment;
+    }
+
+    /// Includes the input in Tab order or leaves it out (an input another
+    /// actor holds).
+    pub fn set_tab_stop(&mut self, tab_stop: bool) {
+        self.focus_handle = self.focus_handle.clone().tab_stop(tab_stop);
+    }
+
+    /// Selects the whole text whenever the input gains focus, by click or by
+    /// Tab (numeric fields: typing replaces the value).
+    pub fn select_all_on_focus(&mut self) {
+        self.selects_all_on_focus = true;
     }
 
     /// Selects the whole text.
@@ -333,7 +353,12 @@ impl TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let gaining_focus = !self.focus_handle.is_focused(window);
         window.focus(&self.focus_handle, cx);
+        if gaining_focus && self.selects_all_on_focus && !event.modifiers.shift {
+            self.select_all_text(cx);
+            return;
+        }
         let offset = self.index_for_mouse_position(event.position);
         match event.click_count {
             2 => {
