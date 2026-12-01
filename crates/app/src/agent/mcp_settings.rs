@@ -280,11 +280,17 @@ impl McpSettings {
                     .unwrap_or("other")
                     .to_owned(),
             };
-            let status = statuses
-                .iter()
-                .find(|status| status.name == name)
-                .map(|status| status.status.clone())
-                .unwrap_or_else(|| "not started".to_owned());
+            // The project's own misketch entry is for Claude Code started by
+            // hand; in this window, Claude reaches the window instead.
+            let status = if scope == Scope::Project && name == "misketch" {
+                "this window instead".to_owned()
+            } else {
+                statuses
+                    .iter()
+                    .find(|status| status.name == name)
+                    .map(|status| status.status.clone())
+                    .unwrap_or_else(|| "not started".to_owned())
+            };
             let failed = status == "failed";
             let editable = !matches!(config, McpServerConfig::Other(_));
             let edit_name = name.clone();

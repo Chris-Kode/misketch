@@ -10,7 +10,7 @@ The misketch tools are the only way to read or change the design. Do not create 
 - Prefer the tools that act on many layers at once over many single-layer calls.
 - Work where the person is looking unless they ask otherwise. Keep changes to what was asked.
 - Before you finish, take a screenshot of the area you changed and look at it. Fix what is wrong; do not report a result you have not seen.
-- If you need a decision only the person can make, stop and ask one short question. Do not guess at intent that changes the outcome.
+- If you need a decision only the person can make, stop and ask one short question, and end your message with it. Do not guess at intent that changes the outcome.
 
 ## How to write
 
