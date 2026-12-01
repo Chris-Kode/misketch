@@ -52,7 +52,8 @@ impl Registry {
     ///
     /// Panics if two commands share an id: ids must be unique.
     pub(crate) fn add<C: Command>(&mut self) {
-        let schema = arguments_schema::<C>();
+        let mut schema = arguments_schema::<C>();
+        note_layers_alias(&mut schema);
         let previous = self.index.insert(C::ID, self.commands.len());
         assert!(previous.is_none(), "two commands have the id {}", C::ID);
         self.commands.push(Registered {
@@ -102,10 +103,11 @@ pub(crate) fn check_arguments(
     command: &Registered,
     arguments: Value,
 ) -> Result<Value, CommandError> {
-    let arguments = match arguments {
+    let mut arguments = match arguments {
         Value::Null => Value::Object(Map::new()),
         other => other,
     };
+    accept_layers_alias(command, &mut arguments)?;
     let mut unknown = Vec::new();
     let definitions = command.schema.get("$defs");
     unknown_fields(&arguments, &command.schema, definitions, "", &mut unknown);
@@ -116,6 +118,62 @@ pub(crate) fn check_arguments(
         command: command.meta.id,
         reason: format!("unknown field {}", unknown.join(", ")),
     })
+}
+
+/// Whether a command's schema takes one `layer` and no `layers`.
+fn takes_one_layer(schema: &Value) -> bool {
+    let properties = &schema["properties"];
+    properties.get("layer").is_some() && properties.get("layers").is_none()
+}
+
+/// Tells the agent, in the `layer` argument's description, that `layers`
+/// works too, since most commands take `layers`.
+fn note_layers_alias(schema: &mut Value) {
+    if !takes_one_layer(schema) {
+        return;
+    }
+    let layer = &mut schema["properties"]["layer"];
+    let description = layer["description"].as_str().unwrap_or_default().to_owned();
+    layer["description"] = Value::String(
+        format!("{description} `layers` with one id is accepted too.")
+            .trim()
+            .to_owned(),
+    );
+}
+
+/// Lets a command that takes one `layer` be called with `layers` holding
+/// one id (or a bare id), as most commands are.
+fn accept_layers_alias(command: &Registered, arguments: &mut Value) -> Result<(), CommandError> {
+    if !takes_one_layer(&command.schema) {
+        return Ok(());
+    }
+    let Some(fields) = arguments.as_object_mut() else {
+        return Ok(());
+    };
+    if fields.contains_key("layer") {
+        return Ok(());
+    }
+    let Some(layers) = fields.remove("layers") else {
+        return Ok(());
+    };
+    let layer = match layers {
+        Value::Array(mut ids) if ids.len() <= 1 => ids.pop(),
+        Value::Array(ids) => {
+            return Err(CommandError::InvalidArguments {
+                command: command.meta.id,
+                reason: format!(
+                    "it reads one layer at a time and `layers` has {}; pass one id as `layer` and call it once per layer",
+                    ids.len()
+                ),
+            });
+        }
+        Value::Null => None,
+        id => Some(id),
+    };
+    if let Some(layer) = layer {
+        fields.insert("layer".into(), layer);
+    }
+    Ok(())
 }
 
 fn run_json<C: Command>(context: &mut Context, arguments: Value) -> Result<Value, CommandError> {

@@ -189,6 +189,15 @@ impl History {
         self.redo.remove(&actor);
         let gesture_entry = self.gestures.get(&actor).and_then(|gesture| gesture.entry);
         if let Some(entry) = gesture_entry.and_then(|id| self.entry_mut(id)) {
+            // Entering vector edit converts the shape first; what the
+            // person did is edit the vector.
+            if entry.command == "vector.convert"
+                && command.starts_with("vector.")
+                && command != "vector.convert"
+            {
+                entry.command = command;
+                entry.label = "Edit vector";
+            }
             entry.change.extend(change);
             entry.selections.after = selections.after;
             entry.time = now();
