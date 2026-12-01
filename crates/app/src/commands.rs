@@ -58,6 +58,8 @@ const SHELL: &[(&str, &str, &str, Option<&str>)] = &[
         Some("shift-f6"),
     ),
     ("view.share", "Share…", NO_ARGUMENTS, None),
+    ("agent.stop", "Stop Claude", NO_ARGUMENTS, None),
+    ("mcp.settings", "MCP servers…", NO_ARGUMENTS, None),
     (
         "theme.set",
         "Use system appearance",
