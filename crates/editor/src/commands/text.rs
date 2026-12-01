@@ -1,6 +1,9 @@
 //! Text content and typography.
 
-use misketch_core::{NodeId, NodeKind, TextAlign, TextAutoResize, TextVerticalAlign};
+use misketch_core::text::Mixed;
+use misketch_core::{
+    NodeId, NodeKind, TextAlign, TextAutoResize, TextDecoration, TextVerticalAlign,
+};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -16,6 +19,8 @@ pub(super) fn register(registry: &mut Registry) {
     registry.add::<TextSetStyle>();
     registry.add::<TextSetAlign>();
     registry.add::<TextSetAutoResize>();
+    registry.add::<TextToggle>();
+    registry.add::<TextAdjustFontSize>();
 }
 
 /// The text layers among the targets.
@@ -242,6 +247,135 @@ impl Command for TextSetAutoResize {
         let texts = text_layers(context, &self.layers)?;
         update_targets(context, &texts, |node| {
             node.text.auto_resize = self.auto_resize
+        })?;
+        Ok(())
+    }
+}
+
+/// The range of `text` that character indices `start`..`end` cover, in
+/// bytes; the whole text when both are omitted.
+fn byte_range(text: &str, start: Option<usize>, end: Option<usize>) -> std::ops::Range<usize> {
+    let start = byte_offset(text, start.unwrap_or(0));
+    let end = end.map_or(text.len(), |end| byte_offset(text, end));
+    start..end.max(start)
+}
+
+/// A style a text toggle turns on or off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TextToggleStyle {
+    /// Weight 700, or back to 400.
+    Bold,
+    /// The italic face.
+    Italic,
+    /// An underline.
+    Underline,
+    /// A line through.
+    Strikethrough,
+}
+
+/// Toggles bold, italic, underline or strikethrough.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+pub struct TextToggle {
+    /// Text layers to change. Omit to use the selection.
+    #[serde(default)]
+    pub layers: Targets,
+    /// What to toggle.
+    pub style: TextToggleStyle,
+    /// First character of the range (character index, not bytes). Omit
+    /// `start` and `end` for the whole text.
+    pub start: Option<usize>,
+    /// One past the last character. Defaults to the end.
+    pub end: Option<usize>,
+}
+
+impl Command for TextToggle {
+    type Output = ();
+    const ID: &'static str = "text.toggle";
+    const LABEL: &'static str = "Toggle text style";
+    const DESCRIPTION: &'static str = "Turns bold, italic, underline or strikethrough on for a text range (or whole layers), or off if the whole range already has it. Returns nothing.";
+    const CATEGORY: Category = Category::Text;
+    const KIND: CommandKind = CommandKind::Edit;
+    const NEEDS_SELECTION: bool = true;
+    const SHORTCUTS: &'static [crate::Shortcut] = &[
+        crate::Shortcut::with("cmd-b", r#"{"style":"bold"}"#),
+        crate::Shortcut::with("cmd-i", r#"{"style":"italic"}"#),
+        crate::Shortcut::with("cmd-u", r#"{"style":"underline"}"#),
+        crate::Shortcut::with("cmd-shift-x", r#"{"style":"strikethrough"}"#),
+    ];
+
+    fn run(self, context: &mut Context) -> Result<(), CommandError> {
+        let texts = text_layers(context, &self.layers)?;
+        update_targets(context, &texts, |node| {
+            let text = &mut node.text;
+            let range = byte_range(&text.characters, self.start, self.end);
+            let current = text.style_in(range.clone());
+            let decoration = |wanted| match current.decoration {
+                Mixed::Same(decoration) if decoration == wanted => TextDecoration::None,
+                _ => wanted,
+            };
+            match self.style {
+                TextToggleStyle::Bold => {
+                    let weight = match current.font_weight {
+                        Mixed::Same(weight) if weight >= 600 => 400,
+                        _ => 700,
+                    };
+                    text.update_style(range, |style| style.font_weight = weight);
+                }
+                TextToggleStyle::Italic => {
+                    let italic = current.italic != Mixed::Same(true);
+                    text.update_style(range, |style| style.italic = italic);
+                }
+                TextToggleStyle::Underline => {
+                    let value = decoration(TextDecoration::Underline);
+                    text.update_style(range, |style| style.decoration = value);
+                }
+                TextToggleStyle::Strikethrough => {
+                    let value = decoration(TextDecoration::Strikethrough);
+                    text.update_style(range, |style| style.decoration = value);
+                }
+            }
+        })?;
+        Ok(())
+    }
+}
+
+/// Makes text bigger or smaller.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+pub struct TextAdjustFontSize {
+    /// Text layers to change. Omit to use the selection.
+    #[serde(default)]
+    pub layers: Targets,
+    /// Pixels to add to every font size in the range; negative shrinks.
+    pub delta: f64,
+    /// First character of the range (character index). Omit `start` and
+    /// `end` for the whole text.
+    pub start: Option<usize>,
+    /// One past the last character. Defaults to the end.
+    pub end: Option<usize>,
+}
+
+impl Command for TextAdjustFontSize {
+    type Output = ();
+    const ID: &'static str = "text.adjust_font_size";
+    const LABEL: &'static str = "Change font size";
+    const DESCRIPTION: &'static str = "Adds `delta` pixels to every font size in a text range or whole layers (never below 1px), keeping mixed sizes mixed. Returns nothing.";
+    const CATEGORY: Category = Category::Text;
+    const KIND: CommandKind = CommandKind::Edit;
+    const NEEDS_SELECTION: bool = true;
+    const SHORTCUTS: &'static [crate::Shortcut] = &[
+        crate::Shortcut::with("cmd-shift-.", r#"{"delta":1}"#),
+        crate::Shortcut::with("cmd-shift-,", r#"{"delta":-1}"#),
+    ];
+
+    fn run(self, context: &mut Context) -> Result<(), CommandError> {
+        let texts = text_layers(context, &self.layers)?;
+        update_targets(context, &texts, |node| {
+            let text = &mut node.text;
+            let range = byte_range(&text.characters, self.start, self.end);
+            text.update_style(range, |style| {
+                style.font_size = (style.font_size + self.delta).max(1.0);
+            });
         })?;
         Ok(())
     }
