@@ -867,7 +867,7 @@ impl CanvasView {
                 && self.guide.is_none()
                 && self.view_options(cx).rulers;
             let guide = over_guide
-                .then(|| self.pointer)
+                .then_some(self.pointer)
                 .flatten()
                 .and_then(|pointer| {
                     rulers::guide_at(editor.document(), &projection, pointer.position)
@@ -1248,7 +1248,7 @@ impl CanvasView {
         let editor = self.session.read(cx).editor();
         editor
             .actor(editor.you())
-            .map(|you| you.view.clone())
+            .map(|you| you.view)
             .unwrap_or_default()
     }
 
