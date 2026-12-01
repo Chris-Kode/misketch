@@ -3,11 +3,13 @@
 //! paint. Built once per document and updated from each [`Change`], so
 //! drawing a tile never parses paths or lays out text again.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use kurbo::{BezPath, Rect};
-use misketch_core::{Change, Document, Effect, FillRule, Node, NodeId, NodeKind, shape, text};
+use misketch_core::{
+    Change, Document, Effect, FillRule, Node, NodeId, NodeKind, Op, PaintKind, shape, text,
+};
 
 use crate::geometry::{StrokeGeometry, to_skia_path, union};
 
@@ -17,17 +19,43 @@ pub(crate) struct Shape {
     /// The outline that fills fill and strokes stroke. For text, every glyph
     /// run together.
     pub outline: BezPath,
-    /// The outline for the rasterizer; `None` when it encloses nothing.
+    /// The whole outline for the rasterizer, to stroke; `None` when it
+    /// encloses nothing.
     pub path: Option<tiny_skia::Path>,
-    /// Which regions of the outline are inside.
-    pub fill_rule: FillRule,
+    /// The filled area: the union of these paths, each filled with its own
+    /// rule.
+    pub regions: Vec<Region>,
     /// Text only: glyph runs with the span whose fills paint them.
     pub runs: Vec<Run>,
+    /// Text only: glyphs with their own colors (emoji), drawn as images on
+    /// top of the runs.
+    pub color_glyphs: Vec<text::ColorGlyph>,
     /// The stroke, ready to draw.
     pub stroke: StrokeGeometry,
     /// What the node paints itself (fills, strokes, markers), excluding
     /// children and effects. `None` when it paints nothing.
     pub ink: Option<Rect>,
+}
+
+/// One path of an outline with the rule that decides its inside.
+#[derive(Debug)]
+pub(crate) struct Region {
+    /// The path, in local coordinates.
+    pub outline: BezPath,
+    /// The path for the rasterizer.
+    pub path: tiny_skia::Path,
+    /// Which enclosed areas are inside.
+    pub rule: FillRule,
+}
+
+impl Region {
+    fn new(outline: BezPath, rule: FillRule) -> Option<Self> {
+        Some(Self {
+            path: to_skia_path(&outline)?,
+            outline,
+            rule,
+        })
+    }
 }
 
 /// Glyph outlines painted with one set of fills.
@@ -57,6 +85,8 @@ pub(crate) struct Entry {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Scene {
     entries: imbl::HashMap<NodeId, Entry>,
+    /// The font revision text shapes were made with.
+    fonts: u64,
 }
 
 /// A region of a page that must be drawn again.
@@ -74,7 +104,10 @@ pub(crate) const EVERYWHERE: Rect = Rect::new(-1e300, -1e300, 1e300, 1e300);
 impl Scene {
     /// The geometry of `root` and everything below it.
     pub(crate) fn build(document: &Document, root: NodeId) -> Self {
-        let mut scene = Self::default();
+        let mut scene = Self {
+            fonts: text::fonts::revision(),
+            ..Self::default()
+        };
         let mut order: Vec<NodeId> = std::iter::once(root)
             .chain(document.descendants(root))
             .collect();
@@ -85,6 +118,12 @@ impl Scene {
             scene.refresh_bounds(document, id);
         }
         scene
+    }
+
+    /// Whether fonts were added or removed since text was shaped, so text
+    /// shapes (and everything drawn from them) are out of date.
+    pub(crate) fn fonts_changed(&self) -> bool {
+        self.fonts != text::fonts::revision()
     }
 
     /// The cached geometry of a node.
@@ -108,7 +147,29 @@ impl Scene {
     ) -> Vec<Damage> {
         let touched = change.touched();
         let mut damage = Vec::new();
-        for id in &touched {
+        // Resizing or rounding a plainly painted box changes pixels only
+        // along its edges and corners.
+        let edges: HashMap<NodeId, Vec<Rect>> = touched
+            .iter()
+            .filter_map(|id| Some((*id, edge_damage(old.node(*id)?, new.node(*id)?)?)))
+            .filter(|_| change.ops().iter().all(|op| matches!(op, Op::Patch { .. })))
+            .collect();
+        for (id, regions) in &edges {
+            let Some(page) = new.page_of(*id) else {
+                continue;
+            };
+            let to_page = new.world_transform(*id);
+            for region in regions {
+                self.push_widened(
+                    new,
+                    *id,
+                    page,
+                    Some(to_page.transform_rect_bbox(*region)),
+                    &mut damage,
+                );
+            }
+        }
+        for id in touched.iter().filter(|id| !edges.contains_key(id)) {
             self.collect_damage(old, *id, &mut damage);
         }
 
@@ -162,7 +223,7 @@ impl Scene {
             self.refresh_bounds(new, id);
         }
 
-        for id in &touched {
+        for id in touched.iter().filter(|id| !edges.contains_key(id)) {
             self.collect_damage(new, *id, &mut damage);
         }
         damage
@@ -194,6 +255,20 @@ impl Scene {
                     .and_then(|parent| self.page_bounds(document, parent)),
             );
         }
+        self.push_widened(document, id, page, area, damage);
+    }
+
+    /// Adds `area` (page coordinates) where `id` changed to `damage`,
+    /// widened by what its ancestors derive from it: effects, and boolean
+    /// outlines made of it.
+    fn push_widened(
+        &self,
+        document: &Document,
+        id: NodeId,
+        page: NodeId,
+        mut area: Option<Rect>,
+        damage: &mut Vec<Damage>,
+    ) {
         for ancestor in document.ancestors(id) {
             let Some(ancestor_node) = document.node(ancestor) else {
                 break;
@@ -277,6 +352,19 @@ impl Scene {
     }
 }
 
+/// A node's children in the order they are drawn, bottom first. Auto
+/// layout containers can draw their first child on top.
+pub(crate) fn drawing_order<'a>(
+    document: &'a Document,
+    id: NodeId,
+) -> std::borrow::Cow<'a, [NodeId]> {
+    let children = document.children(id);
+    match document.node(id) {
+        Some(node) if node.layout.first_on_top => children.iter().rev().copied().collect(),
+        _ => std::borrow::Cow::Borrowed(children),
+    }
+}
+
 /// Whether a node's children are drawn as layers of their own (a boolean's
 /// children only contribute to its outline).
 pub(crate) fn draws_children(node: &Node) -> bool {
@@ -285,8 +373,10 @@ pub(crate) fn draws_children(node: &Node) -> bool {
 
 fn shape_of(document: &Document, id: NodeId, node: &Node) -> Shape {
     let mut runs = Vec::new();
-    let (outline, fill_rule) = if node.kind == NodeKind::Text {
+    let mut color_glyphs = Vec::new();
+    let (outline, regions) = if node.kind == NodeKind::Text {
         let layout = text::layout(&node.text, node.size);
+        color_glyphs = layout.color_glyphs.clone();
         let mut outline = BezPath::new();
         for run in &layout.runs {
             outline.extend(run.outline.iter());
@@ -296,27 +386,35 @@ fn shape_of(document: &Document, id: NodeId, node: &Node) -> Shape {
                 span: run.span,
             });
         }
-        (outline, FillRule::NonZero)
+        let regions = Region::new(outline.clone(), FillRule::NonZero)
+            .into_iter()
+            .collect();
+        (outline, regions)
     } else {
-        let outline = shape::outline(document, id);
-        let fill_rule = outline
-            .paths
-            .first()
-            .map_or(FillRule::NonZero, |path| path.fill_rule);
-        let mut merged = BezPath::new();
-        for path in outline.paths {
-            merged.extend(path.path);
+        let paths = shape::outline(document, id).paths;
+        let mut outline = BezPath::new();
+        for path in &paths {
+            outline.extend(path.path.iter());
         }
-        (merged, fill_rule)
+        let regions = paths
+            .into_iter()
+            .filter_map(|path| Region::new(path.path, path.fill_rule))
+            .collect();
+        (outline, regions)
     };
     let stroke = StrokeGeometry::of(node, &outline);
     let path = to_skia_path(&outline);
-    let ink = ink_of(node, &outline, &stroke);
+    let glyph_ink = color_glyphs
+        .iter()
+        .map(|glyph| glyph.bounds)
+        .reduce(|a, b| a.union(b));
+    let ink = union(ink_of(node, &outline, &stroke), glyph_ink);
     Shape {
         outline,
         path,
-        fill_rule,
+        regions,
         runs,
+        color_glyphs,
         stroke,
         ink,
     }
@@ -396,4 +494,97 @@ pub(crate) fn blur_sigma(radius: f64) -> f64 {
 /// How far a blur of `radius` visibly spreads, in the same unit.
 pub(crate) fn blur_extent(radius: f64) -> f64 {
     blur_sigma(radius) * 3.0
+}
+
+/// Where a box layer's pixels can differ between `before` and `after`, in
+/// its local coordinates, when only its size or corner radii changed and its
+/// paints do not depend on its size (solid colors, no dashes or effects).
+/// `None` when the whole layer may differ.
+fn edge_damage(before: &Node, after: &Node) -> Option<Vec<Rect>> {
+    let plain = |node: &Node| {
+        matches!(
+            node.kind,
+            NodeKind::Frame
+                | NodeKind::Rectangle
+                | NodeKind::Section
+                | NodeKind::Component
+                | NodeKind::ComponentSet
+                | NodeKind::Instance
+        ) && node
+            .fills
+            .iter()
+            .chain(&node.strokes)
+            .filter(|paint| paint.visible)
+            .all(|paint| matches!(paint.kind, PaintKind::Solid { .. }))
+            && node.stroke.dashes.is_empty()
+            && node.mask.is_none()
+            && node.corner_smoothing == 0.0
+            && !node.effects.iter().any(Effect::is_visible)
+    };
+    if !plain(before) || !plain(after) || before.visible != after.visible {
+        return None;
+    }
+    let patch = before.diff(after);
+    if patch.is_empty()
+        || patch
+            .fields()
+            .iter()
+            .any(|field| !matches!(*field, "size" | "corner_radii"))
+    {
+        return None;
+    }
+    // Inside strokes and per-side rings reach inward by their full weight.
+    let weight = |node: &Node| match node.stroke.side_weights {
+        Some(sides) => sides.top.max(sides.right).max(sides.bottom).max(sides.left),
+        None => node.stroke.weight,
+    };
+    let reach = StrokeGeometry::reach(before).max(StrokeGeometry::reach(after))
+        + weight(before).max(weight(after)).max(0.0)
+        + 1.0;
+    let radius = before
+        .corner_radii
+        .iter()
+        .chain(&after.corner_radii)
+        .fold(0.0, |largest: f64, radius| largest.max(*radius));
+    let (old, new) = (before.size, after.size);
+    // Radii larger than half a side are scaled down to fit, so then every
+    // corner follows the size.
+    let shortest = old.width.min(old.height).min(new.width).min(new.height);
+    if radius * 2.0 >= shortest {
+        return None;
+    }
+    let right = old.width.max(new.width) + reach;
+    let bottom = old.height.max(new.height) + reach;
+    let mut regions = Vec::new();
+    if old.width != new.width {
+        regions.push(Rect::new(
+            old.width.min(new.width) - reach - radius,
+            -reach,
+            right,
+            bottom,
+        ));
+    }
+    if old.height != new.height {
+        regions.push(Rect::new(
+            -reach,
+            old.height.min(new.height) - reach - radius,
+            right,
+            bottom,
+        ));
+    }
+    if before.corner_radii != after.corner_radii {
+        let corner = radius + reach;
+        for (x, y) in [
+            (0.0, 0.0),
+            (old.width, 0.0),
+            (old.width, old.height),
+            (0.0, old.height),
+            (new.width, 0.0),
+            (new.width, new.height),
+            (0.0, new.height),
+        ] {
+            regions.push(Rect::new(x - corner, y - corner, x + corner, y + corner));
+        }
+    }
+    Some(regions)
 }

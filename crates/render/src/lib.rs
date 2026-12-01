@@ -25,6 +25,7 @@ mod export;
 mod geometry;
 mod image;
 mod images;
+mod lift;
 mod paint;
 mod scene;
 mod svg;
@@ -137,12 +138,7 @@ impl Renderer {
     }
 
     fn painter<'a>(&'a self, document: &'a Document, scene: &'a Scene, zoom: f64) -> Painter<'a> {
-        Painter {
-            document,
-            scene,
-            images: &self.images,
-            zoom,
-        }
+        Painter::new(document, scene, &self.images, zoom)
     }
 }
 
