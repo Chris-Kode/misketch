@@ -9,6 +9,7 @@ mod effects;
 mod export;
 mod fill;
 mod layer;
+mod layout_grids;
 mod local_styles;
 mod page;
 mod paint_popover;
@@ -53,6 +54,7 @@ pub fn all(edits: &Edits, window: &mut Window, cx: &mut App) -> Vec<SectionSlot>
         SectionSlot::new::<fill::FillSection>(edits, window, cx),
         SectionSlot::new::<stroke::StrokeSection>(edits, window, cx),
         SectionSlot::new::<effects::EffectsSection>(edits, window, cx),
+        SectionSlot::new::<layout_grids::LayoutGridsSection>(edits, window, cx),
         SectionSlot::new::<text::TextSection>(edits, window, cx),
         SectionSlot::new::<export::ExportSection>(edits, window, cx),
     ]
