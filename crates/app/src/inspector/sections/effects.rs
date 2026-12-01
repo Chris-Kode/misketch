@@ -25,6 +25,9 @@ enum Kind {
     InnerShadow,
     LayerBlur,
     BackgroundBlur,
+    Noise,
+    Texture,
+    Glass,
 }
 
 fn kind_of(effect: &Effect) -> Kind {
@@ -33,6 +36,9 @@ fn kind_of(effect: &Effect) -> Kind {
         Effect::InnerShadow(_) => Kind::InnerShadow,
         Effect::LayerBlur(_) => Kind::LayerBlur,
         Effect::BackgroundBlur(_) => Kind::BackgroundBlur,
+        Effect::Noise(_) => Kind::Noise,
+        Effect::Texture(_) => Kind::Texture,
+        Effect::Glass(_) => Kind::Glass,
     }
 }
 
@@ -46,16 +52,24 @@ fn converted(effect: &Effect, kind: Kind) -> Effect {
             visible: blur.visible,
             ..default_shadow()
         },
+        other => Shadow {
+            visible: other.is_visible(),
+            ..default_shadow()
+        },
     };
     let blur = Blur {
         radius: shadow.blur,
         visible: shadow.visible,
+        progressive: None,
     };
     match kind {
         Kind::DropShadow => Effect::DropShadow(shadow),
         Kind::InnerShadow => Effect::InnerShadow(shadow),
         Kind::LayerBlur => Effect::LayerBlur(blur),
         Kind::BackgroundBlur => Effect::BackgroundBlur(blur),
+        Kind::Noise => Effect::Noise(misketch_core::Noise::default()),
+        Kind::Texture => Effect::Texture(misketch_core::Texture::default()),
+        Kind::Glass => Effect::Glass(misketch_core::Glass::default()),
     }
 }
 
@@ -119,6 +133,7 @@ fn amount(
             Effect::LayerBlur(mut value) | Effect::BackgroundBlur(mut value) => {
                 blur.map(|blur| *blur(&mut value))
             }
+            _ => None,
         },
         move |effect, amount| match effect {
             Effect::DropShadow(value) | Effect::InnerShadow(value) => *shadow(value) = *amount,
@@ -127,6 +142,7 @@ fn amount(
                     *blur(value) = amount.max(0.);
                 }
             }
+            _ => {}
         },
     )
 }
@@ -375,14 +391,7 @@ impl EffectsSection {
             effect(
                 index,
                 |effect| Some(effect.is_visible()),
-                |effect, visible| match effect {
-                    Effect::DropShadow(shadow) | Effect::InnerShadow(shadow) => {
-                        shadow.visible = *visible
-                    }
-                    Effect::LayerBlur(blur) | Effect::BackgroundBlur(blur) => {
-                        blur.visible = *visible
-                    }
-                },
+                |effect, visible| effect.set_visible(*visible),
             ),
             &self.edits,
         );
@@ -392,6 +401,9 @@ impl EffectsSection {
                 Opt::new(Kind::InnerShadow, "Inner shadow"),
                 Opt::new(Kind::LayerBlur, "Layer blur"),
                 Opt::new(Kind::BackgroundBlur, "Background blur"),
+                Opt::new(Kind::Noise, "Noise"),
+                Opt::new(Kind::Texture, "Texture"),
+                Opt::new(Kind::Glass, "Glass"),
             ],
             effect(
                 index,
