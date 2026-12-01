@@ -426,3 +426,25 @@ pub struct Device {
     /// Screen height in pixels.
     pub height: f64,
 }
+
+/// The screen `id` is on: the top-level frame (a frame, component or
+/// instance placed directly on a page or in a section) that is `id` or
+/// contains it. `None` for pages, sections and layers outside any frame.
+pub fn screen_of(document: &crate::Document, id: NodeId) -> Option<NodeId> {
+    use crate::NodeKind;
+    std::iter::once(id)
+        .chain(document.ancestors(id))
+        .find(|candidate| {
+            let is_frame = document.node(*candidate).is_some_and(|node| {
+                matches!(
+                    node.kind,
+                    NodeKind::Frame | NodeKind::Component | NodeKind::Instance
+                )
+            });
+            let on_page = document
+                .parent(*candidate)
+                .and_then(|parent| document.node(parent))
+                .is_some_and(|parent| matches!(parent.kind, NodeKind::Page | NodeKind::Section));
+            is_frame && on_page
+        })
+}
