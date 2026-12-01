@@ -9,6 +9,7 @@
 
 mod context;
 mod conversation;
+mod mcp_command;
 mod mcp_settings;
 mod remote;
 
@@ -30,6 +31,7 @@ use serde_json::json;
 
 use conversation::Conversation;
 pub use conversation::{Author, Message};
+pub use mcp_command::run as serve_mcp;
 pub use mcp_settings::dialog as mcp_settings_dialog;
 
 use crate::session::{RemoteEditor, Session};
@@ -38,7 +40,7 @@ use crate::session::{RemoteEditor, Session};
 const DOUBLE_ESCAPE: Duration = Duration::from_millis(500);
 
 /// The local folder name a project keeps its private state in.
-const STATE_FOLDER: &str = ".misketch";
+pub(crate) const STATE_FOLDER: &str = ".misketch";
 
 /// Claude in one project window. See the module documentation.
 pub struct Agent {

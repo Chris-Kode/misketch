@@ -243,12 +243,9 @@ impl ThreadPanel {
         let follow = self.agent.downgrade();
         div()
             .flex()
-            .items_center()
-            .gap(metrics::SPACE_2)
+            .flex_col()
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
                     .type_style(TypeStyle::Label)
                     .text_color(colors.text_2)
                     .child(format!(
@@ -257,18 +254,21 @@ impl ThreadPanel {
                     )),
             )
             .child(
-                Button::new("thread-follow", "Follow")
-                    .kind(ButtonKind::Quiet)
-                    .on_click(move |_, _, cx| {
-                        let _ = follow.update(cx, |agent, cx| agent.follow(cx));
-                    }),
-            )
-            .child(
-                Button::new("thread-stop", "Stop")
-                    .kind(ButtonKind::Quiet)
-                    .on_click(move |_, _, cx| {
-                        let _ = stop.update(cx, |agent, cx| agent.stop(cx));
-                    }),
+                controls()
+                    .child(
+                        Button::new("thread-follow", "Follow")
+                            .kind(ButtonKind::Quiet)
+                            .on_click(move |_, _, cx| {
+                                let _ = follow.update(cx, |agent, cx| agent.follow(cx));
+                            }),
+                    )
+                    .child(
+                        Button::new("thread-stop", "Stop")
+                            .kind(ButtonKind::Quiet)
+                            .on_click(move |_, _, cx| {
+                                let _ = stop.update(cx, |agent, cx| agent.stop(cx));
+                            }),
+                    ),
             )
     }
 
@@ -287,7 +287,7 @@ impl ThreadPanel {
         };
         let thread = self.agent.downgrade();
         let reveal = self.weak();
-        div()
+        let summary = div()
             .flex()
             .items_center()
             .gap(metrics::SPACE_1)
@@ -305,19 +305,21 @@ impl ThreadPanel {
                         let _ = reveal.update(cx, |_, cx| cx.emit(ThreadEvent::RevealRun(run.0)));
                     }),
             )
-            .child(div().flex_1())
-            .map(|this| {
-                if reverted {
-                    this.child(div().text_color(colors.text_3).child("reverted"))
-                } else {
-                    this.child(
+            .when(reverted, |this| this.child("· reverted"));
+        div()
+            .flex()
+            .flex_col()
+            .child(summary)
+            .when(!reverted, |this| {
+                this.child(
+                    controls().child(
                         Button::new(("revert-run", run.0), "Revert run")
                             .kind(ButtonKind::Quiet)
                             .on_click(move |_, _, cx| {
                                 let _ = thread.update(cx, |agent, cx| agent.revert_run(run.0, cx));
                             }),
-                    )
-                }
+                    ),
+                )
             })
     }
 
@@ -360,6 +362,15 @@ impl ThreadPanel {
                     }),
             )
     }
+}
+
+/// A row of quiet buttons whose labels line up with the text above.
+fn controls() -> gpui::Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(metrics::SPACE_1)
+        .ml(-metrics::SPACE_2)
 }
 
 /// Time of day in mono, `12:04`.

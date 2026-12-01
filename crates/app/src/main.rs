@@ -2,7 +2,9 @@
 //!
 //! `misketch` reopens the last project (or shows the start screen);
 //! `misketch <folder>` opens or creates the project in that folder;
-//! `misketch --gallery` opens the design-system gallery.
+//! `misketch --gallery` opens the design-system gallery;
+//! `misketch mcp [folder]` serves the project's tools to an MCP client over
+//! stdio.
 
 mod actor;
 mod agent;
@@ -34,8 +36,11 @@ use gpui::App;
 
 use crate::assets::Assets;
 
-fn main() {
+fn main() -> std::process::ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
+    if arguments.first().map(String::as_str) == Some("mcp") {
+        return agent::serve_mcp(arguments.get(1).map(std::path::PathBuf::from));
+    }
     let gallery = arguments.iter().any(|argument| argument == "--gallery");
     let project = arguments
         .iter()
@@ -65,4 +70,5 @@ fn main() {
             }
             cx.activate(true);
         });
+    std::process::ExitCode::SUCCESS
 }
