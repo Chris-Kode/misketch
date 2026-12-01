@@ -24,7 +24,7 @@ pub fn populate(session: &Entity<Session>, cx: &mut App) {
     let empty = {
         let document = session.read(cx).editor().document();
         document
-            .pages()
+            .canvas_pages()
             .first()
             .is_none_or(|page| document.children(*page).is_empty())
     };

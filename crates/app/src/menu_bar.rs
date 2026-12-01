@@ -77,6 +77,7 @@ const MENUS: &[(&str, &[Entry])] = &[
             Separator,
             Command("image.place"),
             Command("file.import"),
+            Command("library.manage"),
             Separator,
             Command("export.run"),
             Separator,

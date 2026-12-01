@@ -281,6 +281,8 @@ Shown wherever an agent run is visible (tag menu, thread, history group): **Stop
 
 **Asset tile** (Assets panel). Two columns with an 8px gap inside the panel padding. A 64px tall thumbnail well in `--canvas` with `--radius-2`, the component drawn centered and scaled to fit with 8px inset, then the name in `--type-ui` `--text-2` (one line, truncated). Hover: the well gets a 1px `--rule-strong` outline; pressed or dragging: `--accent`. Groups (page, then each `/` folder in names) are headed by a 28px row in `--type-label` `--text-2`.
 
+**Libraries.** Other projects linked as libraries appear in the Assets panel after the file's own components, one group per library headed by its name, with the same asset tiles. When a library has changed components, styles or variables this file uses, a 6px `--accent` square follows the *Assets* name in the panel's title row and a row at the top of the Assets panel reads `N library updates` in `--text-2` with a quiet *Review* button. The *Libraries* dialog (Assets panel, File menu, command bar) lists each linked library as name in `--type-ui`, folder and counts in mono `--type-label` `--text-2`, and a missing folder in `--danger`; per library a default *N updates* button opens the list of updates (a checkbox and name per update) with *Update selected* and *Update all*, and a quiet destructive *Unlink*. *Link a library…* opens the system folder picker.
+
 **Empty states.** One line of `--type-body` in `--text-2` and one quiet button. No illustration.
 
 **Icons.** One set: 16px grid, 1.5px stroke, square caps, no fill, `currentColor`. No emoji and no two-tone icons.

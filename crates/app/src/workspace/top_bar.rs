@@ -242,9 +242,9 @@ impl Workspace {
         let editor = self.session.read(cx).editor();
         let pages: Vec<(NodeId, SharedString)> = editor
             .document()
-            .pages()
-            .iter()
-            .map(|&page| (page, page_name(editor, page)))
+            .canvas_pages()
+            .into_iter()
+            .map(|page| (page, page_name(editor, page)))
             .collect();
         let current = current_page(editor);
         let position = pages.iter().position(|(page, _)| Some(*page) == current);

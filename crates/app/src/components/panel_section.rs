@@ -44,10 +44,21 @@ impl PanelSection {
         self.modes = Some(Modes {
             names: names.to_vec(),
             current,
+            marked: None,
             on_switch: Rc::new(move |index: &usize, window: &mut Window, cx: &mut App| {
                 on_switch(*index, window, cx)
             }),
         });
+        self
+    }
+
+    /// Marks mode `index` with a small `--accent` square after its name,
+    /// for something waiting there (DESIGN.md §8, library updates). Only
+    /// with [`PanelSection::modes`].
+    pub fn mark_mode(mut self, index: usize) -> Self {
+        if let Some(modes) = &mut self.modes {
+            modes.marked = Some(index);
+        }
         self
     }
 
@@ -119,6 +130,7 @@ impl RenderOnce for PanelSection {
 struct Modes {
     names: Vec<&'static str>,
     current: usize,
+    marked: Option<usize>,
     on_switch: super::Handler<usize>,
 }
 
@@ -137,7 +149,13 @@ impl Modes {
                             .hover(|style| style.text_color(colors.text))
                             .on_click(move |_, window, cx| on_switch(&index, window, cx))
                     })
+                    .flex()
+                    .items_center()
+                    .gap(metrics::SPACE_1)
                     .child(name)
+                    .when(self.marked == Some(index), |this| {
+                        this.child(div().size(metrics::AGENT_MARKER).bg(colors.accent))
+                    })
             }),
         )
     }

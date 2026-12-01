@@ -1508,7 +1508,7 @@ impl Render for CanvasView {
             }))
             .on_drop(cx.listener(|this, dragged: &DraggedComponent, window, cx| {
                 let at = this.projection().to_page(window.mouse_position());
-                this.place_component(dragged.component, at, cx);
+                this.place_component(dragged, at, cx);
             }))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 let at = this.projection().to_page(window.mouse_position());
@@ -1720,17 +1720,17 @@ impl CanvasView {
     /// coordinates), inside the frame there, and selects it.
     fn place_component(
         &mut self,
-        component: NodeId,
+        dragged: &DraggedComponent,
         at: misketch_core::geometry::Point,
         cx: &mut Context<Self>,
     ) {
+        let component = dragged.component;
         let (parent, origin) = {
             let editor = self.session.read(cx).editor();
             let document = editor.document();
-            let size = document
-                .node(component)
-                .map(|node| node.size)
-                .unwrap_or_default();
+            // A library's component is not in this file yet: its size comes
+            // with the drag.
+            let size = dragged.size;
             let page = self.page;
             let target = Picker::new(document, page, &[], 0.0).drop_target(at, &[]);
             let corner = misketch_core::geometry::Point::new(
@@ -1745,7 +1745,7 @@ impl CanvasView {
             let _ = session.run(
                 InstanceCreate {
                     component,
-                    library: None,
+                    library: dragged.library,
                     parent,
                     index: None,
                     x: Some(origin.x),

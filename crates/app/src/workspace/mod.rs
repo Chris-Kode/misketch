@@ -17,6 +17,8 @@ mod history;
 mod host;
 mod inspector;
 mod layers;
+mod libraries;
+mod library_dialog;
 mod thread;
 mod top_bar;
 mod transfer;
@@ -181,6 +183,7 @@ pub struct Workspace {
     layers_share: f32,
     layers: Entity<LayersPanel>,
     assets: Entity<AssetsPanel>,
+    libraries: Entity<libraries::Libraries>,
     showing_assets: bool,
     history: Entity<HistoryPanel>,
     inspector: Entity<InspectorPanel>,
@@ -214,7 +217,18 @@ impl Workspace {
         let project: SharedString = session.read(cx).name().to_string().into();
         crate::recent_projects::record(session.read(cx).folder());
         let layers = cx.new(|cx| LayersPanel::new(session.clone(), window, cx));
-        let assets = cx.new(|cx| AssetsPanel::new(session.clone(), window, cx));
+        let libraries = cx.new(|cx| libraries::Libraries::new(session.clone(), cx));
+        // Another window or app may have changed a library: read them again
+        // when this window comes forward.
+        cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                this.libraries
+                    .update(cx, |libraries, cx| libraries.refresh(cx));
+            }
+        })
+        .detach();
+        cx.observe(&libraries, |_, _, cx| cx.notify()).detach();
+        let assets = cx.new(|cx| AssetsPanel::new(session.clone(), libraries.clone(), window, cx));
         let history = cx.new(|cx| HistoryPanel::new(session.clone(), window, cx));
         let inspector = cx.new(|cx| InspectorPanel::new(session.clone(), window, cx));
         let thread = cx.new(|cx| ThreadPanel::new(session.clone(), window, cx));
@@ -314,14 +328,11 @@ impl Workspace {
                     this.inspector
                         .update(cx, |inspector, cx| inspector.set_mode(mode, window, cx));
                 }
-                // The inspector lists the source layer's interactions; opening
-                // the selected one's popover waits for an inspector API.
+                // The inspector selects the source and opens that interaction.
                 canvas::PrototypeEvent::ConnectionSelected(Some(connection)) => {
                     this.inspector.update(cx, |inspector, cx| {
-                        inspector.set_mode(InspectorMode::Prototype, window, cx)
+                        inspector.show_interaction(connection.source, connection.index, window, cx)
                     });
-                    let layers = serde_json::json!({ "layers": [connection.source] });
-                    this.run_editor_command("selection.set", layers, cx);
                 }
                 canvas::PrototypeEvent::ConnectionSelected(None) => {}
                 canvas::PrototypeEvent::PresentFlow(frame) => crate::presentation::present(
@@ -353,6 +364,7 @@ impl Workspace {
             layers_share: 0.62,
             layers,
             assets,
+            libraries,
             showing_assets: false,
             history,
             inspector,
@@ -409,6 +421,7 @@ impl Workspace {
             "version.save_named" => self.open_save_version(window, cx),
             "version.history" => self.open_version_history(window, cx),
             "find.open" => self.open_find(window, cx),
+            "library.manage" => self.open_libraries(window, cx),
             // The person presents in a window of their own; the agent drives
             // its own player through prototype.play.
             "prototype.present" | "prototype.play" => {
@@ -867,6 +880,9 @@ impl Workspace {
                                     workspace
                                         .update(cx, |this, cx| this.run_command(id, window, cx))
                                 }
+                            })
+                            .when(self.libraries.read(cx).update_count() > 0, |this| {
+                                this.mark_mode(1)
                             })
                             .first()
                             .flush(),

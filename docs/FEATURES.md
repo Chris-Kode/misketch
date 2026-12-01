@@ -12,7 +12,7 @@ Everything in tiers 1 and 2 below is built, and a feature counts as `done` only 
 
 How it was checked: each feature was exercised in the running client on Linux under a virtual display (screenshots and simulated input), and the engine pieces with measurements. The macOS build is checked by CI on an Apple silicon runner (format, lints, compile) and by a release dry run that produces the `.dmg` and the updater archive. **Nothing has been driven by hand on a real Mac yet**: the list of things to walk through there is in the README's companion checklist in `docs/MAC-CHECKLIST.md`.
 
-Tier 3 followed: prototyping with a presentation window, component properties, grid auto layout, rich typography, the newer effects, native tabs. What is still open is marked `later` or `partial` below.
+Tier 3 followed: prototyping with a presentation window, component properties, grid auto layout, rich typography, the newer effects, native tabs, libraries across files. What is still open is marked `later` or `partial` below.
 
 ## 1. Files and projects
 
@@ -25,7 +25,7 @@ Tier 3 followed: prototyping with a presentation window, component properties, g
 | Version history | Named versions, restore | 3 | done — named versions kept in `.misketch/versions/` (File > Save version, Version history); the folder also works with git |
 | Import | `.fig`, Sketch, images, SVG, PDF | 2 | done for images and SVG (File > Import, drop, paste); `.fig` and Sketch are `out` (closed or large formats) |
 | Export | PNG, JPG, SVG, PDF, WebP; scales; suffixes; slices; export presets per layer | 2 | done |
-| Libraries across files | Publish and consume team libraries | 3 | later — link another project folder as a library |
+| Libraries across files | Publish and consume team libraries | 3 | done — link project folders (File › Libraries…), insert their components from Assets, review and accept updates |
 | Branching, teams, permissions, sharing links | Cloud collaboration | — | out — local single-user client; the share dialog lists the person and the agent with their roles |
 
 ## 2. Canvas and navigation
