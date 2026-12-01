@@ -12,6 +12,7 @@ use crate::{
     components::{IconButton, ScrollArea, TextInput, TextInputEvent},
     icons::Icon,
     seams::ThreadMessage,
+    session::Session,
     theme::{Theme, ThemeStyled, TypeStyle, metrics, radius},
 };
 
@@ -26,6 +27,7 @@ pub enum ThreadEvent {
 
 /// The thread. Feed it with [`ThreadPanel::set_messages`].
 pub struct ThreadPanel {
+    _session: Entity<Session>,
     focus_handle: FocusHandle,
     entity: gpui::WeakEntity<ThreadPanel>,
     messages: Vec<ThreadMessage>,
@@ -44,7 +46,7 @@ impl Focusable for ThreadPanel {
 
 impl ThreadPanel {
     /// An empty thread.
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(session: Entity<Session>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let composer = cx.new(|cx| {
             let mut input = TextInput::new(window, cx);
             input.set_placeholder("Message the file, or ask Claude");
@@ -61,6 +63,7 @@ impl ThreadPanel {
                 },
             );
         Self {
+            _session: session,
             focus_handle: cx.focus_handle(),
             entity: cx.weak_entity(),
             messages: Vec::new(),

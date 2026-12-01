@@ -5,7 +5,7 @@
 use std::{collections::HashSet, ops::Range};
 
 use gpui::{
-    App, Context, EventEmitter, FocusHandle, Focusable, IntoElement, SharedString,
+    App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, SharedString,
     UniformListScrollHandle, Window, div, prelude::*,
 };
 
@@ -13,6 +13,7 @@ use crate::{
     actor::{Actor, ActorMarker},
     components::{Button, ButtonKind, Row, VirtualList},
     seams::HistoryItem,
+    session::Session,
 };
 
 enum FlatEntry {
@@ -41,6 +42,7 @@ pub enum HistoryEvent {
 
 /// The history list. Feed it with [`HistoryPanel::set_items`].
 pub struct HistoryPanel {
+    _session: Entity<Session>,
     focus_handle: FocusHandle,
     items: Vec<HistoryItem>,
     expanded: HashSet<u64>,
@@ -58,8 +60,9 @@ impl Focusable for HistoryPanel {
 
 impl HistoryPanel {
     /// An empty panel.
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(session: Entity<Session>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
+            _session: session,
             focus_handle: cx.focus_handle(),
             items: Vec::new(),
             expanded: HashSet::new(),

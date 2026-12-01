@@ -5,35 +5,35 @@
 //! from. [`crate::placeholder`] provides fake data until the real crates are
 //! wired in.
 
-use gpui::{App, Hsla, Pixels, Point, SharedString, Window};
+use gpui::{Hsla, SharedString};
 
 use crate::{actor::Actor, components::field::FieldLabel, icons::Icon};
 
-/// One command as the command bar and keymap see it (DESIGN.md §2: every
-/// change is a named command).
+/// One command entry as the command bar, menus and keymap list it: a
+/// command id with the arguments to run it with (DESIGN.md §2: every change
+/// is a named command).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CommandInfo {
-    /// Stable id, such as `frame.create`.
+    /// Stable id, such as `layer.group`.
     pub id: SharedString,
-    /// Sentence-case label, such as "Create frame".
+    /// Sentence-case label, such as "Group selection" or "Align left".
     pub label: SharedString,
-    /// Default shortcut in neutral notation ([`crate::keymap`]).
+    /// The JSON arguments this entry runs the command with (`{}` for none).
+    pub arguments: SharedString,
+    /// The shortcut shown beside it, in neutral notation.
     pub shortcut: Option<SharedString>,
-    /// Whether the command can run now (disabled commands still list).
+    /// Whether the command can run now (disabled entries still list).
     pub enabled: bool,
 }
 
-/// Where commands come from and where they go: the editor's command registry
-/// and the agent.
-pub trait CommandSource {
-    /// Every command, in a stable order.
-    fn commands(&self, cx: &App) -> Vec<CommandInfo>;
-
-    /// Runs the command `id` as the person.
-    fn run(&self, id: &str, window: &mut Window, cx: &mut App);
-
-    /// Sends a plain-language request to the agent ("Ask Claude").
-    fn ask_agent(&self, request: &str, window: &mut Window, cx: &mut App);
+impl CommandInfo {
+    /// The action that runs this entry.
+    pub fn action(&self) -> crate::keymap::RunCommand {
+        crate::keymap::RunCommand {
+            id: self.id.clone(),
+            arguments: self.arguments.clone(),
+        }
+    }
 }
 
 /// Identifies a layer across updates.
@@ -206,25 +206,17 @@ pub struct InspectorSection {
 pub struct RecentProject {
     /// Project name.
     pub name: SharedString,
-    /// Folder, shortened for display (`~/Design/acme`).
-    pub path: SharedString,
+    /// The project folder.
+    pub folder: std::path::PathBuf,
 }
 
-/// What part of the document the canvas region shows: a zoom (1.0 = 100%)
-/// and where the document origin sits in the region, in region pixels.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Viewport {
-    /// Screen pixels per document pixel.
-    pub zoom: f32,
-    /// The document origin's position in the canvas region.
-    pub offset: Point<Pixels>,
-}
-
-impl Default for Viewport {
-    fn default() -> Self {
-        Self {
-            zoom: 1.,
-            offset: Point::default(),
+impl RecentProject {
+    /// The folder for display, with the home folder shortened to `~`.
+    pub fn display_path(&self) -> SharedString {
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+        match home.and_then(|home| self.folder.strip_prefix(home).ok().map(ToOwned::to_owned)) {
+            Some(relative) => format!("~/{}", relative.display()).into(),
+            None => self.folder.display().to_string().into(),
         }
     }
 }

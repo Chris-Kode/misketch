@@ -2,17 +2,16 @@
 //! editor, renderer and agent are wired in. Nothing here is part of the
 //! product; replace each function's caller with the real source.
 
-use gpui::{App, SharedString, Window};
+use gpui::SharedString;
 
 use crate::{
     actor::Actor,
     components::field::FieldLabel,
     icons::Icon,
     seams::{
-        CommandInfo, CommandSource, HistoryEntry, HistoryItem, InspectorField, InspectorPaint,
-        InspectorSection, InspectorValue, Layer, RecentProject, SectionAction, ThreadMessage,
+        CommandInfo, HistoryEntry, HistoryItem, InspectorField, InspectorPaint, InspectorSection,
+        InspectorValue, Layer, SectionAction, ThreadMessage,
     },
-    toolbar::Tool,
 };
 
 /// The agent in the placeholder file.
@@ -28,101 +27,6 @@ pub fn you() -> Actor {
 /// Everyone in the placeholder file, for the top bar's actor row.
 pub fn actors() -> Vec<Actor> {
     vec![you(), Actor::human("Ben", 1), claude()]
-}
-
-/// A command source with a handful of editor commands that only report what
-/// they would do.
-pub struct PlaceholderCommands;
-
-const COMMANDS: &[(&str, &str, Option<&str>)] = &[
-    ("history.undo", "Undo", Some("cmd-z")),
-    ("history.redo", "Redo", Some("cmd-shift-z")),
-    ("edit.cut", "Cut", Some("cmd-x")),
-    ("edit.copy", "Copy", Some("cmd-c")),
-    ("edit.paste", "Paste", Some("cmd-v")),
-    ("selection.all", "Select all", Some("cmd-a")),
-    ("layer.duplicate", "Duplicate", Some("cmd-d")),
-    ("layer.delete", "Delete", Some("backspace")),
-    ("frame.create", "Frame selection", Some("cmd-alt-g")),
-    ("layer.group", "Group selection", Some("cmd-g")),
-    ("layer.ungroup", "Ungroup selection", Some("cmd-shift-g")),
-    ("layer.rename", "Rename layer", Some("cmd-r")),
-    ("layer.hide", "Show or hide selection", Some("cmd-shift-h")),
-    (
-        "layer.lock",
-        "Lock or unlock selection",
-        Some("cmd-shift-l"),
-    ),
-    ("layout.add_auto_layout", "Add auto layout", Some("shift-a")),
-    ("text.bold", "Bold", Some("cmd-b")),
-    ("text.italic", "Italic", Some("cmd-i")),
-    ("text.underline", "Underline", Some("cmd-u")),
-    ("text.align_left", "Align text left", Some("cmd-alt-l")),
-    ("text.align_center", "Align text center", Some("cmd-alt-t")),
-    ("text.align_right", "Align text right", Some("cmd-alt-r")),
-    (
-        "arrange.bring_to_front",
-        "Bring to front",
-        Some("cmd-alt-]"),
-    ),
-    ("arrange.bring_forward", "Bring forward", Some("cmd-]")),
-    ("arrange.send_backward", "Send backward", Some("cmd-[")),
-    ("arrange.send_to_back", "Send to back", Some("cmd-alt-[")),
-    ("align.left", "Align left", Some("alt-a")),
-    (
-        "align.center_horizontal",
-        "Align horizontal centers",
-        Some("alt-h"),
-    ),
-    ("align.right", "Align right", Some("alt-d")),
-    ("align.top", "Align top", Some("alt-w")),
-    (
-        "align.center_vertical",
-        "Align vertical centers",
-        Some("alt-v"),
-    ),
-    ("align.bottom", "Align bottom", Some("alt-s")),
-    (
-        "distribute.horizontal",
-        "Distribute horizontal spacing",
-        Some("alt-shift-h"),
-    ),
-    (
-        "distribute.vertical",
-        "Distribute vertical spacing",
-        Some("alt-shift-v"),
-    ),
-    ("fill.add", "Add fill", None),
-    ("export.selection", "Export…", Some("cmd-shift-e")),
-    ("page.create", "New page", None),
-];
-
-impl CommandSource for PlaceholderCommands {
-    fn commands(&self, _: &App) -> Vec<CommandInfo> {
-        COMMANDS
-            .iter()
-            .map(|(id, label, shortcut)| CommandInfo {
-                id: (*id).into(),
-                label: (*label).into(),
-                shortcut: shortcut.map(SharedString::from),
-                enabled: *id != "layer.ungroup",
-            })
-            .chain(Tool::ALL.into_iter().map(|tool| CommandInfo {
-                id: tool.command(),
-                label: format!("{} tool", tool.name()).into(),
-                shortcut: tool.shortcut().map(SharedString::from),
-                enabled: true,
-            }))
-            .collect()
-    }
-
-    fn run(&self, id: &str, _: &mut Window, _: &mut App) {
-        eprintln!("misketch: run {id} (no editor yet)");
-    }
-
-    fn ask_agent(&self, request: &str, _: &mut Window, _: &mut App) {
-        eprintln!("misketch: ask Claude \"{request}\" (no agent yet)");
-    }
 }
 
 fn layer(id: u64, name: &str, icon: Icon, children: Vec<Layer>) -> Layer {
@@ -295,6 +199,7 @@ fn section_action(icon: Icon, id: &str, label: &str, shortcut: Option<&str>) -> 
         command: CommandInfo {
             id: id.to_string().into(),
             label: label.to_string().into(),
+            arguments: crate::keymap::NO_ARGUMENTS.into(),
             shortcut: shortcut.map(|keys| keys.to_string().into()),
             enabled: true,
         },
@@ -349,22 +254,6 @@ pub fn inspector() -> Vec<InspectorSection> {
             }],
         },
     ]
-}
-
-/// Projects for the start screen.
-pub fn recent_projects() -> Vec<RecentProject> {
-    [
-        ("Acme website", "~/Design/acme-website"),
-        ("Mobile onboarding", "~/Design/onboarding"),
-        ("Icon explorations", "~/Sketches/icons"),
-        ("Pitch deck", "~/Documents/pitch"),
-    ]
-    .into_iter()
-    .map(|(name, path)| RecentProject {
-        name: name.into(),
-        path: path.into(),
-    })
-    .collect()
 }
 
 /// The page names of the placeholder file.

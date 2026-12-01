@@ -134,6 +134,7 @@ impl Workspace {
                             .truncate()
                             .child(self.project.clone()),
                     )
+                    .children(self.render_save_error(cx))
                     .child(div().text_color(colors.text_3).child("/"))
                     .child(page_switcher),
             )
@@ -142,12 +143,61 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .gap(metrics::SPACE_3)
+                    .children(self.render_update(cx))
                     .child(actors)
                     .child(Button::new("share", "Share").on_click(cx.listener(
                         |this, _, window, cx| this.run_command("view.share", window, cx),
                     )))
                     .child(zoom_control),
             )
+    }
+
+    /// The update affordance: progress or an answer in `--text-2`, an error
+    /// in `--danger`, and a quiet button to restart when a version is ready.
+    fn render_update(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let colors = *Theme::of(cx).colors();
+        let updates = crate::updates::Updates::entity(cx);
+        let state = updates.read(cx).state().clone();
+        let message = state.message()?;
+        Some(match state {
+            crate::updates::UpdateState::Ready(_) => Button::new("restart-to-update", message)
+                .kind(crate::components::ButtonKind::Quiet)
+                .on_click(move |_, _, cx| updates.update(cx, |updates, cx| updates.restart(cx)))
+                .into_any_element(),
+            crate::updates::UpdateState::Failed(_) => div()
+                .flex()
+                .items_center()
+                .gap(metrics::SPACE_1)
+                .text_color(colors.danger)
+                .child(Icon::Error.element())
+                .child(message)
+                .into_any_element(),
+            _ => div()
+                .text_color(colors.text_2)
+                .child(message)
+                .into_any_element(),
+        })
+    }
+
+    /// A warning mark beside the project name while the last save failed;
+    /// its tooltip says why and what to do.
+    fn render_save_error(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let message = self.session.read(cx).save_error()?.to_string();
+        let colors = Theme::of(cx).colors();
+        Some(
+            div()
+                .id("save-error")
+                .flex()
+                .items_center()
+                .text_color(colors.warning)
+                .child(Icon::Warning.element())
+                .tooltip(crate::components::tooltip::Tooltip::builder(
+                    format!("Not saved. {message}"),
+                    None,
+                ))
+                .tooltip_show_delay(crate::theme::motion::TOOLTIP_DELAY)
+                .into_any_element(),
+        )
     }
 
     fn open_page_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {

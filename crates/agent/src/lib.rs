@@ -23,6 +23,7 @@
 //! `.mcp.json` and the app-level one) that sessions pass on to Claude Code.
 
 mod claude;
+mod editor_tools;
 mod mcp;
 mod mcp_config;
 mod tools;
@@ -31,6 +32,7 @@ pub use claude::{
     ClaudeCode, Event, Events, FindError, McpServerStatus, PermissionDenial, Session, SessionEnded,
     SessionInfo, SessionOptions, StartError, TurnOutcome, TurnSummary, Usage,
 };
-pub use mcp::{HttpEndpoint, ToolServer, serve_stdio};
+pub use editor_tools::{EditorAccess, EditorTools};
+pub use mcp::{HttpEndpoint, ToolServer, proxy_stdio, serve_stdio};
 pub use mcp_config::{McpConfigError, McpConfigFile, McpServerConfig};
 pub use tools::{Content, Tool, ToolHost, ToolOutput};

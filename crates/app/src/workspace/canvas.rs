@@ -23,7 +23,7 @@ use gpui::{
 };
 use misketch_core::NodeId;
 use misketch_editor::commands::{
-    SelectionChildren, SelectionParent, SelectionSet, ViewFollow, ViewSet, ViewZoomToFit,
+    SelectionChildren, SelectionParent, SelectionSet, ViewFollow, ViewSet,
 };
 
 use crate::{
@@ -40,7 +40,6 @@ use crate::{
     },
     components::text_input,
     keymap::RunCommand,
-    seams,
     session::{Session, SessionEvent},
     theme::{Theme, metrics},
     toolbar::Tool as ToolKind,
@@ -177,32 +176,6 @@ impl CanvasView {
             self.list_hover = layer;
             cx.notify();
         }
-    }
-
-    /// The current view as the shell's zoom label reads it.
-    pub fn viewport(&self) -> seams::Viewport {
-        seams::Viewport {
-            zoom: self.current_view().zoom as f32,
-            offset: Default::default(),
-        }
-    }
-
-    /// Zooms to `zoom` around the region's center, animated.
-    pub fn zoom_to(&mut self, zoom: f32, cx: &mut Context<Self>) {
-        let size = self.region.size;
-        let center = gpui::point(size.width / 2., size.height / 2.);
-        let target = self.current_view().zoomed_at(f64::from(zoom), center, size);
-        self.animate_to(target, cx);
-        self.view_dirty = true;
-        self.written = None;
-        self.flush_view(cx);
-    }
-
-    /// Zooms to fit the page's content.
-    pub fn reset_view(&mut self, cx: &mut Context<Self>) {
-        self.session.update(cx, |session, cx| {
-            let _ = session.run(ViewZoomToFit {}, cx);
-        });
     }
 
     /// Follows `actor`'s viewport (matched by name), or stops following
