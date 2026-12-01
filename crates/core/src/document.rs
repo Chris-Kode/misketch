@@ -715,7 +715,7 @@ impl Edit<'_> {
         match self.document.apply_op(&op, &mut self.inverse) {
             Some(applied) => {
                 self.touches.push(Touch::new(&applied, old_parent));
-                self.pending.note(&applied);
+                self.pending.note(&applied, self.inverse.last());
                 self.ops.push(applied);
                 true
             }

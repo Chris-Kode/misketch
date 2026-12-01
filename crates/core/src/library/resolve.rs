@@ -23,31 +23,57 @@ pub(crate) struct Pending {
 }
 
 impl Pending {
-    /// Notes an operation that has just been applied.
-    pub(crate) fn note(&mut self, op: &Op) {
-        match op {
-            Op::Insert { node, .. } => {
+    /// Notes an operation that has just been applied; `undo` is the
+    /// operation that reverts it.
+    pub(crate) fn note(&mut self, op: &Op, undo: Option<&Op>) {
+        match (op, undo) {
+            (Op::Insert { node, .. }, _) => {
                 self.placed.insert(node.id());
             }
-            Op::Move { id, .. } => {
+            (Op::Move { id, .. }, _) => {
                 self.placed.insert(*id);
             }
-            Op::Patch { id, patch } => {
+            (Op::Patch { id, patch }, _) => {
                 self.patched.entry(*id).or_default().extend(patch.fields());
             }
-            Op::Style { id, .. } => {
-                self.styles.insert(*id);
+            // Renaming or describing changes no node; only values do.
+            (Op::Style { id, style }, Some(Op::Style { style: before, .. })) => {
+                let value = |style: &Option<Box<super::Style>>| {
+                    style.as_ref().map(|style| style.value.clone())
+                };
+                if value(style) != value(before) {
+                    self.styles.insert(*id);
+                }
             }
-            Op::Collection { id, .. } => {
-                self.collections.insert(*id);
+            (
+                Op::Collection { id, collection },
+                Some(Op::Collection {
+                    collection: before, ..
+                }),
+            ) => {
+                let modes = |collection: &Option<Box<super::VariableCollection>>| {
+                    collection
+                        .as_ref()
+                        .map(|collection| collection.modes.clone())
+                };
+                if modes(collection) != modes(before) {
+                    self.collections.insert(*id);
+                }
             }
-            Op::Variable { id, .. } => {
-                self.variables.insert(*id);
+            (
+                Op::Variable { id, variable },
+                Some(Op::Variable {
+                    variable: before, ..
+                }),
+            ) => {
+                let values = |variable: &Option<Box<super::Variable>>| {
+                    variable.as_ref().map(|variable| variable.values.clone())
+                };
+                if values(variable) != values(before) {
+                    self.variables.insert(*id);
+                }
             }
-            Op::Remove { .. }
-            | Op::Resolve { .. }
-            | Op::StyleOrder { .. }
-            | Op::CollectionOrder { .. } => {}
+            _ => {}
         }
     }
 
