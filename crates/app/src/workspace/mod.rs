@@ -222,15 +222,14 @@ impl Workspace {
         )
         .detach();
         let canvas = cx.new(|cx| CanvasView::new(session.clone(), window, cx));
-        cx.subscribe(&canvas, |_, _, _: &CanvasEvent, cx| cx.notify())
-            .detach();
+        cx.subscribe(&canvas, |this, _, event: &CanvasEvent, cx| match event {
+            CanvasEvent::ToolFinished => this.select_tool(Tool::Move, cx),
+        })
+        .detach();
 
         history.update(cx, |panel, cx| panel.set_items(placeholder::history(), cx));
         thread.update(cx, |panel, cx| {
             panel.set_messages(placeholder::thread(), cx)
-        });
-        canvas.update(cx, |canvas, cx| {
-            canvas.set_presence(placeholder::presence(), cx)
         });
 
         let session_events = cx.subscribe_in(&session, window, Self::on_session_event);
@@ -387,6 +386,8 @@ impl Workspace {
             .retain(|remembered| remembered.name() != tool.name());
         self.remembered_tools.push(self.tool);
         self.tool = tool;
+        self.canvas
+            .update(cx, |canvas, cx| canvas.set_tool(tool, cx));
         cx.notify();
     }
 

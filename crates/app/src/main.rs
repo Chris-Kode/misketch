@@ -7,6 +7,7 @@
 mod actor;
 mod app;
 mod assets;
+mod canvas;
 mod command_bar;
 mod commands;
 mod components;
