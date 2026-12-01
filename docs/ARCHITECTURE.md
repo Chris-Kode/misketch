@@ -56,6 +56,12 @@ A project is a folder the person chooses. Everything about the project lives in 
 
 Saving is automatic and atomic (write to a temp file, then rename). `core::Project` owns this format; no other crate reads or writes these files.
 
+### Libraries across files
+
+A project can link other project folders as libraries (`Edit::link_library`; the path is stored on the document root, in `misketch.json`, relative to the project when possible). Using a library asset copies it into the document (`Edit::import_from_library`): components and component sets go to a hidden page (`library_page`, left out of `Document::canvas_pages` and page lists, saved like any page), styles and variables become local ones. Each copy carries a `library_key` (library id + original id) and the version it was copied at: copied component roots in `library_version`, styles, variables and collections in the root's `library_imports`. Instances point at the local copies, so a missing or unlinked library never breaks a file.
+
+`LibrarySnapshot::open(folder)` reads a library without a window, cached per folder and re-read only when its files change; it lists published assets with a content hash per asset (including the hashes of what the asset uses). `Document::library_updates` compares copies against a snapshot and `Edit::update_from_library` brings them up to date in place, keeping local ids, so instances follow through ordinary component sync and keep their overrides.
+
 ## Actors, commands and history (`editor`)
 
 The parity rules in DESIGN.md §2 are implemented here, not in the UI.

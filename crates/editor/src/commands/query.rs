@@ -34,7 +34,7 @@ impl Command for DocumentSummary {
     fn run(self, context: &mut Context) -> Result<Value, CommandError> {
         let document = context.document();
         let pages: Vec<Value> = document
-            .pages()
+            .canvas_pages()
             .iter()
             .filter_map(|page| {
                 let node = document.node(*page)?;
@@ -87,7 +87,7 @@ impl Command for PageList {
         let document = context.document();
         let current = context.actor().page;
         let pages: Vec<Value> = document
-            .pages()
+            .canvas_pages()
             .iter()
             .filter_map(|page| {
                 let node = document.node(*page)?;

@@ -181,6 +181,16 @@ impl Document {
             .find(|page| self.node(*page).is_some_and(|node| node.library_page))
     }
 
+    /// The pages people work on, in order: every page but the hidden
+    /// [`Document::library_page`]. Page lists show these.
+    pub fn canvas_pages(&self) -> Vec<NodeId> {
+        self.pages()
+            .iter()
+            .copied()
+            .filter(|page| self.node(*page).is_some_and(|node| !node.library_page))
+            .collect()
+    }
+
     /// The assets of `library` this document holds copies of: components
     /// and component sets (each once, by its published root), styles and
     /// variables.

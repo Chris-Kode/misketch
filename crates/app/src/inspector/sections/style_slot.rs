@@ -151,6 +151,7 @@ impl<V: 'static> StyleSlotControl<V> {
                 let write = Write::command(StyleApply {
                     layers: Targets::selection(),
                     style,
+                    library: None,
                     slot: Some(slot),
                 });
                 edits.commit(write, cx);
@@ -198,6 +199,7 @@ impl<V: 'static> StyleSlotControl<V> {
                     StyleApply {
                         layers: Targets::layers(start.ids()),
                         style: StyleId(created.id),
+                        library: None,
                         slot: Some(slot),
                     },
                     cx,

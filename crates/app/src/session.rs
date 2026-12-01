@@ -100,7 +100,8 @@ impl Session {
             .unwrap_or_default();
         let editor = Editor::new(project.document().clone(), project.assets().clone())
             .with_comments(comments)
-            .with_versions(project.versions());
+            .with_versions(project.versions())
+            .with_project_folder(project.folder());
         let renderer = Renderer::new(project.assets().clone());
 
         // Tiles finish on worker threads; this channel brings the news to
