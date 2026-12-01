@@ -6,60 +6,15 @@ use std::collections::{BTreeMap, BinaryHeap, HashSet};
 use kurbo::Affine;
 
 use super::solver::{Solver, fits_children, flows, footprint, same, same_size};
+use crate::touch::{Origin, Touch, Touched};
 use crate::{
-    CrossAlign, Document, Edit, LayoutMode, NodeId, NodeKind, Op, Sizing, TextAlign,
-    TextAutoResize, text,
+    CrossAlign, Document, Edit, LayoutMode, NodeId, NodeKind, Sizing, TextAlign, TextAutoResize,
+    text,
 };
 
-/// What one recorded operation touched, as far as layout is concerned.
-#[derive(Debug)]
-pub(crate) enum Touch {
-    /// A node was inserted or moved; `old_parent` is where a moved node was.
-    Placed {
-        id: NodeId,
-        old_parent: Option<NodeId>,
-    },
-    /// A node was removed from `parent`.
-    Removed { parent: Option<NodeId> },
-    /// Properties of a node changed.
-    Patched { id: NodeId, fields: Fields },
-}
-
-impl Touch {
-    /// Describes `op`, which has just been applied; `old_parent` is the
-    /// parent its node had before.
-    pub(crate) fn new(op: &Op, old_parent: Option<NodeId>) -> Self {
-        match op {
-            Op::Insert { node, .. } => Touch::Placed {
-                id: node.id(),
-                old_parent: None,
-            },
-            Op::Move { id, .. } => Touch::Placed {
-                id: *id,
-                old_parent,
-            },
-            Op::Remove { .. } => Touch::Removed { parent: old_parent },
-            Op::Patch { id, patch } => {
-                let mut fields = Fields::default();
-                for field in patch.fields() {
-                    match field {
-                        "layout_item" => fields.item = true,
-                        "text" => fields.text = true,
-                        "layout" | "kind" => fields.container = true,
-                        "transform" | "size" | "visible" | "stroke" | "strokes" => {}
-                        _ => continue,
-                    }
-                    fields.geometry = true;
-                }
-                Touch::Patched { id: *id, fields }
-            }
-        }
-    }
-}
-
-/// The kinds of properties a patch changed.
+/// The kinds of properties a patch changed, as far as layout is concerned.
 #[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct Fields {
+struct Fields {
     /// Anything that can change a box or a layout.
     geometry: bool,
     /// `layout_item`.
@@ -68,6 +23,23 @@ pub(crate) struct Fields {
     text: bool,
     /// `layout` or `kind`: whether and how the node lays out its children.
     container: bool,
+}
+
+impl Fields {
+    fn of(names: &[&str]) -> Self {
+        let mut fields = Fields::default();
+        for name in names {
+            match *name {
+                "layout_item" => fields.item = true,
+                "text" => fields.text = true,
+                "layout" | "kind" => fields.container = true,
+                "transform" | "size" | "visible" | "stroke" | "strokes" => {}
+                _ => continue,
+            }
+            fields.geometry = true;
+        }
+        fields
+    }
 }
 
 /// Which side wins when a text node's `layout_item` sizing and its
@@ -80,16 +52,24 @@ enum Precedence {
 
 /// Settles everything that `touches` could have affected, recording the
 /// changes in `edit`.
-pub(crate) fn settle(edit: &mut Edit<'_>, touches: Vec<Touch>) {
-    if !touches.is_empty() {
-        Solver::new(edit).settle(touches);
+///
+/// Component changes are mirrored into instances first, so the layout that
+/// follows sees (and settles) the instances as they now are.
+pub(crate) fn settle(edit: &mut Edit<'_>, mut touches: Vec<Touch>) {
+    if touches.is_empty() {
+        return;
     }
+    crate::component::sync(edit, &touches);
+    touches.extend(edit.take_touches());
+    edit.with_origin(Origin::Settled, |edit| Solver::new(edit).settle(touches));
 }
 
 impl Solver<'_, '_> {
     fn settle(&mut self, touches: Vec<Touch>) {
         let mut queue = Queue::default();
         let mut normalize: BTreeMap<NodeId, Precedence> = BTreeMap::new();
+        // Nodes whose own sizing or layout the edit changed.
+        let mut explicit: HashSet<NodeId> = HashSet::new();
         // A node's `layout_item` wins over its text's auto-resize mode when
         // any operation in the edit changed it.
         let note = |normalize: &mut BTreeMap<NodeId, Precedence>, id, item_changed: bool| {
@@ -99,8 +79,8 @@ impl Solver<'_, '_> {
             }
         };
         for touch in touches {
-            match touch {
-                Touch::Placed { id, old_parent } => {
+            match touch.what {
+                Touched::Placed { id, old_parent } => {
                     note(&mut normalize, id, false);
                     queue.push(self.edit, id);
                     queue.push_parent(self.edit, id);
@@ -108,19 +88,21 @@ impl Solver<'_, '_> {
                         queue.push(self.edit, old_parent);
                     }
                 }
-                Touch::Removed { parent } => {
+                Touched::Removed { parent } => {
                     if let Some(parent) = parent {
                         queue.push(self.edit, parent);
                     }
                 }
-                Touch::Patched { id, fields } => {
+                Touched::Patched { id, fields } => {
+                    let fields = Fields::of(&fields);
                     if !fields.geometry {
                         continue;
                     }
                     if fields.item || fields.text || fields.container {
                         note(&mut normalize, id, fields.item);
                     }
-                    if fields.container {
+                    if fields.item || fields.container {
+                        explicit.insert(id);
                         for child in self.edit.children(id) {
                             note(&mut normalize, *child, false);
                         }
@@ -130,8 +112,11 @@ impl Solver<'_, '_> {
                 }
             }
         }
-        for (id, precedence) in normalize {
-            self.normalize(id, precedence);
+        for (id, precedence) in &normalize {
+            self.normalize(*id, *precedence);
+        }
+        for id in normalize.keys() {
+            self.resolve_fill_in_hug(*id, &explicit);
         }
         while let Some(id) = queue.pop() {
             self.settle_node(id, &mut queue);
@@ -147,7 +132,7 @@ impl Solver<'_, '_> {
         if fits_children(kind) {
             if node.children().is_empty() {
                 let parent = self.edit.parent(id);
-                self.edit.remove(id);
+                self.edit.remove_unchecked(id);
                 if let Some(parent) = parent {
                     queue.push(self.edit, parent);
                 }
@@ -236,6 +221,60 @@ impl Solver<'_, '_> {
         };
         let transform = node.transform * Affine::translate((shift, 0.0));
         self.set_box(id, fitted, transform);
+    }
+
+    /// Resolves a child that fills its auto layout parent along an axis on
+    /// which the parent hugs its content (the primary axis, or the cross
+    /// axis when every child fills it), as Figma does: when the edit changed
+    /// the parent's sizing or layout, the child becomes fixed on that axis;
+    /// otherwise the parent does, keeping its current size.
+    fn resolve_fill_in_hug(&mut self, id: NodeId, explicit: &HashSet<NodeId>) {
+        let Some(node) = self.node(id) else { return };
+        let Some(parent_id) = self.edit.parent(id) else {
+            return;
+        };
+        let Some(parent) = self.node(parent_id).filter(|parent| flows(parent)) else {
+            return;
+        };
+        if node.layout_item.absolute {
+            return;
+        }
+        let primary = usize::from(parent.layout.mode == LayoutMode::Vertical);
+        let sizing = |item: crate::LayoutItem, axis: usize| {
+            if axis == 0 { item.width } else { item.height }
+        };
+        let conflicts: Vec<usize> = [0, 1]
+            .into_iter()
+            .filter(|axis| {
+                sizing(node.layout_item, *axis) == Sizing::Fill
+                    && sizing(parent.layout_item, *axis) == Sizing::Hug
+                    && (*axis == primary
+                        || parent.children().iter().all(|child| {
+                            self.node(*child).is_none_or(|child| {
+                                !child.visible
+                                    || child.layout_item.absolute
+                                    || sizing(child.layout_item, *axis) == Sizing::Fill
+                            })
+                        }))
+            })
+            .collect();
+        if conflicts.is_empty() {
+            return;
+        }
+        let target = if explicit.contains(&parent_id) {
+            id
+        } else {
+            parent_id
+        };
+        self.edit.update(target, |node| {
+            for axis in &conflicts {
+                if *axis == 0 {
+                    node.layout_item.width = Sizing::Fixed;
+                } else {
+                    node.layout_item.height = Sizing::Fixed;
+                }
+            }
+        });
     }
 
     /// Repairs a node's sizing settings so they make sense where it is: fill

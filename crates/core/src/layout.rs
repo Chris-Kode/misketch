@@ -232,4 +232,4 @@ mod resize;
 mod settle;
 mod solver;
 
-pub(crate) use settle::{Touch, settle};
+pub(crate) use settle::settle;

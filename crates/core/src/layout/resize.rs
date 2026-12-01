@@ -8,6 +8,7 @@ use super::solver::{
     MIN_SIZE, Orientation, Solver, clamp_size, fits_children, flows, footprint, orientation, same,
     same_size,
 };
+use crate::touch::Origin;
 use crate::{
     Constraint, Edit, Effect, LayoutGrid, LetterSpacing, LineHeight, Node, NodeId, NodeKind,
     Sizing, TextAutoResize, TextStyle,
@@ -68,9 +69,10 @@ impl Edit<'_> {
                 }
             });
         }
-        let mut solver = Solver::new(self);
-        solver.set_box(id, size, transform);
-        solver.resize_contents(id, old_size, Cause::External);
+        Solver::new(self).set_box(id, size, transform);
+        self.with_origin(Origin::Derived, |edit| {
+            Solver::new(edit).resize_contents(id, old_size, Cause::External);
+        });
     }
 
     /// Scales a node and everything in it by `factor`, as Figma's scale tool

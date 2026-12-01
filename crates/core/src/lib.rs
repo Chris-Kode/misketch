@@ -10,6 +10,7 @@
 
 mod assets;
 mod color;
+mod component;
 mod document;
 mod effect;
 mod layout;
@@ -19,6 +20,7 @@ mod project;
 pub mod shape;
 mod stroke;
 pub mod text;
+mod touch;
 mod vector;
 
 pub use assets::Assets;
