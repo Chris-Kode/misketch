@@ -26,7 +26,7 @@ use misketch_agent::{
     ClaudeCode, EditorTools, Event, McpServerStatus, Session as ClaudeSession, SessionOptions,
     ToolServer, TurnOutcome, TurnSummary,
 };
-use misketch_editor::{ActorId, RunId, RunOutcome, Status};
+use misketch_editor::{ActorId, ActorKind, CommentAnchor, CommentId, RunId, RunOutcome, Status};
 use serde_json::json;
 
 use conversation::Conversation;
@@ -34,7 +34,7 @@ pub use conversation::{Author, Message};
 pub use mcp_command::run as serve_mcp;
 pub use mcp_settings::dialog as mcp_settings_dialog;
 
-use crate::session::{RemoteEditor, Session};
+use crate::session::{RemoteEditor, Session, SessionEvent};
 
 /// Two presses of Escape within this time stop every run (DESIGN.md §7.5).
 const DOUBLE_ESCAPE: Duration = Duration::from_millis(500);
@@ -52,7 +52,10 @@ pub struct Agent {
     turn: Option<Turn>,
     /// Messages sent while a turn runs or Claude Code is still being found;
     /// each starts its own turn, in order.
-    waiting: VecDeque<String>,
+    waiting: VecDeque<Request>,
+    /// Claude's actor, once it has joined the file (right after the
+    /// project opens, so @mentions resolve).
+    actor: Option<ActorId>,
     mcp_servers: Vec<McpServerStatus>,
     _subscriptions: Vec<Subscription>,
 }
@@ -70,7 +73,7 @@ struct Live {
 /// The request being worked on.
 struct Turn {
     /// The request, kept to send it again if Claude Code has to restart.
-    request: String,
+    request: Request,
     run: Option<RunId>,
     actor: Option<ActorId>,
     /// Index of Claude's reply in the conversation.
@@ -129,7 +132,10 @@ impl Agent {
             .messages
             .push(Message::new(Author::You, request));
         self.save();
-        self.waiting.push_back(request.to_owned());
+        self.waiting.push_back(Request {
+            text: request.to_owned(),
+            note: String::new(),
+        });
         self.start_next_turn(cx);
         cx.notify();
     }
@@ -178,16 +184,6 @@ impl Agent {
         &self.mcp_servers
     }
 
-    /// Claude's actor in the file, once it has joined.
-    pub fn actor(&self, cx: &App) -> Option<ActorId> {
-        let session = self.session.upgrade()?;
-        let editor = session.read(cx).editor();
-        editor
-            .actors()
-            .find(|actor| actor.kind == misketch_editor::ActorKind::Agent && actor.name == "Claude")
-            .map(|actor| actor.id)
-    }
-
     /// Stops the current run, keeping the conversation; requests waiting
     /// behind it are dropped. The run ends as `stopped`.
     pub fn stop(&mut self, cx: &mut Context<Self>) {
@@ -222,7 +218,7 @@ impl Agent {
 
     /// Makes the person's view follow Claude.
     pub fn follow(&mut self, cx: &mut Context<Self>) {
-        if let Some(actor) = self.actor(cx) {
+        if let Some(actor) = self.actor {
             self.run_as_person("view.follow", json!({ "actor": actor }), cx);
         }
     }
@@ -253,7 +249,32 @@ impl Agent {
             agent.start_next_turn(cx);
             cx.notify();
         });
-        let session_events = cx.observe(session, |_, _, cx| cx.notify());
+        let session_changes = cx.observe(session, |_, _, cx| cx.notify());
+        let mentions = cx.subscribe(session, |agent, session, event: &SessionEvent, cx| {
+            if let SessionEvent::Mentioned {
+                actor,
+                comment,
+                message,
+            } = *event
+                && Some(actor) == agent.actor
+            {
+                agent.answer_mention(&session, comment, message, cx);
+            }
+        });
+        // Claude joins the file when the project opens, so "@Claude" in a
+        // comment names someone who is there.
+        let joining = tools.clone();
+        let join = cx
+            .background_executor()
+            .spawn(async move { joining.join() });
+        cx.spawn(async move |agent, cx| {
+            let actor = join.await;
+            let _ = agent.update(cx, |agent, cx| {
+                agent.actor = actor;
+                cx.notify();
+            });
+        })
+        .detach();
         Self {
             session: session.downgrade(),
             remote,
@@ -265,8 +286,9 @@ impl Agent {
             live: None,
             turn: None,
             waiting: VecDeque::new(),
+            actor: None,
             mcp_servers: Vec::new(),
-            _subscriptions: vec![discovery, session_events],
+            _subscriptions: vec![discovery, session_changes, mentions],
         }
     }
 
@@ -322,7 +344,7 @@ impl Agent {
         let tools = self.tools.clone();
         let remote = self.remote.clone();
         let you_view = view.clone();
-        let opening = request.clone();
+        let opening = request.text.clone();
         let begin = cx.background_executor().spawn(async move {
             let actor = tools.join()?;
             let run = remote.call(move |editor| {
@@ -355,7 +377,7 @@ impl Agent {
                     turn.actor = Some(actor);
                     turn.run = run;
                 }
-                let message = format!("{you_view}{request}");
+                let message = format!("{you_view}{}{}", request.note, request.text);
                 let sent = agent.live.as_ref().map(|live| live.session.send(&message));
                 if !matches!(sent, Some(Ok(()))) {
                     agent.finish_turn(
@@ -654,9 +676,82 @@ impl Agent {
         });
     }
 
+    /// Turns an @Claude in a comment into a request: the comment's text
+    /// becomes the run, and Claude is told where it is pinned and to answer
+    /// in the comment (DESIGN.md §2, rule 6).
+    fn answer_mention(
+        &mut self,
+        session: &Entity<Session>,
+        comment: CommentId,
+        message: CommentId,
+        cx: &mut Context<Self>,
+    ) {
+        let editor = session.read(cx).editor();
+        let Some(thread) = editor.comments().get(comment) else {
+            return;
+        };
+        let messages: Vec<_> = std::iter::once(&thread.message)
+            .chain(&thread.replies)
+            .collect();
+        let Some(mention) = messages.iter().find(|candidate| candidate.id == message) else {
+            return;
+        };
+        // Claude's own replies may name it; only people start runs.
+        if mention.author_kind == ActorKind::Agent {
+            return;
+        }
+        let document = editor.document();
+        let place = match thread.anchor {
+            CommentAnchor::Layer { layer, x, y } => {
+                let name = document
+                    .node(layer)
+                    .map(|node| node.name.as_str())
+                    .unwrap_or("");
+                format!(
+                    "on layer \"{name}\" (id {layer}), at {x:.0}, {y:.0} in the layer's own coordinates"
+                )
+            }
+            CommentAnchor::Point { page, x, y } => {
+                let name = document
+                    .node(page)
+                    .map(|node| node.name.as_str())
+                    .unwrap_or("");
+                format!("on page \"{name}\" (id {page}), at {x:.0}, {y:.0}")
+            }
+        };
+        let conversation: Vec<String> = messages
+            .iter()
+            .map(|message| format!("- {}: {}", message.author, message.body))
+            .collect();
+        let id = comment.0;
+        let note = format!(
+            "<misketch_comment>\n{} mentioned you in comment {id}, pinned {place}. The thread so far:\n{}\n\
+             Make the change at that spot. Then answer in the comment with comment.reply (comment {id}): \
+             one or two sentences on what you did or what you need; they read it there.\n</misketch_comment>\n\n",
+            mention.author,
+            conversation.join("\n"),
+        );
+        let text = mention.body.trim().to_owned();
+        let mut shown = Message::new(Author::You, text.clone());
+        shown.comment = Some(comment.0);
+        self.conversation.messages.push(shown);
+        self.save();
+        self.waiting.push_back(Request { text, note });
+        self.start_next_turn(cx);
+        cx.notify();
+    }
+
     fn save(&self) {
         self.conversation.save(&self.state_folder);
     }
+}
+
+/// A request waiting for Claude: what the person asked (shown in the thread
+/// and heading the run in history) and context only Claude reads.
+#[derive(Clone)]
+struct Request {
+    text: String,
+    note: String,
 }
 
 /// How a turn ended, with the problem to report if it did not finish.

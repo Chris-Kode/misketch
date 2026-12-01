@@ -40,6 +40,10 @@ pub struct Message {
     /// Whether the text reports a problem (not signed in, a failed turn).
     #[serde(default)]
     pub problem: bool,
+    /// The comment thread the message was written in, when the person
+    /// asked Claude with an @mention in a comment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comment: Option<u64>,
 }
 
 impl Message {
@@ -52,6 +56,7 @@ impl Message {
             run: None,
             changes: 0,
             problem: false,
+            comment: None,
         }
     }
 
