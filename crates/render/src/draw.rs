@@ -644,7 +644,7 @@ impl Painter<'_> {
         surface: &mut Surface,
         clip: Option<&Mask>,
     ) {
-        let children = drawing_order(self.document, parent);
+        let children = self.children_to_draw(parent, to_device, surface);
         let mask_of = |id: NodeId| {
             self.document
                 .node(id)
@@ -673,6 +673,57 @@ impl Painter<'_> {
                 index += 1;
             }
         }
+    }
+
+    /// The children of `parent` that may show on `surface`, in drawing
+    /// order. Containers with many children answer from their spatial
+    /// index; masks need every sibling, so their containers list all.
+    fn children_to_draw(
+        &self,
+        parent: NodeId,
+        to_device: Affine,
+        surface: &Surface,
+    ) -> std::borrow::Cow<'_, [NodeId]> {
+        let indexed = (to_device.determinant().abs() > 1e-12
+            && !self.scene.has_mask_child(self.document, parent))
+        .then(|| {
+            let rect = surface.rect();
+            let device = Rect::new(
+                f64::from(rect.left()),
+                f64::from(rect.top()),
+                f64::from(rect.right()),
+                f64::from(rect.bottom()),
+            );
+            self.scene
+                .children_in(parent, to_device.inverse().transform_rect_bbox(device))
+        })
+        .flatten();
+        let Some(mut children) = indexed else {
+            return drawing_order(self.document, parent);
+        };
+        if let Some(split) = self.split {
+            // The lifted layers decide which side is drawn, so they are
+            // visited even where they do not show.
+            let missing: Vec<NodeId> = split
+                .lifted
+                .iter()
+                .chain(&split.path)
+                .filter(|id| self.document.parent(**id) == Some(parent) && !children.contains(id))
+                .copied()
+                .collect();
+            if !missing.is_empty() {
+                children.extend(missing);
+                children.sort_by_key(|child| self.scene.child_index(self.document, *child));
+            }
+        }
+        if self
+            .document
+            .node(parent)
+            .is_some_and(|node| node.layout.first_on_top)
+        {
+            children.reverse();
+        }
+        std::borrow::Cow::Owned(children)
     }
 
     fn draw_masked(

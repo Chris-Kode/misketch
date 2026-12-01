@@ -23,7 +23,6 @@ use crate::draw::{Painter, Side, Split, Surface, fill_regions_mask, over};
 use crate::geometry::{overlaps, to_skia_transform};
 use crate::images::ImageCache;
 use crate::render_region;
-use crate::scene::drawing_order;
 
 /// A raster made once and shared by the threads that need it; `None` when
 /// nothing is painted there.
@@ -89,7 +88,7 @@ impl Lifting {
         images: &ImageCache,
     ) {
         let touched = change.touched();
-        let roots = lifted_roots(&new.document, change);
+        let roots = lifted_roots(new, change);
         if let Some(lift) = self.current.take() {
             let inside = touched.iter().all(|id| {
                 std::iter::once(*id)
@@ -220,23 +219,15 @@ impl Base {
         let path: HashSet<NodeId> = std::iter::once(parent)
             .chain(document.ancestors(parent))
             .collect();
-        let order = drawing_order(document, parent);
-        let positions: Vec<usize> = order
+        let indexes: Vec<usize> = roots
             .iter()
-            .enumerate()
-            .filter(|(_, id)| lifted.contains(id))
-            .map(|(index, _)| index)
+            .filter_map(|root| snapshot.scene.child_index(document, *root))
             .collect();
-        let (first, last) = (*positions.first()?, *positions.last()?);
-        let tangled = order[first..=last]
+        let (first, last) = (*indexes.iter().min()?, *indexes.iter().max()?);
+        let tangled = document.children(parent)[first..=last]
             .iter()
             .filter(|id| !lifted.contains(id))
             .filter_map(|id| snapshot.scene.page_bounds(document, *id))
-            .collect();
-        let roots = order
-            .iter()
-            .copied()
-            .filter(|id| lifted.contains(id))
             .collect();
         let split = |side| Split {
             lifted: lifted.clone(),
@@ -387,7 +378,8 @@ impl Sprite {
 /// The layers a change acts on, without those inside another one, in
 /// drawing order; `None` unless the change only edits properties of
 /// existing siblings.
-fn lifted_roots(document: &Document, change: &Change) -> Option<Vec<NodeId>> {
+fn lifted_roots(snapshot: &Snapshot, change: &Change) -> Option<Vec<NodeId>> {
+    let document = &snapshot.document;
     if change
         .ops()
         .iter()
@@ -412,13 +404,9 @@ fn lifted_roots(document: &Document, change: &Change) -> Option<Vec<NodeId>> {
     {
         return None;
     }
-    Some(
-        drawing_order(document, parent)
-            .iter()
-            .copied()
-            .filter(|id| roots.contains(id))
-            .collect(),
-    )
+    let mut roots: Vec<NodeId> = roots.into_iter().collect();
+    roots.sort_by_key(|root| snapshot.scene.drawing_position(document, *root));
+    Some(roots)
 }
 
 /// Whether `change` only moved the lifted layers, without turning or
@@ -466,11 +454,7 @@ fn eligible(snapshot: &Snapshot, roots: &[NodeId], images: &ImageCache) -> bool 
         return false;
     };
     // Background blurs read what is beneath them, which a split page lacks.
-    if snapshot
-        .scene
-        .get(page)
-        .is_none_or(|entry| entry.backdrop_blur > 0.0)
-    {
+    if snapshot.scene.backdrop_blur(document, page) > 0.0 {
         return false;
     }
     let painter = Painter::new(document, &snapshot.scene, images, 1.0);
@@ -488,20 +472,10 @@ fn eligible(snapshot: &Snapshot, roots: &[NodeId], images: &ImageCache) -> bool 
                         .is_some_and(|entry| !entry.shape.regions.is_empty())
             })
     });
-    let masked = roots.iter().chain(&ancestors).any(|id| {
-        let Some(parent) = document.parent(*id) else {
-            return true;
-        };
-        let order = drawing_order(document, parent);
-        order
-            .iter()
-            .take_while(|sibling| *sibling != id)
-            .any(|sibling| {
-                document
-                    .node(*sibling)
-                    .is_some_and(|node| node.visible && node.mask.is_some())
-            })
-    });
+    let masked = roots
+        .iter()
+        .chain(&ancestors)
+        .any(|id| snapshot.scene.masked(document, *id));
     let self_contained = roots.iter().all(|root| {
         std::iter::once(*root)
             .chain(document.descendants(*root))
