@@ -274,7 +274,9 @@ impl CanvasView {
             if let Some(mut editing) = canvas.editing.take() {
                 editing.end(tcx);
             }
-            canvas.vector = None;
+            if let Some(vector) = canvas.vector.take() {
+                vector.leave(tcx);
+            }
             canvas.tool.cancel(tcx);
         });
         self.tool_kind = tool;
@@ -521,6 +523,7 @@ impl CanvasView {
             && let Some(vector) = self.vector.take()
         {
             let layer = vector.layer();
+            self.with_tool(cx, |_, tcx| vector.leave(tcx));
             self.session.update(cx, |session, cx| {
                 let _ = session.run(
                     SelectionSet {
@@ -531,7 +534,9 @@ impl CanvasView {
             });
         }
         if let Some(layer) = requests.edit_vector {
-            self.vector = Some(VectorEditing::new(layer));
+            self.with_tool(cx, |canvas, tcx| {
+                canvas.vector = Some(VectorEditing::enter(layer, tcx));
+            });
             self.tool = tools::for_toolbar(self.tool_kind);
         }
         if let Some(layer) = requests.edit_text {

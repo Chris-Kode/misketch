@@ -4,12 +4,19 @@
 //! smooth, dragging moves points or handles (shift locks the axis), a click
 //! on a segment inserts a point there, delete removes the selected points,
 //! and esc, enter or a click away from the layer leaves the mode.
+//!
+//! A shape is converted inside a gesture that stays open: the first edit
+//! continues it (one history entry, whose undo gives the shape back), and
+//! leaving without an edit cancels it, so looking at a rectangle's points
+//! leaves no trace.
 
 use gpui::{CursorStyle, Keystroke};
 use misketch_core::geometry::{BezPath, Point, Vec2};
-use misketch_core::{Document, HandleSide, NodeId, PointId, VectorShape, VectorTarget};
+use misketch_core::{Document, HandleSide, NodeId, NodeKind, PointId, VectorShape, VectorTarget};
+use misketch_editor::Targets;
 use misketch_editor::commands::{
-    VectorBend, VectorDeletePoints, VectorInsertPoint, VectorMovePoints, VectorSetHandle,
+    VectorBend, VectorConvert, VectorDeletePoints, VectorInsertPoint, VectorMovePoints,
+    VectorSetHandle,
 };
 use misketch_editor::snap::Segment;
 
@@ -24,6 +31,9 @@ pub struct VectorEditing {
     layer: NodeId,
     selected: Vec<PointId>,
     drag: Option<Drag>,
+    /// The document revision right after converting a shape on entry, while
+    /// that conversion's gesture is still open (no edit yet).
+    converted_at: Option<u64>,
 }
 
 enum Drag {
@@ -34,12 +44,45 @@ enum Drag {
 }
 
 impl VectorEditing {
-    /// Starts editing vector layer `layer` with no point selected.
-    pub fn new(layer: NodeId) -> Self {
+    /// Starts editing the points of `layer`, a vector or a shape (which is
+    /// converted, to be kept only if a point is edited), with no point
+    /// selected. Leave with [`VectorEditing::leave`].
+    pub fn enter(layer: NodeId, cx: &mut ToolContext) -> Self {
+        let is_shape = cx.document().node(layer).is_some_and(|node| {
+            matches!(
+                node.kind,
+                NodeKind::Rectangle
+                    | NodeKind::Ellipse
+                    | NodeKind::Line
+                    | NodeKind::Polygon
+                    | NodeKind::Star
+            )
+        });
+        let converted_at = is_shape.then(|| {
+            cx.begin_gesture();
+            cx.run(VectorConvert {
+                layers: Targets::layers([layer]),
+            });
+            cx.document().revision()
+        });
         Self {
             layer,
             selected: Vec::new(),
             drag: None,
+            converted_at,
+        }
+    }
+
+    /// Ends editing. A shape converted on entry and not edited since goes
+    /// back to the shape with no history entry; if anything else changed
+    /// the file in the meantime, the conversion is kept with it.
+    pub fn leave(self, cx: &mut ToolContext) {
+        if let Some(revision) = self.converted_at {
+            if cx.document().revision() == revision {
+                cx.cancel_gesture();
+            } else {
+                cx.end_gesture();
+            }
         }
     }
 
@@ -52,8 +95,12 @@ impl VectorEditing {
         document.vector_shape_on_page(self.layer)
     }
 
-    fn begin(&self, cx: &mut ToolContext) {
-        cx.begin_gesture();
+    /// Opens the gesture an edit runs in: the one still open from
+    /// converting a shape on entry, or a new one.
+    fn begin(&mut self, cx: &mut ToolContext) {
+        if self.converted_at.take().is_none() {
+            cx.begin_gesture();
+        }
     }
 }
 
@@ -65,10 +112,12 @@ impl Tool for VectorEditing {
             .pick_vector(self.layer, pointer.page, tolerance, &self.selected);
         match target {
             Some(VectorTarget::Anchor { point }) if command_held(&pointer.modifiers) => {
+                self.begin(cx);
                 cx.run(VectorBend {
                     layer: self.layer,
                     points: vec![point],
                 });
+                cx.end_gesture();
             }
             Some(VectorTarget::Anchor { point }) => {
                 if pointer.modifiers.shift {
@@ -176,6 +225,15 @@ impl Tool for VectorEditing {
     fn cancel(&mut self, cx: &mut ToolContext) -> bool {
         if self.drag.take().is_some() {
             cx.cancel_gesture();
+            // Cancelling the first edit also undoes the conversion it
+            // continued: the layer is a shape again.
+            let still_vector = cx
+                .document()
+                .node(self.layer)
+                .is_some_and(|node| node.kind == NodeKind::Vector);
+            if !still_vector {
+                cx.stop_editing();
+            }
         } else {
             cx.stop_editing();
         }
@@ -203,7 +261,7 @@ impl Tool for VectorEditing {
     fn key(&mut self, keystroke: &Keystroke, cx: &mut ToolContext) -> bool {
         match keystroke.key.as_str() {
             "backspace" | "delete" if !self.selected.is_empty() => {
-                cx.begin_gesture();
+                self.begin(cx);
                 cx.run(VectorDeletePoints {
                     layer: self.layer,
                     points: std::mem::take(&mut self.selected),
