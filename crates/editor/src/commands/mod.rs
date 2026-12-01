@@ -28,6 +28,7 @@ mod selection;
 mod shared;
 pub use shared::{CreatedLayer, CreatedLayers};
 mod text;
+mod vector;
 mod view;
 
 pub use app::*;
@@ -51,6 +52,7 @@ pub use properties::*;
 pub use query::*;
 pub use selection::*;
 pub use text::*;
+pub use vector::*;
 pub use view::*;
 
 use crate::registry::Registry;
@@ -71,6 +73,7 @@ pub(crate) fn register(registry: &mut Registry) {
     component::register(registry);
     library::register(registry);
     text::register(registry);
+    vector::register(registry);
     export::register(registry);
     clipboard::register(registry);
     page::register(registry);
