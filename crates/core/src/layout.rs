@@ -129,6 +129,21 @@ pub struct AutoLayout {
     /// Draw the first child on top instead of the last.
     #[serde(skip_serializing_if = "is_default")]
     pub first_on_top: bool,
+    /// With wrapping: how wrapped lines share the container's height.
+    #[serde(skip_serializing_if = "is_default")]
+    pub align_content: AlignContent,
+}
+
+/// How the lines of a wrapping auto layout use room left across them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AlignContent {
+    /// Lines sit together, `cross_gap` apart, placed by `cross_align`.
+    #[default]
+    Packed,
+    /// The first line at the top, the last at the bottom, the room left
+    /// shared between them (never less than `cross_gap`).
+    SpaceBetween,
 }
 
 /// How a layer's width or height is decided.
@@ -296,4 +311,5 @@ mod settle;
 mod solver;
 
 pub use grid::GridTracks;
+pub(crate) use resize::constrained_box;
 pub(crate) use settle::settle;

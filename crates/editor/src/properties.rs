@@ -222,6 +222,9 @@ pub struct AutoLayoutArgs {
     pub strokes_included: Option<bool>,
     /// Draw the first child on top instead of the last.
     pub first_on_top: Option<bool>,
+    /// With wrapping: `packed` (lines `cross_gap` apart) or `space_between`
+    /// (lines spread over the container's height).
+    pub align_content: Option<misketch_core::AlignContent>,
 }
 
 /// How a layer sizes itself and takes part in its parent's auto layout.
@@ -645,6 +648,7 @@ fn apply_layout(args: &AutoLayoutArgs, layout: &mut AutoLayout) {
     set(&mut layout.cross_align, &args.cross_align);
     set(&mut layout.strokes_included, &args.strokes_included);
     set(&mut layout.first_on_top, &args.first_on_top);
+    set(&mut layout.align_content, &args.align_content);
 }
 
 fn apply_sizing(args: &SizingArgs, node: &mut Node) {

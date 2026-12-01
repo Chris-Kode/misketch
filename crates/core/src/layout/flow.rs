@@ -13,8 +13,8 @@ use super::solver::{
     Orientation, Solver, clamp_size, fits_children, flows, footprint, orientation, same_size,
 };
 use crate::{
-    AutoLayout, CrossAlign, LayoutMode, Node, NodeId, NodeKind, PrimaryAlign, Sizing, StrokeAlign,
-    text,
+    AlignContent, AutoLayout, CrossAlign, LayoutMode, Node, NodeId, NodeKind, PrimaryAlign, Sizing,
+    StrokeAlign, text,
 };
 
 /// How an auto layout container's width or height is decided during a pass.
@@ -563,10 +563,16 @@ fn position_across(
     wraps: bool,
 ) {
     let mut cursor = start;
+    let mut spacing = layout.cross_gap;
     if wraps {
-        let gaps = layout.cross_gap * lines.len().saturating_sub(1) as f64;
-        let block = lines.iter().map(|line| line.cross).sum::<f64>() + gaps;
-        cursor += align_offset(layout.cross_align, inner - block);
+        let content: f64 = lines.iter().map(|line| line.cross).sum();
+        let between = lines.len().saturating_sub(1) as f64;
+        if layout.align_content == AlignContent::SpaceBetween && between > 0.0 {
+            spacing = ((inner - content) / between).max(layout.cross_gap);
+        } else {
+            let block = content + layout.cross_gap * between;
+            cursor += align_offset(layout.cross_align, inner - block);
+        }
     }
     for line in lines {
         for entry in &mut entries[line.entries.clone()] {
@@ -576,7 +582,7 @@ fn position_across(
             };
             entry.position[axis] = cursor + offset + entry.outset[axis][0];
         }
-        cursor += line.cross + layout.cross_gap;
+        cursor += line.cross + spacing;
     }
 }
 
