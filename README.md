@@ -22,6 +22,10 @@ cargo run --release -p misketch -- ~/Designs/Site   # open or create a project
 
 Linux builds compile and run for development only (`scripts/setup-linux.sh` installs the libraries). There are no Linux releases.
 
+## Prototypes
+
+Connect frames with interactions in the inspector, then press `⌥⌘↩` (View › Present) to play the prototype in a window of its own: transitions run at the durations and easings you set, scrolling frames scroll, overlays open over the screen. Esc closes it. Claude plays prototypes through the same commands, in its own player, so it can click through a flow and check where it ends up.
+
 ## The agent
 
 misketch uses the Claude Code you have installed, with your own login and settings. When you ask Claude from the thread or the command bar (`⌘K`), misketch runs Claude Code in the project folder and gives it misketch's commands as an MCP server. Each tool call runs as Claude, on the canvas, so its cursor, selection and changes appear as it works, and its run lands in the history as one group you can revert.
