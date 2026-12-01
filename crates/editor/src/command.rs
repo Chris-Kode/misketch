@@ -83,6 +83,14 @@ pub enum Category {
     Layout,
     /// Copy and paste.
     Clipboard,
+    /// Components, variants and instances.
+    Component,
+    /// Shared styles and variables.
+    Library,
+    /// Editing vector paths point by point.
+    Vector,
+    /// Comments pinned to the canvas.
+    Comment,
     /// Export presets and exporting.
     Export,
     /// Pages.
