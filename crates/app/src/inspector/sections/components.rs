@@ -324,7 +324,7 @@ impl ComponentsSection {
         &self,
         main_name: Option<SharedString>,
         overrides: Option<Vec<String>>,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let colors = *Theme::of(cx).colors();
@@ -343,6 +343,7 @@ impl ComponentsSection {
                     cx.notify();
                 }),
                 window,
+                cx,
             )
         });
         let main_row = div()

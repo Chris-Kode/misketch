@@ -8,7 +8,10 @@ use gpui::{
     AnyElement, Context, Entity, IntoElement, SharedString, Subscription, Window, div, prelude::*,
 };
 use misketch_core::{BoundProperty, Color, Node, NodeKind, Paint, PaintKind};
-use misketch_editor::{PaintInput, Properties};
+use misketch_editor::{
+    PaintInput, Properties, Targets,
+    commands::{FillMove, StrokeMove},
+};
 
 use super::{Controls, paint_popover::PaintPopover, side_popover};
 use crate::{
@@ -77,6 +80,15 @@ impl PaintList {
             change(&mut paints);
             Some(self.properties(paints))
         })
+    }
+
+    /// Moves the paint at `from` to `to` (`fill.move`, `stroke.move`).
+    pub fn reorder(self, from: usize, to: usize) -> Write {
+        let layers = Targets::selection();
+        match self {
+            PaintList::Fills => Write::command(FillMove { layers, from, to }),
+            PaintList::Strokes => Write::command(StrokeMove { layers, from, to }),
+        }
     }
 
     /// How the color of the paint at `index` is bound to a variable.
@@ -359,7 +371,7 @@ impl<V: 'static> PaintsEditor<V> {
     }
 
     /// The rows, top paint first.
-    pub fn render(&self, window: &Window, cx: &mut Context<V>) -> AnyElement {
+    pub fn render(&self, window: &mut Window, cx: &mut Context<V>) -> AnyElement {
         let colors = *Theme::of(cx).colors();
         let paints = match &self.listed {
             Listed::Hidden => return div().into_any_element(),
@@ -391,7 +403,7 @@ impl<V: 'static> PaintsEditor<V> {
         index: usize,
         paint: &Paint,
         row: &PaintRow,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<V>,
     ) -> AnyElement {
         let theme = Theme::of(cx);
@@ -490,6 +502,7 @@ impl<V: 'static> PaintsEditor<V> {
                     cx.notify();
                 }),
                 window,
+                cx,
             )
         });
         div()
@@ -510,16 +523,7 @@ impl<V: 'static> PaintsEditor<V> {
                 if dragged.list != list || dragged.index == index {
                     return;
                 }
-                let from = dragged.index;
-                drop_edits.commit(
-                    list.write(move |paints| {
-                        if from < paints.len() {
-                            let paint = paints.remove(from);
-                            paints.insert(index.min(paints.len()), paint);
-                        }
-                    }),
-                    cx,
-                );
+                drop_edits.commit(list.reorder(dragged.index, index), cx);
             })
             .child(swatch)
             .child(value)

@@ -210,7 +210,7 @@ impl LocalStylesSection {
     fn render_row(
         &self,
         row: &StyleRow,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let colors = *Theme::of(cx).colors();
@@ -263,6 +263,7 @@ impl LocalStylesSection {
                             cx.notify();
                         }),
                         window,
+                        cx,
                     )
                 });
         div()

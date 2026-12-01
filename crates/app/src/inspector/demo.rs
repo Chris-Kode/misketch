@@ -91,6 +91,8 @@ pub fn build(session: &Entity<Session>, cx: &mut App) {
             std::thread::spawn(move || {
                 remote.call(move |editor| {
                     let claude = editor.join(misketch_editor::ActorKind::Agent, "Claude");
+                    // Changes show as held while the agent's run is open.
+                    editor.begin_run(claude, "Move the rectangle");
                     let _ = editor.run_json(claude, "presence.set_status", json!({ "status": { "state": "editing" } }));
                     let _ = editor.run_json(claude, "layer.set", json!({ "layers": [rectangle], "x": 380, "y": 10 }));
                 });

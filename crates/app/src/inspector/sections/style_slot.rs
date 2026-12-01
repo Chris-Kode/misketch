@@ -9,10 +9,10 @@ use gpui::{
     AnyElement, Context, Entity, Hsla, IntoElement, SharedString, Subscription, Window, div,
     prelude::*,
 };
-use misketch_core::{PaintKind, StyleId, StyleSlot, StyleValue};
+use misketch_core::{Node, PaintKind, StyleId, StyleSlot, StyleValue};
 use misketch_editor::{
     Targets,
-    commands::{StyleApply, StyleCreate, StyleDetach},
+    commands::{StyleApply, StyleCreate, StyleDetach, StyleUpdate},
 };
 
 use super::side_popover;
@@ -210,18 +210,26 @@ impl<V: 'static> StyleSlotControl<V> {
 
     /// The applied style as one row with detach (when there is one), and
     /// the picker when it is open. Place it first in the section.
-    pub fn render(&self, window: &Window, cx: &mut Context<V>) -> AnyElement {
+    pub fn render(&self, window: &mut Window, cx: &mut Context<V>) -> AnyElement {
         let colors = *Theme::of(cx).colors();
         let applied = self.applied().and_then(|id| {
-            let library = self.selection.as_ref()?.document().library();
-            let style = library.style(id)?;
-            Some((style.name.clone(), style_swatch(&style.value)))
+            let selection = self.selection.as_ref()?;
+            let style = selection.document().library().style(id)?;
+            // The layer's own value can drift from its style (an override
+            // in an instance, a change made while the style was detached
+            // elsewhere): offer to make the style match it.
+            let drifted = selection
+                .nodes()
+                .first()
+                .is_some_and(|node| value_of(self.slot, node) != style.value);
+            Some((id, style.name.clone(), style_swatch(&style.value), drifted))
         });
         let mixed = matches!(self.applied, Some(Shared::Mixed));
         let owner = self.owner;
         let row = match (applied, mixed) {
-            (Some((name, swatch)), _) => {
+            (Some((id, name, swatch, drifted)), _) => {
                 let edits = self.edits.clone();
+                let update_edits = self.edits.clone();
                 let slot = self.slot;
                 Some(
                     div()
@@ -245,6 +253,18 @@ impl<V: 'static> StyleSlotControl<V> {
                                 .text_color(colors.text)
                                 .child(name),
                         )
+                        .when(drifted, |this| {
+                            this.child(
+                                IconButton::new(
+                                    ("update-style", slot as usize),
+                                    Icon::Check,
+                                    "Update style from selection",
+                                )
+                                .on_click(move |_, _, cx| {
+                                    update_edits.commit(update_from_selection(id, slot), cx)
+                                }),
+                            )
+                        })
                         .child(
                             IconButton::new(
                                 ("detach-style", slot as usize),
@@ -303,6 +323,7 @@ impl<V: 'static> StyleSlotControl<V> {
                     cx.notify();
                 }),
                 window,
+                cx,
             )
         });
         div()
@@ -323,4 +344,44 @@ fn slot_name(slot: StyleSlot) -> &'static str {
         StyleSlot::Effects => "Effect",
         StyleSlot::Grids => "Grid",
     }
+}
+
+/// The value a layer has in `slot`, as a style value.
+fn value_of(slot: StyleSlot, node: &Node) -> StyleValue {
+    match slot {
+        StyleSlot::Fills => StyleValue::Paint {
+            paints: node.fills.clone(),
+        },
+        StyleSlot::Strokes => StyleValue::Paint {
+            paints: node.strokes.clone(),
+        },
+        StyleSlot::Text => StyleValue::Text {
+            style: node.text.style.clone(),
+        },
+        StyleSlot::Effects => StyleValue::Effect {
+            effects: node.effects.clone(),
+        },
+        StyleSlot::Grids => StyleValue::Grid {
+            grids: node.layout_grids.clone(),
+        },
+    }
+}
+
+/// Gives the style `style` the first selected layer's value in `slot`
+/// (`style.update`); every layer using the style follows.
+fn update_from_selection(style: StyleId, slot: StyleSlot) -> Write {
+    Write::steps(move |start, session, cx| {
+        let Some(first) = start.nodes().first() else {
+            return;
+        };
+        let _ = session.run(
+            StyleUpdate {
+                style,
+                name: None,
+                description: None,
+                value: Some(value_of(slot, first)),
+            },
+            cx,
+        );
+    })
 }
