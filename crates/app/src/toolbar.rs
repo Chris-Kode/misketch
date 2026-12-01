@@ -183,14 +183,14 @@ const GROUPS: [&[Slot]; 3] = [
     &[Slot::Comment, Slot::Hand],
 ];
 
-/// The toolbar. Each slot shows the last tool used in it; clicking a slot
-/// selects that tool, clicking the active slot again offers its variants.
+/// The toolbar. Each slot shows the last tool used in it. A click reports
+/// the slot's tool; the owner, which knows the current tool, selects it or,
+/// for the active slot, offers its variants.
 #[derive(IntoElement)]
 pub struct Toolbar {
     active: Tool,
     remembered: Vec<Tool>,
-    on_select: Option<Handler<Tool>>,
-    on_variants: Option<Handler<Tool>>,
+    on_click: Option<Handler<Tool>>,
 }
 
 impl Toolbar {
@@ -200,8 +200,7 @@ impl Toolbar {
         Self {
             active,
             remembered: remembered.into_iter().collect(),
-            on_select: None,
-            on_variants: None,
+            on_click: None,
         }
     }
 
@@ -210,15 +209,9 @@ impl Toolbar {
         Self::new(Tool::Move, [])
     }
 
-    /// Runs when a tool is chosen.
-    pub fn on_select(mut self, handler: impl Fn(&Tool, &mut Window, &mut App) + 'static) -> Self {
-        self.on_select = Some(Rc::new(handler));
-        self
-    }
-
-    /// Runs when the active slot is clicked again, to offer its variants.
-    pub fn on_variants(mut self, handler: impl Fn(&Tool, &mut Window, &mut App) + 'static) -> Self {
-        self.on_variants = Some(Rc::new(handler));
+    /// Runs with the tool a slot shows when the slot is clicked.
+    pub fn on_click(mut self, handler: impl Fn(&Tool, &mut Window, &mut App) + 'static) -> Self {
+        self.on_click = Some(Rc::new(handler));
         self
     }
 
@@ -247,7 +240,9 @@ impl RenderOnce for Toolbar {
             .gap(metrics::HAIRLINE)
             .h(metrics::TOOLBAR_HEIGHT)
             .px(inset)
-            .floating(theme);
+            .floating(theme)
+            // Clicks on the toolbar never reach the canvas below.
+            .occlude();
         for (group_index, group) in GROUPS.iter().enumerate() {
             if group_index > 0 {
                 row = row.child(
@@ -261,14 +256,12 @@ impl RenderOnce for Toolbar {
             for slot in group.iter() {
                 let tool = self.shown(*slot);
                 let active = self.active.slot() == *slot;
-                let on_select = self.on_select.clone();
-                let on_variants = self.on_variants.clone();
+                let on_click = self.on_click.clone();
                 let mut button = IconButton::new(tool.name(), tool.icon(), tool.name())
                     .in_toolbar()
                     .active(active)
                     .on_click(move |_, window, cx| {
-                        let handler = if active { &on_variants } else { &on_select };
-                        if let Some(handler) = handler {
+                        if let Some(handler) = &on_click {
                             handler(&tool, window, cx);
                         }
                     });
