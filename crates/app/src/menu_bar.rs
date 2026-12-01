@@ -69,7 +69,7 @@ const MENUS: &[(&str, &[Entry])] = &[
             Command("project.open"),
             Separator,
             Command("image.place"),
-            Command("import.svg"),
+            Command("file.import"),
             Separator,
             Command("export.run"),
             Separator,

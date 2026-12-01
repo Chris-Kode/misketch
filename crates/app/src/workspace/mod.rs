@@ -17,14 +17,15 @@ mod inspector;
 mod layers;
 mod thread;
 mod top_bar;
+mod transfer;
 
 use std::{path::Path, time::Instant};
 
 use misketch_core::{NodeId, ProjectError};
 
 use gpui::{
-    App, Bounds, Context, DismissEvent, DragMoveEvent, Entity, FocusHandle, Focusable, IntoElement,
-    Pixels, SharedString, Subscription, Window, WindowHandle, div, prelude::*, px, relative,
+    App, Bounds, Context, DismissEvent, Entity, ExternalPaths, FocusHandle, Focusable, IntoElement,
+    Pixels, Point, SharedString, Subscription, Window, WindowHandle, div, prelude::*, px, relative,
 };
 
 use self::{
@@ -289,6 +290,12 @@ impl Workspace {
             "view.next_region" => self.cycle_region(1, window, cx),
             "view.previous_region" => self.cycle_region(-1, window, cx),
             "view.share" => self.open_share_dialog(window, cx),
+            "file.import" => self.open_import(cx),
+            // The person's ⌘⇧E asks what and how to export; the agent runs
+            // export.run with the layers' own settings.
+            "export.run" if command.arguments().get("path").is_none() => {
+                self.open_export(window, cx)
+            }
             "panels.layers" | "panels.assets" => {
                 self.showing_assets = id == "panels.assets";
                 if !self.panels_visible {
@@ -543,21 +550,34 @@ impl Workspace {
         self.open_dialog(dialog, window, cx);
     }
 
+    /// The page point under `position` (window coordinates) on the canvas,
+    /// through your viewport.
+    fn page_point(&self, position: Point<Pixels>, cx: &App) -> Option<Point<f64>> {
+        let bounds = self.canvas_bounds?;
+        let editor = self.session.read(cx).editor();
+        let viewport = editor.actor(editor.you())?.viewport;
+        let offset = position - bounds.center();
+        Some(Point::new(
+            viewport.center.x + f64::from(offset.x) / viewport.zoom,
+            viewport.center.y + f64::from(offset.y) / viewport.zoom,
+        ))
+    }
+
     /// Places an instance of `component` centered on the pointer, which is
     /// over the canvas.
     fn drop_component(&mut self, component: NodeId, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(bounds) = self.canvas_bounds else {
+        let Some(at) = self.page_point(window.mouse_position(), cx) else {
             return;
         };
-        let editor = self.session.read(cx).editor();
-        let Some(viewport) = editor.actor(editor.you()).map(|you| you.viewport) else {
-            return;
-        };
-        let size = editor.document().world_bounds(component);
-        let pointer = window.mouse_position() - bounds.center();
-        let x = viewport.center.x + f64::from(pointer.x) / viewport.zoom - size.width() / 2.;
-        let y = viewport.center.y + f64::from(pointer.y) / viewport.zoom - size.height() / 2.;
-        let place = assets::insert_instance(component, Some((x.round(), y.round())));
+        let size = self
+            .session
+            .read(cx)
+            .editor()
+            .document()
+            .world_bounds(component);
+        let x = (at.x - size.width() / 2.).round();
+        let y = (at.y - size.height() / 2.).round();
+        let place = assets::insert_instance(component, Some((x, y)));
         self.run(&place, window, cx);
     }
 
@@ -822,14 +842,26 @@ impl Render for Workspace {
         let canvas_region = div()
             .id("canvas-region")
             .relative()
-            .on_drag_move(
-                cx.listener(|this, event: &DragMoveEvent<DraggedComponent>, _, _| {
-                    this.canvas_bounds = Some(event.bounds);
-                }),
-            )
             .on_drop(cx.listener(|this, dragged: &DraggedComponent, window, cx| {
                 this.drop_component(dragged.component, window, cx)
             }))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                let at = this.page_point(window.mouse_position(), cx);
+                this.import_files(paths.paths(), at, cx)
+            }))
+            .child({
+                // Measures the canvas region, to turn drop points into page
+                // coordinates.
+                let workspace = cx.entity();
+                gpui::canvas(
+                    move |bounds, _, cx| {
+                        workspace.update(cx, |this, _| this.canvas_bounds = Some(bounds))
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full()
+            })
             .flex_1()
             .min_w_0()
             .h_full()
