@@ -180,7 +180,7 @@ impl Render for CommentsList {
                 div()
                     .flex()
                     .flex_col()
-                    .max_h(metrics::ROW_HEIGHT * VISIBLE_THREADS as f32)
+                    .h(metrics::ROW_HEIGHT * rows.len().min(VISIBLE_THREADS) as f32)
                     .child(ScrollArea::new("comments-scroll").children(rows))
                     .into_any_element()
             })

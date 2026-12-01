@@ -631,6 +631,7 @@ impl LayersPanel {
                                 "Show layer"
                             },
                         )
+                        .shortcut("cmd-shift-h")
                         .on_click(cx.listener(
                             move |this, _, window, cx| {
                                 cx.stop_propagation();
@@ -649,6 +650,7 @@ impl LayersPanel {
                                 "Lock layer"
                             },
                         )
+                        .shortcut("cmd-shift-l")
                         .on_click(cx.listener(
                             move |this, _, window, cx| {
                                 cx.stop_propagation();
