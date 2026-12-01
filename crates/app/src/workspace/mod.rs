@@ -9,6 +9,7 @@
 //! feeding the panels the same data types.
 
 mod canvas;
+mod dialogs;
 mod history;
 mod inspector;
 mod layers;
@@ -23,7 +24,7 @@ use gpui::{
 };
 
 use self::{
-    canvas::CanvasView,
+    canvas::{CanvasEvent, CanvasView},
     history::{HistoryEvent, HistoryPanel},
     inspector::{InspectorEvent, InspectorPanel},
     layers::LayersPanel,
@@ -33,14 +34,17 @@ use crate::{
     actor::Actor,
     app::{self, FocusNext, FocusPrevious},
     command_bar::{CommandBar, CommandBarEvent},
+    commands,
     components::{
         ButtonKind, Dialog, Menu, MenuSlot, PanelSection, Splitter, field::format_number,
     },
-    keymap::{self, RunCommand, Shortcut},
+    keymap::{self, RunCommand},
+    menu_bar,
     placeholder::{self, PlaceholderCanvas, PlaceholderCommands},
     seams::{CommandInfo, CommandSource, Layer, LayerAction},
     theme::{AppearancePreference, Theme, ThemeStyled, metrics, motion},
     toolbar::{Tool, Toolbar},
+    window_state,
 };
 
 /// Binds the workspace's own keys (layer navigation). Call once at startup.
@@ -50,37 +54,20 @@ pub fn bind_keys(cx: &mut App) {
 
 /// Opens a project window for `project` with placeholder data.
 pub fn open(project: SharedString, cx: &mut App) {
-    let options = app::window_options(
-        &project,
-        metrics::WINDOW_DEFAULT_WIDTH,
-        metrics::WINDOW_DEFAULT_HEIGHT,
+    let bounds = window_state::restore(
+        gpui::size(
+            metrics::WINDOW_DEFAULT_WIDTH,
+            metrics::WINDOW_DEFAULT_HEIGHT,
+        ),
         cx,
     );
+    let options = app::window_options(&project, bounds);
     cx.open_window(options, move |window, cx| {
         Theme::follow_system(window, cx);
         cx.new(|cx| Workspace::new(project, window, cx))
     })
     .expect("the project window should open");
 }
-
-/// The host's own commands: things only the window can do.
-const HOST_COMMANDS: [(&str, &str, Option<&str>); 11] = [
-    ("view.command_bar", "Show command bar", Some("cmd-k")),
-    ("view.toggle_panels", "Show or hide panels", Some("cmd-\\")),
-    ("view.next_region", "Focus next region", Some("f6")),
-    (
-        "view.previous_region",
-        "Focus previous region",
-        Some("shift-f6"),
-    ),
-    ("view.zoom_in", "Zoom in", Some("cmd-=")),
-    ("view.zoom_out", "Zoom out", Some("cmd--")),
-    ("view.zoom_reset", "Zoom to 100%", Some("shift-0")),
-    ("view.stop_following", "Stop following", Some("escape")),
-    ("view.theme_system", "Use system appearance", None),
-    ("view.theme_light", "Use light appearance", None),
-    ("view.theme_dark", "Use dark appearance", None),
-];
 
 const ZOOM_STEPS: [f32; 11] = [0.1, 0.25, 0.5, 0.75, 1., 1.5, 2., 4., 8., 16., 32.];
 
@@ -121,7 +108,6 @@ pub struct Workspace {
     project: SharedString,
     pages: Vec<SharedString>,
     page: usize,
-    zoom: f32,
     tool: Tool,
     remembered_tools: Vec<Tool>,
     panels_visible: bool,
@@ -197,6 +183,8 @@ impl Workspace {
         )
         .detach();
         let canvas = cx.new(|cx| CanvasView::new(Rc::new(PlaceholderCanvas), cx));
+        cx.subscribe(&canvas, |_, _, _: &CanvasEvent, cx| cx.notify())
+            .detach();
 
         let document = placeholder::layers();
         layers.update(cx, |panel, cx| {
@@ -216,7 +204,13 @@ impl Workspace {
             canvas.set_presence(placeholder::presence(), cx)
         });
 
-        install_shortcuts(source.as_ref(), cx);
+        commands::bind_shortcuts(source.commands(cx), cx);
+        let all: Vec<CommandInfo> = commands::host_commands()
+            .chain(source.commands(cx))
+            .collect();
+        menu_bar::install(&all, cx);
+        cx.observe_window_bounds(window, |_, window, _| window_state::remember(window))
+            .detach();
         let focus_handle = cx.focus_handle();
         window.focus(&canvas.focus_handle(cx), cx);
         Self {
@@ -224,7 +218,6 @@ impl Workspace {
             project,
             pages: placeholder::pages(),
             page: 0,
-            zoom: 1.,
             tool: Tool::Move,
             remembered_tools: Vec::new(),
             panels_visible: true,
@@ -255,7 +248,18 @@ impl Workspace {
             self.select_tool(tool, cx);
             return;
         }
+        if commands::is_app_command(id) {
+            let id = id.to_string();
+            cx.defer(move |cx| commands::run_app_command(&id, cx));
+            return;
+        }
+        if commands::run_window_command(id, window, cx) {
+            return;
+        }
         match id {
+            "app.preferences" => self.open_preferences(window, cx),
+            "app.about" => self.open_about(window, cx),
+            "help.shortcuts" => self.open_shortcuts(window, cx),
             "view.command_bar" => self.open_command_bar(window, cx),
             "view.toggle_panels" => self.toggle_panels(window, cx),
             "view.next_region" => self.cycle_region(1, window, cx),
@@ -263,6 +267,7 @@ impl Workspace {
             "view.zoom_in" => self.step_zoom(1, cx),
             "view.zoom_out" => self.step_zoom(-1, cx),
             "view.zoom_reset" => self.set_zoom(1., cx),
+            "view.zoom_fit" => self.canvas.update(cx, |canvas, cx| canvas.reset_view(cx)),
             "view.stop_following" if self.canvas.read(cx).is_following() => {
                 self.canvas.update(cx, |canvas, cx| canvas.follow(None, cx))
             }
@@ -276,11 +281,20 @@ impl Workspace {
     }
 
     fn on_run_command(&mut self, action: &RunCommand, window: &mut Window, cx: &mut Context<Self>) {
+        if commands::is_app_command(&action.id) {
+            cx.propagate();
+            return;
+        }
         self.run_command(&action.id, window, cx);
     }
 
     fn all_commands(&self, cx: &App) -> Vec<CommandInfo> {
-        host_commands().chain(self.source.commands(cx)).collect()
+        // The editor's commands first: they are what the command bar is for.
+        self.source
+            .commands(cx)
+            .into_iter()
+            .chain(commands::host_commands())
+            .collect()
     }
 
     fn select_tool(&mut self, tool: Tool, cx: &mut Context<Self>) {
@@ -291,33 +305,36 @@ impl Workspace {
         cx.notify();
     }
 
+    fn zoom(&self, cx: &App) -> f32 {
+        self.canvas.read(cx).viewport().zoom
+    }
+
     fn set_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
-        self.zoom = zoom;
         self.canvas
-            .update(cx, |canvas, cx| canvas.set_zoom(zoom, cx));
-        cx.notify();
+            .update(cx, |canvas, cx| canvas.zoom_to(zoom, cx));
     }
 
     fn step_zoom(&mut self, direction: isize, cx: &mut Context<Self>) {
+        let current = self.zoom(cx);
         let next = if direction > 0 {
             ZOOM_STEPS
                 .iter()
                 .copied()
-                .find(|step| *step > self.zoom + f32::EPSILON)
+                .find(|step| *step > current + f32::EPSILON)
         } else {
             ZOOM_STEPS
                 .iter()
                 .rev()
                 .copied()
-                .find(|step| *step < self.zoom - f32::EPSILON)
+                .find(|step| *step < current - f32::EPSILON)
         };
         if let Some(zoom) = next {
             self.set_zoom(zoom, cx);
         }
     }
 
-    fn zoom_label(&self) -> SharedString {
-        format!("{}%", format_number(f64::from(self.zoom) * 100.)).into()
+    fn zoom_label(&self, cx: &App) -> SharedString {
+        format!("{}%", (self.zoom(cx) * 100.).round()).into()
     }
 
     fn toggle_panels(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -654,25 +671,6 @@ impl Workspace {
                 ),
         )
     }
-}
-
-fn host_commands() -> impl Iterator<Item = CommandInfo> {
-    HOST_COMMANDS
-        .into_iter()
-        .map(|(id, label, shortcut)| CommandInfo {
-            id: id.into(),
-            label: label.into(),
-            shortcut: shortcut.map(SharedString::from),
-            enabled: true,
-        })
-}
-
-fn install_shortcuts(source: &dyn CommandSource, cx: &mut App) {
-    let shortcuts: Vec<Shortcut> = host_commands()
-        .chain(source.commands(cx))
-        .filter_map(|command| Some(Shortcut::new(command.shortcut?, command.id)))
-        .collect();
-    keymap::bind(&shortcuts, cx);
 }
 
 /// The command bar's view of every command: host commands first, then the

@@ -7,16 +7,19 @@ mod actor;
 mod app;
 mod assets;
 mod command_bar;
+mod commands;
 mod components;
 mod fuzzy;
 mod gallery;
 mod icons;
 mod keymap;
+mod menu_bar;
 mod placeholder;
 mod seams;
 mod start_screen;
 mod theme;
 mod toolbar;
+mod window_state;
 mod workspace;
 
 use gpui::App;
@@ -48,7 +51,7 @@ fn main() {
 }
 
 /// The display name of the project at `path`: its folder name.
-fn project_name(path: &str) -> String {
+pub(crate) fn project_name(path: &str) -> String {
     std::path::Path::new(path)
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())

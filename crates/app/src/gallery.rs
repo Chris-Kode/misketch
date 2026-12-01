@@ -20,16 +20,19 @@ use crate::{
     placeholder::PlaceholderCommands,
     theme::{AppearancePreference, Theme, ThemeStyled, TypeStyle, metrics, radius},
     toolbar::Toolbar,
+    window_state,
 };
 
 /// Opens the gallery window.
 pub fn open(cx: &mut App) {
-    let options = app::window_options(
-        "misketch gallery",
-        metrics::WINDOW_DEFAULT_WIDTH,
-        metrics::WINDOW_DEFAULT_HEIGHT,
+    let bounds = window_state::centered(
+        gpui::size(
+            metrics::WINDOW_DEFAULT_WIDTH,
+            metrics::WINDOW_DEFAULT_HEIGHT,
+        ),
         cx,
     );
+    let options = app::window_options("misketch gallery", bounds);
     cx.open_window(options, |window, cx| {
         Theme::follow_system(window, cx);
         cx.new(|cx| Gallery::new(window, cx))
@@ -715,6 +718,13 @@ impl Render for Gallery {
             .key_context(crate::keymap::ROOT_CONTEXT)
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|_, _: &FocusNext, window, cx| window.focus_next(cx)))
+            .on_action(
+                cx.listener(|_, action: &crate::keymap::RunCommand, window, cx| {
+                    if !crate::commands::run_window_command(&action.id, window, cx) {
+                        cx.propagate();
+                    }
+                }),
+            )
             .on_action(cx.listener(|_, _: &FocusPrevious, window, cx| window.focus_prev(cx)))
             .relative()
             .size_full()

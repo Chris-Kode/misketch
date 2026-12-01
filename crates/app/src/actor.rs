@@ -74,6 +74,7 @@ impl Actor {
 pub struct NameTag {
     actor: Actor,
     status: Option<SharedString>,
+    text: Option<SharedString>,
 }
 
 impl NameTag {
@@ -82,6 +83,7 @@ impl NameTag {
         Self {
             actor: actor.clone(),
             status: None,
+            text: None,
         }
     }
 
@@ -90,14 +92,22 @@ impl NameTag {
         self.status = status;
         self
     }
+
+    /// Replaces the name and status with `text`, keeping the actor's color
+    /// and marker (`following Claude · esc to stop`).
+    pub fn text(mut self, text: impl Into<SharedString>) -> Self {
+        self.text = Some(text.into());
+        self
+    }
 }
 
 impl RenderOnce for NameTag {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let ink = PresenceColor::ink();
-        let text = match &self.status {
-            Some(status) => format!("{} · {status}", self.actor.name),
-            None => self.actor.name.to_string(),
+        let text = match (&self.text, &self.status) {
+            (Some(text), _) => text.to_string(),
+            (None, Some(status)) => format!("{} · {status}", self.actor.name),
+            (None, None) => self.actor.name.to_string(),
         };
         div()
             .flex()

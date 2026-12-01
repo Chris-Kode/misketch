@@ -20,7 +20,7 @@ impl Workspace {
     ) -> impl IntoElement {
         let colors = *Theme::of(cx).colors();
         let page = self.pages[self.page].clone();
-        let zoom = self.zoom_label();
+        let zoom = self.zoom_label(cx);
 
         let page_switcher = div()
             .relative()

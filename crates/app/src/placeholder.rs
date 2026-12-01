@@ -37,31 +37,67 @@ pub fn actors() -> Vec<Actor> {
 /// they would do.
 pub struct PlaceholderCommands;
 
-const COMMANDS: [(&str, &str, Option<&str>); 16] = [
-    ("frame.create", "Create frame", Some("cmd-alt-g")),
-    ("layer.rename", "Rename layer", Some("cmd-r")),
+const COMMANDS: &[(&str, &str, Option<&str>)] = &[
+    ("history.undo", "Undo", Some("cmd-z")),
+    ("history.redo", "Redo", Some("cmd-shift-z")),
+    ("edit.cut", "Cut", Some("cmd-x")),
+    ("edit.copy", "Copy", Some("cmd-c")),
+    ("edit.paste", "Paste", Some("cmd-v")),
+    ("selection.all", "Select all", Some("cmd-a")),
+    ("layer.duplicate", "Duplicate", Some("cmd-d")),
+    ("layer.delete", "Delete", Some("backspace")),
+    ("frame.create", "Frame selection", Some("cmd-alt-g")),
     ("layer.group", "Group selection", Some("cmd-g")),
     ("layer.ungroup", "Ungroup selection", Some("cmd-shift-g")),
-    ("layer.duplicate", "Duplicate", Some("cmd-d")),
-    ("layer.delete", "Delete", Some("delete")),
+    ("layer.rename", "Rename layer", Some("cmd-r")),
     ("layer.hide", "Show or hide selection", Some("cmd-shift-h")),
     (
         "layer.lock",
         "Lock or unlock selection",
         Some("cmd-shift-l"),
     ),
+    ("layout.add_auto_layout", "Add auto layout", Some("shift-a")),
+    ("text.bold", "Bold", Some("cmd-b")),
+    ("text.italic", "Italic", Some("cmd-i")),
+    ("text.underline", "Underline", Some("cmd-u")),
+    ("text.align_left", "Align text left", Some("cmd-alt-l")),
+    ("text.align_center", "Align text center", Some("cmd-alt-t")),
+    ("text.align_right", "Align text right", Some("cmd-alt-r")),
+    (
+        "arrange.bring_to_front",
+        "Bring to front",
+        Some("cmd-alt-]"),
+    ),
+    ("arrange.bring_forward", "Bring forward", Some("cmd-]")),
+    ("arrange.send_backward", "Send backward", Some("cmd-[")),
+    ("arrange.send_to_back", "Send to back", Some("cmd-alt-[")),
     ("align.left", "Align left", Some("alt-a")),
     (
         "align.center_horizontal",
         "Align horizontal centers",
         Some("alt-h"),
     ),
-    ("layout.add_auto_layout", "Add auto layout", Some("shift-a")),
+    ("align.right", "Align right", Some("alt-d")),
+    ("align.top", "Align top", Some("alt-w")),
+    (
+        "align.center_vertical",
+        "Align vertical centers",
+        Some("alt-v"),
+    ),
+    ("align.bottom", "Align bottom", Some("alt-s")),
+    (
+        "distribute.horizontal",
+        "Distribute horizontal spacing",
+        Some("alt-shift-h"),
+    ),
+    (
+        "distribute.vertical",
+        "Distribute vertical spacing",
+        Some("alt-shift-v"),
+    ),
     ("fill.add", "Add fill", None),
-    ("export.selection", "Export selection", Some("cmd-shift-e")),
-    ("history.undo", "Undo", Some("cmd-z")),
-    ("history.redo", "Redo", Some("cmd-shift-z")),
-    ("page.create", "Create page", None),
+    ("export.selection", "Export…", Some("cmd-shift-e")),
+    ("page.create", "New page", None),
 ];
 
 impl CommandSource for PlaceholderCommands {
@@ -379,28 +415,51 @@ fn shape(x: f32, y: f32, width: f32, height: f32, color: u32) -> gpui::Div {
 }
 
 impl crate::seams::CanvasContent for PlaceholderCanvas {
-    fn render(&self, _zoom: f32, _window: &mut Window, cx: &mut App) -> gpui::AnyElement {
+    fn render(
+        &self,
+        viewport: &crate::seams::Viewport,
+        _window: &mut Window,
+        cx: &mut App,
+    ) -> gpui::AnyElement {
         use crate::theme::{Theme, ThemeStyled, TypeStyle, metrics, radius};
 
         let colors = *Theme::of(cx).colors();
+        let zoom = viewport.zoom;
+        // Children are placed relative to their frame, scaled; frames are
+        // placed in document coordinates through the viewport.
+        let s = |x: f32, y: f32, width: f32, height: f32, color: u32| {
+            shape(x * zoom, y * zoom, width * zoom, height * zoom, color)
+        };
+        let frame = |x: f32, y: f32, width: f32, height: f32, color: u32| {
+            let origin = viewport.to_region(point(px(x), px(y)));
+            shape(
+                f32::from(origin.x),
+                f32::from(origin.y),
+                width * zoom,
+                height * zoom,
+                color,
+            )
+        };
+        let region = |x: f32, y: f32| viewport.to_region(point(px(x), px(y)));
         let frame_title = |x: f32, y: f32, title: &'static str| {
+            let origin = region(x, y);
             gpui::div()
                 .absolute()
-                .left(px(x))
-                .top(px(y) - metrics::SPACE_5)
+                .left(origin.x)
+                .top(origin.y - metrics::SPACE_5)
                 .type_style(TypeStyle::Ui)
                 .text_color(colors.text_2)
                 .child(title)
         };
         let (frame_x, frame_y) = (80., 72.);
-        let landing = shape(frame_x, frame_y, 720., 520., 0xFFFFFF)
-            .child(shape(24., 20., 24., 24., 0x17140F).rounded(radius::R2))
+        let landing = frame(frame_x, frame_y, 720., 520., 0xFFFFFF)
+            .child(s(24., 20., 24., 24., 0x17140F).rounded(radius::R2))
             .children(
                 [(260., "Product"), (340., "Pricing"), (420., "Docs")]
-                    .map(|(x, _)| shape(x, 30., 48., 6., 0xBDB8AE)),
+                    .map(|(x, _)| s(x, 30., 48., 6., 0xBDB8AE)),
             )
             .child(
-                shape(600., 16., 96., 32., 0x2C5BE0)
+                s(600., 16., 96., 32., 0x2C5BE0)
                     .rounded(px(6.))
                     .flex()
                     .items_center()
@@ -409,27 +468,35 @@ impl crate::seams::CanvasContent for PlaceholderCanvas {
                     .text_color(gpui::rgb(0xFFFFFF))
                     .child("Sign in"),
             )
-            .child(shape(24., 136., 168., 18., 0x17140F))
-            .child(shape(24., 166., 150., 8., 0xBDB8AE))
-            .child(shape(24., 182., 120., 8., 0xBDB8AE))
-            .child(shape(220., 138., 180., 120., 0xE3DED3))
-            .child(shape(24., 214., 120., 32., 0x17140F).rounded(px(6.)))
+            .child(s(24., 136., 168., 18., 0x17140F))
+            .child(s(24., 166., 150., 8., 0xBDB8AE))
+            .child(s(24., 182., 120., 8., 0xBDB8AE))
+            .child(s(220., 138., 180., 120., 0xE3DED3))
+            .child(s(24., 214., 120., 32., 0x17140F).rounded(px(6.)))
             .children((0..3).map(|index| {
-                shape(24. + index as f32 * 228., 300., 212., 180., 0xF4F2EC)
-                    .child(shape(16., 16., 32., 32., 0x2C5BE0).rounded(px(6.)))
-                    .child(shape(16., 64., 120., 10., 0x17140F))
-                    .child(shape(16., 84., 170., 6., 0xBDB8AE))
-                    .child(shape(16., 96., 150., 6., 0xBDB8AE))
+                s(24. + index as f32 * 228., 300., 212., 180., 0xF4F2EC)
+                    .child(s(16., 16., 32., 32., 0x2C5BE0).rounded(px(6.)))
+                    .child(s(16., 64., 120., 10., 0x17140F))
+                    .child(s(16., 84., 170., 6., 0xBDB8AE))
+                    .child(s(16., 96., 150., 6., 0xBDB8AE))
             }));
-        let mobile = shape(840., 72., 240., 480., 0xFFFFFF)
-            .child(shape(16., 24., 120., 14., 0x17140F))
-            .child(shape(16., 48., 200., 140., 0xE3DED3))
-            .child(shape(16., 204., 180., 8., 0xBDB8AE))
-            .child(shape(16., 220., 140., 8., 0xBDB8AE))
-            .child(shape(16., 420., 208., 36., 0x2C5BE0).rounded(px(6.)));
+        let mobile = frame(840., 72., 240., 480., 0xFFFFFF)
+            .child(s(16., 24., 120., 14., 0x17140F))
+            .child(s(16., 48., 200., 140., 0xE3DED3))
+            .child(s(16., 204., 180., 8., 0xBDB8AE))
+            .child(s(16., 220., 140., 8., 0xBDB8AE))
+            .child(s(16., 420., 208., 36., 0x2C5BE0).rounded(px(6.)));
 
         // Your selection: the "Sign in" button, with handles and its size.
-        let (x, y, width, height) = (frame_x + 600., frame_y + 16., 96., 32.);
+        let selected = viewport.bounds_to_region(gpui::Bounds::new(
+            point(px(frame_x + 600.), px(frame_y + 16.)),
+            size(px(96.), px(32.)),
+        ));
+        let (x, y) = (f32::from(selected.origin.x), f32::from(selected.origin.y));
+        let (width, height) = (
+            f32::from(selected.size.width),
+            f32::from(selected.size.height),
+        );
         let handle = |left: f32, top: f32| {
             gpui::div()
                 .absolute()

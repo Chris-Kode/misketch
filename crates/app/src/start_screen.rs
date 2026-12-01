@@ -10,11 +10,13 @@ use gpui::{
 
 use crate::{
     app::{self, FocusNext, FocusPrevious},
+    commands,
     components::{Button, ButtonKind, Handler, Row},
     icons::Icon,
     keymap,
     seams::RecentProject,
     theme::{Theme, ThemeStyled, TypeStyle, metrics},
+    window_state,
 };
 
 /// What the start screen asks for.
@@ -59,27 +61,35 @@ impl StartScreen {
 /// Opens a window with the start screen. Choosing a project replaces it with
 /// the project's workspace.
 pub fn open(recent: Vec<RecentProject>, cx: &mut App) {
-    let options = app::window_options(
-        "misketch",
-        metrics::WINDOW_MIN_WIDTH,
-        metrics::WINDOW_MIN_HEIGHT,
+    let bounds = window_state::centered(
+        gpui::size(metrics::WINDOW_MIN_WIDTH, metrics::WINDOW_MIN_HEIGHT),
         cx,
     );
+    let options = app::window_options("misketch", bounds);
     cx.open_window(options, move |window, cx| {
         Theme::follow_system(window, cx);
         let screen = cx.new(|cx| {
             StartScreen::new(
                 recent,
                 |choice, window, cx| {
-                    let project: SharedString = match choice {
-                        StartChoice::Recent(name) => name.clone(),
-                        StartChoice::New => "Untitled".into(),
-                        StartChoice::Open => "Acme website".into(),
+                    let handle = window.window_handle();
+                    let show_project = move |project: SharedString, cx: &mut App| {
+                        handle
+                            .update(cx, |_, window, cx| {
+                                window.set_window_title(&project);
+                                window.replace_root(cx, |window, cx| {
+                                    crate::workspace::Workspace::new(project, window, cx)
+                                });
+                            })
+                            .ok();
                     };
-                    window.set_window_title(&project);
-                    window.replace_root(cx, |window, cx| {
-                        crate::workspace::Workspace::new(project, window, cx)
-                    });
+                    match choice {
+                        StartChoice::Recent(name) => show_project(name.clone(), cx),
+                        StartChoice::New => {
+                            commands::prompt_for_project("Create", show_project, cx)
+                        }
+                        StartChoice::Open => commands::prompt_for_project("Open", show_project, cx),
+                    }
                 },
                 cx,
             )
@@ -113,6 +123,13 @@ impl Render for StartScreen {
             .key_context(keymap::ROOT_CONTEXT)
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|_, _: &FocusNext, window, cx| window.focus_next(cx)))
+            .on_action(
+                cx.listener(|_, action: &crate::keymap::RunCommand, window, cx| {
+                    if !crate::commands::run_window_command(&action.id, window, cx) {
+                        cx.propagate();
+                    }
+                }),
+            )
             .on_action(cx.listener(|_, _: &FocusPrevious, window, cx| window.focus_prev(cx)))
             .size_full()
             .flex()

@@ -2,9 +2,10 @@
 //! to command ids, and formats them for display.
 //!
 //! Notation: modifiers joined by `-` before a key, several keystrokes separated
-//! by spaces (`cmd-k`, `shift-a`, `]`, `cmd-shift-z`, `f6`). `cmd` is the
-//! platform's primary modifier: ⌘ on macOS, Ctrl on Linux and Windows. `ctrl`
-//! always means the Control key.
+//! by spaces (`cmd-k`, `shift-a`, `]`, `cmd-shift-z`, `f6`). `cmd` is ⌘ on
+//! macOS, the product's platform. On Linux, where the app only runs for
+//! verification, `cmd` binds to Ctrl so scripted keystrokes can drive it.
+//! `ctrl` always means the Control key.
 //!
 //! A shortcut fires [`RunCommand`] with its command id, dispatched to the
 //! focused view and its ancestors. Shortcuts that would type text (a
@@ -63,9 +64,8 @@ pub fn bind(shortcuts: &[Shortcut], cx: &mut App) {
     cx.bind_keys(bindings);
 }
 
-/// Formats `keys` for display beside a command: `⌘K` / `⇧A` on macOS,
-/// `Ctrl+K` / `Shift+A` elsewhere. Several keystrokes are separated by a
-/// space.
+/// Formats `keys` for display beside a command in macOS notation (`⌘K`,
+/// `⇧⌘Z`, `⌥A`). Several keystrokes are separated by a space.
 pub fn display(keys: &str) -> String {
     keys.split_whitespace()
         .map(display_keystroke)
@@ -128,35 +128,17 @@ fn is_single_key(keystroke: &str) -> bool {
 
 fn display_keystroke(keystroke: &str) -> String {
     let (modifiers, key) = modifiers_and_key(keystroke);
-    let mac = cfg!(target_os = "macos");
-    // Platform conventions: ⌃⌥⇧⌘ on macOS, Ctrl+Alt+Shift elsewhere.
-    let order = if mac {
-        ["ctrl", "alt", "shift", "cmd"]
-    } else {
-        ["cmd", "ctrl", "alt", "shift"]
-    };
-    let mut ordered: Vec<&str> = Vec::new();
-    for wanted in order {
-        if modifiers.contains(&wanted) {
-            ordered.push(wanted);
-        }
-    }
-    let modifier_names = ordered.iter().map(|modifier| match (*modifier, mac) {
-        ("ctrl", true) => "⌃",
-        ("alt", true) => "⌥",
-        ("shift", true) => "⇧",
-        ("cmd", true) => "⌘",
-        ("ctrl", false) | ("cmd", false) => "Ctrl",
-        ("alt", false) => "Alt",
-        (_, false) => "Shift",
-        _ => "",
-    });
+    // macOS order and glyphs, as DESIGN.md writes shortcuts (`⌘K`, `⇧⌘Z`).
+    let glyphs = [("ctrl", "⌃"), ("alt", "⌥"), ("shift", "⇧"), ("cmd", "⌘")]
+        .into_iter()
+        .filter(|(name, _)| modifiers.contains(name))
+        .map(|(_, glyph)| glyph);
     let key_name = match key {
-        "enter" => if mac { "↩" } else { "Enter" }.to_string(),
-        "escape" => "Esc".to_string(),
-        "backspace" => if mac { "⌫" } else { "Backspace" }.to_string(),
-        "delete" => if mac { "⌦" } else { "Del" }.to_string(),
-        "tab" => "Tab".to_string(),
+        "enter" => "↩".to_string(),
+        "escape" => "⎋".to_string(),
+        "backspace" => "⌫".to_string(),
+        "delete" => "⌦".to_string(),
+        "tab" => "⇥".to_string(),
         "space" => "Space".to_string(),
         "up" => "↑".to_string(),
         "down" => "↓".to_string(),
@@ -164,7 +146,5 @@ fn display_keystroke(keystroke: &str) -> String {
         "right" => "→".to_string(),
         other => other.to_uppercase(),
     };
-    let mut parts: Vec<String> = modifier_names.map(str::to_string).collect();
-    parts.push(key_name);
-    parts.join(if mac { "" } else { "+" })
+    glyphs.collect::<String>() + &key_name
 }
