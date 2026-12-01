@@ -33,6 +33,7 @@ pub enum PlayerError {
 /// stay inside the player and never change the file.
 #[derive(Clone, Debug)]
 pub struct Player {
+    start: NodeId,
     state: PlayState,
     page: NodeId,
     animation: Option<Animation>,
@@ -169,6 +170,7 @@ impl Player {
         }
         let page = document.page_of(screen).expect("screens are on pages");
         let mut player = Self {
+            start: screen,
             state: PlayState {
                 document: document.clone(),
                 screen,
@@ -195,6 +197,11 @@ impl Player {
         &self.state.document
     }
 
+    /// The frame the player started on, to restart from.
+    pub fn start(&self) -> NodeId {
+        self.start
+    }
+
     /// The top-level frame shown (the one being shown, during a transition).
     pub fn screen(&self) -> NodeId {
         self.state.screen
@@ -205,9 +212,10 @@ impl Player {
         &self.state.overlays
     }
 
-    /// Whether there is a screen to go back to.
+    /// Whether [`Player::back`] has anything to do: an overlay to close or
+    /// a screen to return to.
     pub fn can_go_back(&self) -> bool {
-        !self.state.history.is_empty()
+        !self.state.overlays.is_empty() || !self.state.history.is_empty()
     }
 
     /// The size of the presentation screen: the page's device, or the
@@ -550,6 +558,15 @@ impl Player {
         }
         let chain = self.chain_at(point);
         self.fire(&chain, |trigger| matches!(trigger, Trigger::Click), now);
+    }
+
+    /// Goes back, as a back action does: closes the topmost overlay, or
+    /// returns to the previous screen with the reverse of the transition
+    /// that led here. Does nothing when there is nowhere to go back to.
+    pub fn back(&mut self, now: f64) {
+        self.advance(now);
+        let screen = self.state.screen;
+        self.run(screen, &Action::Back, now);
     }
 
     /// A key was pressed: key press interactions of the topmost overlay,
