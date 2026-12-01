@@ -12,18 +12,20 @@ The work lands in layers: the headless engine first, then the interface on top o
 
 | Layer | State |
 |---|---|
-| Document model, per-actor undo, project folders, autosave format | merged |
-| Geometry: outlines, corner smoothing, arcs, booleans, bounds, hit testing, vector editing model | merged |
+| Document model, per-actor undo, project folders, autosave | merged |
+| Geometry: outlines, corner smoothing, arcs, booleans, bounds, hit testing, vector editing | merged |
 | Layout: constraints, group fitting, auto layout (wrap, baseline, hug/fill, min/max), scale tool | merged |
 | Text: fonts, shaping, layout, carets, mixed styles | merged |
-| Components and instances, styles, variables with modes | merged |
+| Components and instances, styles, variables with modes, comments | merged |
 | Renderer: all paints, strokes, effects, masks, blend modes; tiles with lifting for drags; PNG/JPG/WebP/SVG/PDF export | merged |
-| SVG import | merged |
-| Editor: actors, 119 commands, history with runs and gestures, snapping | merged; commands for components, styles, variables, booleans and vector editing still to add |
-| Agent: MCP server, Claude Code driver, MCP configuration | merged; wiring into the client in progress |
+| SVG and image import | merged |
+| Editor: actors, 195 commands (every family in this document except prototyping), history with runs and gestures, snapping | merged |
+| Agent: Claude Code as an actor in the file, tools over the command set, thread, stop / revert / follow, @mentions in comments, MCP server settings, `misketch mcp` | merged |
 | Self-update, CI and the macOS release workflow | merged; first release dry run pending |
-| Client shell: theme, components, window layout, command bar, menus | merged, on placeholder data |
-| Client wiring: real projects, layers, history, canvas and tools, inspector, thread | in progress |
+| Client: real projects, start screen and recents, layers, assets, history, top bar, command bar, menus, preferences, import and export | merged |
+| Canvas: tiles, navigation, selection, move / resize / rotate with snapping, shape and text tools, in-place text editing, pen, pencil, vector edit mode, presence | merged; comments, rulers and guides, image drop in progress |
+| Inspector: every property section, color picker, gradients, fonts, effects, auto layout, export, components, styles | merged; variables and layout grids in progress |
+| Design review against DESIGN.md, keyboard and menu audit, checks on a real Mac | in progress / pending |
 
 The tables below keep `planned` until the feature is usable end to end.
 
