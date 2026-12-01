@@ -3,7 +3,7 @@
 
 use base64::Engine;
 use kurbo::{Point, Rect};
-use misketch_core::{HitPart, NodeId, NodeKind};
+use misketch_core::{Color, HitPart, NodeId, NodeKind};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -14,6 +14,7 @@ use crate::{Category, Command, CommandError, CommandKind, Context, describe};
 pub(super) fn register(registry: &mut Registry) {
     registry.add::<CanvasScreenshot>();
     registry.add::<LayerAtPoint>();
+    registry.add::<CanvasColorAt>();
 }
 
 /// A rendered image of the canvas.
@@ -132,5 +133,37 @@ impl Command for LayerAtPoint {
         let read: Vec<NodeId> = hits.iter().map(|hit| hit.id).collect();
         context.note_read(read);
         Ok(Value::Array(layers))
+    }
+}
+
+/// Reads the color the canvas shows at a point.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+pub struct CanvasColorAt {
+    /// X in page coordinates.
+    pub x: f64,
+    /// Y in page coordinates.
+    pub y: f64,
+}
+
+impl Command for CanvasColorAt {
+    type Output = Color;
+    const ID: &'static str = "canvas.color_at";
+    const LABEL: &'static str = "Pick color";
+    const DESCRIPTION: &'static str = "Reads the color drawn at a point of the current page, as the eyedropper does: the one screen pixel under it at your zoom, rendered with everything that covers it over the page's background. Returns the color as `#RRGGBB`, or `#RRGGBBAA` where a page without a background color shows through (`#00000000` on empty canvas).";
+    const CATEGORY: Category = Category::Read;
+    const KIND: CommandKind = CommandKind::Query;
+
+    fn run(self, context: &mut Context) -> Result<Color, CommandError> {
+        let zoom = context.actor().viewport.zoom;
+        let pixel = 1.0 / zoom;
+        let area = Rect::new(self.x, self.y, self.x + pixel, self.y + pixel);
+        let image =
+            context
+                .renderer()
+                .render_area(context.document(), context.actor().page, area, zoom);
+        let [r, g, b, a] = image.to_rgba().first_chunk::<4>().copied().ok_or_else(|| {
+            CommandError::failed("The current page could not be drawn. Open a page and try again.")
+        })?;
+        Ok(Color::rgba(r, g, b, a))
     }
 }

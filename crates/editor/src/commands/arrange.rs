@@ -19,6 +19,7 @@ pub(super) fn register(registry: &mut Registry) {
     registry.add::<LayerResize>();
     registry.add::<LayerRotate>();
     registry.add::<LayerSetBounds>();
+    registry.add::<LayerScale>();
     registry.add::<LayerSetTransform>();
     registry.add::<LineSetEndpoints>();
     registry.add::<LayerAlign>();
@@ -291,6 +292,90 @@ impl Command for LayerSetBounds {
             }
         });
         Ok(())
+    }
+}
+
+/// Scales layers and everything in them.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+pub struct LayerScale {
+    /// Layers to scale. Omit to use the selection.
+    #[serde(default)]
+    pub layers: Targets,
+    /// How much to scale: 2 doubles, 0.5 halves. At least 0.001.
+    pub factor: f64,
+    /// X of the point that stays in place, in page coordinates. Omit
+    /// `anchor_x` and `anchor_y` to keep the top-left corner of the layers'
+    /// combined bounds in place.
+    pub anchor_x: Option<f64>,
+    /// Y of the point that stays in place, in page coordinates.
+    pub anchor_y: Option<f64>,
+}
+
+impl Command for LayerScale {
+    type Output = ();
+    const ID: &'static str = "layer.scale";
+    const LABEL: &'static str = "Scale";
+    const DESCRIPTION: &'static str = "Scales layers by `factor` around an anchor point, as the scale tool does: sizes, positions, strokes, corner radii, effects, text sizes, auto layout spacing and grids all scale together (layer.set_bounds resizes the box only). In a drag gesture `factor` is relative to the layers as the gesture began, so every frame replaces the last. Returns nothing.";
+    const CATEGORY: Category = Category::Arrange;
+    const KIND: CommandKind = CommandKind::Edit;
+    const NEEDS_SELECTION: bool = true;
+
+    fn run(self, context: &mut Context) -> Result<(), CommandError> {
+        if !(self.factor.is_finite() && self.factor > 0.0) {
+            return Err(CommandError::failed(format!(
+                "`factor` must be a number above 0, got {}. Use 2 to double, 0.5 to halve.",
+                self.factor
+            )));
+        }
+        let layers = context.targets(&self.layers)?;
+        let layers = geometry::topmost(context.document(), &layers);
+        let origin = context.gesture_origin();
+        let mut restore = Vec::new();
+        for id in &layers {
+            restoring_patches(context.document(), origin, *id, &mut restore);
+        }
+        let anchor = match (self.anchor_x, self.anchor_y) {
+            (None, None) => origin
+                .bounds_of(layers.iter().copied().filter(|id| origin.contains(*id)))
+                .or_else(|| context.document().bounds_of(layers.iter().copied()))
+                .expect("targets are never empty")
+                .origin(),
+            (x, y) => Point::new(x.unwrap_or_default(), y.unwrap_or_default()),
+        };
+        context.edit(|edit| {
+            for (id, patch) in restore {
+                edit.patch(id, patch);
+            }
+            for id in layers {
+                let local = edit.world_transform(id).inverse() * anchor;
+                edit.scale(id, self.factor, local);
+            }
+        });
+        Ok(())
+    }
+}
+
+/// Collects the patches that give `id` and everything below it in
+/// `document` the properties they have in `origin`, so a gesture frame
+/// starts from where the gesture began. Layers missing from either document
+/// are left alone; outside a gesture there is nothing to collect.
+fn restoring_patches(
+    document: &Document,
+    origin: &Document,
+    id: NodeId,
+    patches: &mut Vec<(NodeId, misketch_core::NodePatch)>,
+) {
+    if std::ptr::eq(document, origin) {
+        return;
+    }
+    let (Some(now), Some(before)) = (document.node(id), origin.node(id)) else {
+        return;
+    };
+    if now != before {
+        patches.push((id, now.diff(before)));
+    }
+    for child in origin.children(id) {
+        restoring_patches(document, origin, *child, patches);
     }
 }
 

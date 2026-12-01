@@ -6,7 +6,7 @@ use misketch_core::BlendMode;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use super::shared::set_properties;
+use super::shared::{set_properties, update_targets};
 use crate::properties::{CornerRadius, Properties};
 use crate::registry::Registry;
 use crate::{Category, Command, CommandError, CommandKind, Context, Shortcut, Targets};
@@ -113,6 +113,20 @@ impl Command for BlendModeSet {
     }
 }
 
+/// One corner of a rectangle or frame.
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Corner {
+    /// The top-left corner.
+    TopLeft,
+    /// The top-right corner.
+    TopRight,
+    /// The bottom-right corner.
+    BottomRight,
+    /// The bottom-left corner.
+    BottomLeft,
+}
+
 /// Sets corner radii.
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 pub struct CornerRadiusSet {
@@ -120,8 +134,11 @@ pub struct CornerRadiusSet {
     #[serde(default)]
     pub layers: Targets,
     /// A radius in pixels for every corner, or `[top_left, top_right,
-    /// bottom_right, bottom_left]`.
+    /// bottom_right, bottom_left]`. With `corner`, a single number.
     pub radius: CornerRadius,
+    /// Sets only this corner and keeps the others, as dragging one corner's
+    /// radius handle does. Omit to set every corner.
+    pub corner: Option<Corner>,
     /// Corner smoothing from 0 (circular) to 1 (fully smoothed). Omit to
     /// keep.
     pub smoothing: Option<f64>,
@@ -131,12 +148,27 @@ impl Command for CornerRadiusSet {
     type Output = ();
     const ID: &'static str = "corner_radius.set";
     const LABEL: &'static str = "Set corner radius";
-    const DESCRIPTION: &'static str = "Sets the corner radius of rectangles and frames, uniform or per corner, and optionally corner smoothing. Returns nothing.";
+    const DESCRIPTION: &'static str = "Sets the corner radius of rectangles and frames: every corner, each of four, or with `corner` just one (as dragging one corner's handle), and optionally corner smoothing. Absolute values, so a handle drag can send one per frame. Returns nothing.";
     const CATEGORY: Category = Category::Style;
     const KIND: CommandKind = CommandKind::Edit;
     const NEEDS_SELECTION: bool = true;
 
     fn run(self, context: &mut Context) -> Result<(), CommandError> {
+        if let Some(corner) = self.corner {
+            let CornerRadius::Uniform(radius) = self.radius else {
+                return Err(CommandError::failed(
+                    "With `corner`, `radius` is one number: the radius of that corner.",
+                ));
+            };
+            let smoothing = self.smoothing.map(|value| value.clamp(0.0, 1.0));
+            update_targets(context, &self.layers, |node| {
+                node.corner_radii[corner as usize] = radius.max(0.0);
+                if let Some(smoothing) = smoothing {
+                    node.corner_smoothing = smoothing;
+                }
+            })?;
+            return Ok(());
+        }
         let properties = Properties {
             corner_radius: Some(self.radius),
             corner_smoothing: self.smoothing,
