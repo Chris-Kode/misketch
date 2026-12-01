@@ -195,7 +195,7 @@ fn render_color(worker: &mut Worker, key: GlyphKey, pixels_per_em: f64) -> Optio
 }
 
 fn premultiply(rgba: &mut [u8]) {
-    for pixel in rgba.chunks_exact_mut(4) {
+    for pixel in rgba.as_chunks_mut::<4>().0 {
         let alpha = u16::from(pixel[3]);
         for channel in &mut pixel[..3] {
             *channel = ((u16::from(*channel) * alpha + 127) / 255) as u8;

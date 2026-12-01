@@ -1,5 +1,5 @@
 # Pinned so that every machine, session and CI run lints with the same clippy.
 # Bump deliberately, fixing any new lints in the same change.
 [toolchain]
-channel = "1.97.0"
+channel = "1.100.1"
 components = ["rustfmt", "clippy"]
