@@ -475,7 +475,7 @@ fn eligible(snapshot: &Snapshot, roots: &[NodeId], images: &ImageCache) -> bool 
         return false;
     };
     // Background blurs read what is beneath them, which a split page lacks.
-    if snapshot.scene.backdrop_blur(document, page) > 0.0 {
+    if snapshot.scene.backdrop_reach(document, page) > 0.0 {
         return false;
     }
     let painter = Painter::new(document, &snapshot.scene, images, 1.0);

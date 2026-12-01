@@ -22,6 +22,7 @@ mod canvas;
 mod draw;
 mod effects;
 mod export;
+mod filters;
 mod geometry;
 mod grid;
 mod image;
@@ -170,8 +171,8 @@ fn render_region(
     page_to_device: Affine,
     rect: tiny_skia::IntRect,
 ) -> Option<tiny_skia::Pixmap> {
-    let backdrop = painter.scene.backdrop_blur(painter.document, page);
-    let apron = (scene::blur_extent(backdrop) * painter.zoom).ceil() as i32;
+    let backdrop = painter.scene.backdrop_reach(painter.document, page);
+    let apron = (backdrop * painter.zoom).ceil() as i32;
     let drawn = outset(rect, apron);
     let mut surface = Surface::new(drawn)?;
     painter.draw_background(page, &mut surface);

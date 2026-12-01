@@ -1,4 +1,4 @@
-//! Shadows and blurs.
+//! Shadows, blurs, noise, texture and glass.
 
 use misketch_core::Effect;
 use schemars::JsonSchema;
@@ -30,7 +30,7 @@ impl Command for EffectAdd {
     type Output = ();
     const ID: &'static str = "effect.add";
     const LABEL: &'static str = "Add effect";
-    const DESCRIPTION: &'static str = "Adds a drop shadow, inner shadow, layer blur or background blur after the existing effects of layers. Returns nothing.";
+    const DESCRIPTION: &'static str = "Adds a drop shadow, inner shadow, layer or background blur (uniform or progressive), noise, texture or glass after the existing effects of layers. Returns nothing.";
     const CATEGORY: Category = Category::Style;
     const KIND: CommandKind = CommandKind::Edit;
     const NEEDS_SELECTION: bool = true;

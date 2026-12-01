@@ -76,14 +76,14 @@ impl JsonSchema for PaintInput {
 const PAINT_OBJECT: &str = "Solid: {\"type\": \"solid\", \"color\": \"#RRGGBB\"}. Gradient: {\"type\": \"gradient\", \"gradient\": \"linear\" | \"radial\" | \"angular\" | \"diamond\", \"stops\": [{\"position\": 0, \"color\": \"#hex\"}, ...], \"start\": [x, y], \"end\": [x, y]}, points in the layer's unit square ([0, 0] top-left, [1, 1] bottom-right). Image: {\"type\": \"image\", \"asset\": \"<hash>\", \"mode\": \"fill\" | \"fit\" | \"crop\" | \"tile\"}. Any paint may add \"opacity\" (0 to 1), \"visible\" and \"blend_mode\".";
 
 /// The effect object grammar, written out for a language model.
-const EFFECT_OBJECT: &str = "Shadow: {\"type\": \"drop_shadow\" | \"inner_shadow\", \"color\": \"#RRGGBBAA\", \"x\": 0, \"y\": 4, \"blur\": 16, \"spread\": 0}. Blur: {\"type\": \"layer_blur\" | \"background_blur\", \"radius\": 8}. Any effect may add \"visible\": false.";
+const EFFECT_OBJECT: &str = "Shadow: {\"type\": \"drop_shadow\" | \"inner_shadow\", \"color\": \"#RRGGBBAA\", \"x\": 0, \"y\": 4, \"blur\": 16, \"spread\": 0}. Blur: {\"type\": \"layer_blur\" | \"background_blur\", \"radius\": 8}; add \"progressive\": {\"start\": [0.5, 0], \"end\": [0.5, 1], \"start_radius\": 0} to ramp the radius from start_radius at start to radius at end (points in the layer's unit square). Noise: {\"type\": \"noise\", \"mode\": \"mono\" | \"duo\" | \"multi\", \"size\": 1, \"density\": 0.5, \"color\": \"#00000040\", \"second_color\": \"#FFFFFF40\" (duo), \"opacity\": 1 (multi)}. Texture: {\"type\": \"texture\", \"size\": 4, \"radius\": 2, \"clip_to_shape\": false}. Glass: {\"type\": \"glass\", \"light_angle\": 45, \"light_intensity\": 0.5, \"refraction\": 0.5, \"depth\": 12, \"dispersion\": 0, \"frost\": 0}. Every field but type is optional except a shadow's color and a blur's radius. Any effect may add \"visible\": false.";
 
 fn effect_object() -> Value {
     serde_json::json!({
         "type": "object",
         "description": EFFECT_OBJECT,
         "properties": {
-            "type": { "enum": ["drop_shadow", "inner_shadow", "layer_blur", "background_blur"] }
+            "type": { "enum": ["drop_shadow", "inner_shadow", "layer_blur", "background_blur", "noise", "texture", "glass"] }
         },
         "required": ["type"],
                     "additionalProperties": true

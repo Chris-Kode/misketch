@@ -95,7 +95,7 @@ pub(crate) struct Scene {
     grids: imbl::HashMap<NodeId, ChildGrid>,
     /// Nodes that are masks (visible or not).
     masks: imbl::OrdSet<NodeId>,
-    /// Visible nodes with a background blur, and its radius.
+    /// Visible nodes that read what is behind them, and how far.
     backdrops: imbl::HashMap<NodeId, f64>,
     /// The font revision text shapes were made with.
     fonts: u64,
@@ -263,9 +263,10 @@ impl Scene {
             .any(|mask| document.parent(*mask) == Some(parent))
     }
 
-    /// The largest background blur radius among nodes in `root`'s subtree
-    /// (`root` included), in pixels.
-    pub(crate) fn backdrop_blur(&self, document: &Document, root: NodeId) -> f64 {
+    /// How far beyond itself any node in `root`'s subtree (`root`
+    /// included) reads what is behind it (background blurs, glass), in
+    /// pixels; 0.0 when none does.
+    pub(crate) fn backdrop_reach(&self, document: &Document, root: NodeId) -> f64 {
         self.backdrops
             .iter()
             .filter(|(id, _)| **id == root || document.is_ancestor(root, **id))
@@ -552,9 +553,9 @@ impl Scene {
         } else {
             self.masks.remove(&id);
         }
-        let blur = own_backdrop_blur(node);
-        if blur > 0.0 && node.visible {
-            self.backdrops.insert(id, blur);
+        let reach = own_backdrop_reach(node);
+        if reach > 0.0 && node.visible {
+            self.backdrops.insert(id, reach);
         } else {
             self.backdrops.remove(&id);
         }
@@ -776,47 +777,72 @@ fn box_stroke_reach(node: &Node) -> f64 {
 /// How far a node's effects reach outside what it paints, in local pixels,
 /// in any direction.
 pub(crate) fn effect_reach(node: &Node) -> f64 {
+    let texture = texture_reach(node);
     node.effects
         .iter()
         .filter(|effect| effect.is_visible())
         .map(|effect| match effect {
             Effect::DropShadow(shadow) => {
-                shadow.x.abs().max(shadow.y.abs())
+                texture
+                    + shadow.x.abs().max(shadow.y.abs())
                     + shadow.spread.max(0.0)
                     + blur_extent(shadow.blur)
             }
-            Effect::LayerBlur(blur) => blur_extent(blur.radius),
-            Effect::InnerShadow(_) | Effect::BackgroundBlur(_) => 0.0,
+            Effect::LayerBlur(blur) => texture + blur_extent(blur.largest_radius()),
+            Effect::Texture(_) => texture,
+            Effect::InnerShadow(_)
+            | Effect::BackgroundBlur(_)
+            | Effect::Noise(_)
+            | Effect::Glass(_) => 0.0,
         })
         .fold(0.0, f64::max)
 }
 
-/// `content` grown by the node's effects: shadows outside it and blurs.
+/// How far textures move the layer's edges outward, in local pixels.
+fn texture_reach(node: &Node) -> f64 {
+    node.effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Texture(texture) if texture.visible && !texture.clip_to_shape => {
+                Some(texture.radius.max(0.0))
+            }
+            _ => None,
+        })
+        .fold(0.0, f64::max)
+}
+
+/// `content` grown by the node's effects: textured edges, shadows outside
+/// it and blurs. Agrees with `Document::render_bounds`.
 fn with_effects(node: &Node, content: Rect) -> Rect {
+    let texture = texture_reach(node);
+    let content = content.inflate(texture, texture);
     let mut bounds = content;
     for effect in node.effects.iter().filter(|effect| effect.is_visible()) {
-        match effect {
-            Effect::DropShadow(shadow) => {
-                let grow = shadow.spread.max(0.0) + blur_extent(shadow.blur);
-                bounds = bounds
-                    .union((content + kurbo::Vec2::new(shadow.x, shadow.y)).inflate(grow, grow));
-            }
-            Effect::LayerBlur(blur) => {
-                let grow = blur_extent(blur.radius);
-                bounds = bounds.inflate(grow, grow);
-            }
-            Effect::InnerShadow(_) | Effect::BackgroundBlur(_) => {}
+        if let Effect::DropShadow(shadow) = effect {
+            let grow = shadow.spread.max(0.0) + blur_extent(shadow.blur);
+            bounds =
+                bounds.union((content + kurbo::Vec2::new(shadow.x, shadow.y)).inflate(grow, grow));
+        }
+    }
+    for effect in node.effects.iter().filter(|effect| effect.is_visible()) {
+        if let Effect::LayerBlur(blur) = effect {
+            let grow = blur_extent(blur.largest_radius());
+            bounds = bounds.inflate(grow, grow);
         }
     }
     bounds
 }
 
-fn own_backdrop_blur(node: &Node) -> f64 {
+/// How far beyond itself a node reads what is behind it, in pixels: the
+/// spread of its background blurs and of its glass (frost and refraction).
+fn own_backdrop_reach(node: &Node) -> f64 {
     node.effects
         .iter()
-        .filter_map(|effect| match effect {
-            Effect::BackgroundBlur(blur) if blur.visible => Some(blur.radius),
-            _ => None,
+        .filter(|effect| effect.is_visible())
+        .map(|effect| match effect {
+            Effect::BackgroundBlur(blur) => blur_extent(blur.largest_radius()) + 1.0,
+            Effect::Glass(glass) => blur_extent(glass.frost) + glass.depth.max(0.0) * 2.0 + 1.0,
+            _ => 0.0,
         })
         .fold(0.0, f64::max)
 }

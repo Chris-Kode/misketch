@@ -204,6 +204,8 @@ impl BoundProperty {
             EffectBlur { effect } => match node.effects.get(effect)? {
                 Effect::DropShadow(shadow) | Effect::InnerShadow(shadow) => number(shadow.blur),
                 Effect::LayerBlur(blur) | Effect::BackgroundBlur(blur) => number(blur.radius),
+                Effect::Glass(glass) => number(glass.frost),
+                Effect::Noise(_) | Effect::Texture(_) => None,
             },
         }
     }
@@ -291,7 +293,8 @@ impl BoundProperty {
                 Some(Effect::LayerBlur(blur) | Effect::BackgroundBlur(blur)) => {
                     blur.radius = value.max(0.0)
                 }
-                None => {}
+                Some(Effect::Glass(glass)) => glass.frost = value.max(0.0),
+                Some(Effect::Noise(_) | Effect::Texture(_)) | None => {}
             },
             _ => {}
         }
