@@ -400,6 +400,8 @@ impl Writer<'_> {
             TextCase::Upper => self.declare("text-transform", "uppercase"),
             TextCase::Lower => self.declare("text-transform", "lowercase"),
             TextCase::Title => self.declare("text-transform", "capitalize"),
+            TextCase::SmallCaps => self.declare("font-variant-caps", "small-caps"),
+            TextCase::AllSmallCaps => self.declare("font-variant-caps", "all-small-caps"),
         }
         match style.decoration {
             TextDecoration::None => {}
