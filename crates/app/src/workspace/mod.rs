@@ -276,6 +276,9 @@ impl Workspace {
                         )
                     });
                 }
+                // Prototype mode and presenting are forwarded by their
+                // owners as they land.
+                InspectorEvent::ModeChanged(_) | InspectorEvent::Play { .. } => {}
             },
         )
         .detach();

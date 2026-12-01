@@ -277,6 +277,53 @@ fn critic(
             ));
             made.map_or_else(|| key("rectangle"), |made| made["id"].clone())
         }
+        "prototype" | "prototype-page" | "prototype-frame" => {
+            let made = report(session.run_json(
+                "layer.create",
+                json!({ "layers": [
+                    { "kind": "frame", "key": "home", "name": "Home", "x": 800, "y": 0,
+                      "width": 200, "height": 360, "fills": ["#FFFFFF"],
+                      "children": [
+                        { "kind": "rectangle", "key": "button", "name": "Sign in button",
+                          "x": 24, "y": 280, "width": 152, "height": 40, "corner_radius": 8,
+                          "fills": ["#1F5EFF"] }
+                      ] },
+                    { "kind": "frame", "key": "details", "name": "Details", "x": 1040, "y": 0,
+                      "width": 200, "height": 360, "fills": ["#ECEBE6"] },
+                    { "kind": "frame", "key": "sheet", "name": "Sheet", "x": 1280, "y": 0,
+                      "width": 200, "height": 160, "fills": ["#FFFFFF"] }
+                ] }),
+                cx,
+            ));
+            let Some(made) = made else { return };
+            let (home, button, details) = (
+                made["keys"]["home"].clone(),
+                made["keys"]["button"].clone(),
+                made["keys"]["details"].clone(),
+            );
+            report(session.run_json(
+                "interaction.add",
+                json!({ "layers": [button], "action": { "type": "navigate", "destination": details,
+                        "transition": { "kind": { "type": "smart_animate" }, "easing": { "type": "ease_out" }, "duration_ms": 300 } } }),
+                cx,
+            ));
+            report(session.run_json(
+                "interaction.add",
+                json!({ "layers": [button], "trigger": { "type": "after_delay", "delay_ms": 800 },
+                        "action": { "type": "open_overlay", "overlay": made["keys"]["sheet"].clone(), "background": "#00000066" } }),
+                cx,
+            ));
+            report(session.run_json("flow.add", json!({ "start": home, "name": "Sign in" }), cx));
+            report(session.run_json("prototype.set_device", json!({ "device": "iphone_16" }), cx));
+            match subject {
+                "prototype-page" => {
+                    report(session.run_json("selection.set", json!({ "layers": [] }), cx));
+                    return;
+                }
+                "prototype-frame" => home,
+                _ => button,
+            }
+        }
         "image" => {
             let rectangle = key("rectangle");
             if let Ok(path) = std::env::var("MISKETCH_INSPECTOR_DEMO_IMAGE")
