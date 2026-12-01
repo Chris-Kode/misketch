@@ -100,7 +100,12 @@ impl Scene {
 
     /// Brings the cache from `old` to `new` (which differ by `change`) and
     /// returns the page regions whose pixels may differ.
-    pub(crate) fn update(&mut self, old: &Document, new: &Document, change: &Change) -> Vec<Damage> {
+    pub(crate) fn update(
+        &mut self,
+        old: &Document,
+        new: &Document,
+        change: &Change,
+    ) -> Vec<Damage> {
         let touched = change.touched();
         let mut damage = Vec::new();
         for id in &touched {
@@ -132,7 +137,10 @@ impl Scene {
             }
             for ancestor in new.ancestors(changed) {
                 rebound.insert(ancestor);
-                if new.node(ancestor).is_some_and(|node| node.kind == NodeKind::Boolean) {
+                if new
+                    .node(ancestor)
+                    .is_some_and(|node| node.kind == NodeKind::Boolean)
+                {
                     reshape.insert(ancestor);
                 }
             }
@@ -179,7 +187,12 @@ impl Scene {
         let mut area = self.page_bounds(document, id);
         // A mask decides the visibility of its siblings anywhere in them.
         if node.mask.is_some() {
-            area = union(area, document.parent(id).and_then(|parent| self.page_bounds(document, parent)));
+            area = union(
+                area,
+                document
+                    .parent(id)
+                    .and_then(|parent| self.page_bounds(document, parent)),
+            );
         }
         for ancestor in document.ancestors(id) {
             let Some(ancestor_node) = document.node(ancestor) else {
@@ -191,7 +204,8 @@ impl Scene {
             if ancestor_node.kind == NodeKind::Boolean {
                 area = union(area, self.page_bounds(document, ancestor));
             }
-            area = area.map(|area| area.inflate(effect_reach(ancestor_node), effect_reach(ancestor_node)));
+            area = area
+                .map(|area| area.inflate(effect_reach(ancestor_node), effect_reach(ancestor_node)));
         }
         if let Some(area) = area {
             damage.push(Damage { page, area });
@@ -233,12 +247,17 @@ impl Scene {
         if draws_children(node) {
             let mut children = None;
             for child in document.children(id) {
-                let (Some(child_node), Some(child_entry)) = (document.node(*child), self.entries.get(child)) else {
+                let (Some(child_node), Some(child_entry)) =
+                    (document.node(*child), self.entries.get(child))
+                else {
                     continue;
                 };
                 backdrop_blur = backdrop_blur.max(child_entry.backdrop_blur);
                 if let Some(bounds) = child_entry.bounds {
-                    children = union(children, Some(child_node.transform.transform_rect_bbox(bounds)));
+                    children = union(
+                        children,
+                        Some(child_node.transform.transform_rect_bbox(bounds)),
+                    );
                 }
             }
             if node.clips_content {
@@ -321,7 +340,9 @@ pub(crate) fn effect_reach(node: &Node) -> f64 {
         .filter(|effect| effect.is_visible())
         .map(|effect| match effect {
             Effect::DropShadow(shadow) => {
-                shadow.x.abs().max(shadow.y.abs()) + shadow.spread.max(0.0) + blur_extent(shadow.blur)
+                shadow.x.abs().max(shadow.y.abs())
+                    + shadow.spread.max(0.0)
+                    + blur_extent(shadow.blur)
             }
             Effect::LayerBlur(blur) => blur_extent(blur.radius),
             Effect::InnerShadow(_) | Effect::BackgroundBlur(_) => 0.0,
@@ -336,7 +357,8 @@ fn with_effects(node: &Node, content: Rect) -> Rect {
         match effect {
             Effect::DropShadow(shadow) => {
                 let grow = shadow.spread.max(0.0) + blur_extent(shadow.blur);
-                bounds = bounds.union((content + kurbo::Vec2::new(shadow.x, shadow.y)).inflate(grow, grow));
+                bounds = bounds
+                    .union((content + kurbo::Vec2::new(shadow.x, shadow.y)).inflate(grow, grow));
             }
             Effect::LayerBlur(blur) => {
                 let grow = blur_extent(blur.radius);

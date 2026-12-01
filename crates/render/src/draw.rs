@@ -3,7 +3,10 @@
 //! masks and effects.
 
 use kurbo::{Affine, Rect, Vec2};
-use misketch_core::{BlendMode, Document, Effect, MaskKind, Node, NodeId, NodeKind, PaintKind, Shadow, StrokeCap, StrokeJoin};
+use misketch_core::{
+    BlendMode, Document, Effect, MaskKind, Node, NodeId, NodeKind, PaintKind, Shadow, StrokeCap,
+    StrokeJoin,
+};
 use tiny_skia::{IntRect, Mask, MaskType, Pixmap, PixmapPaint, Transform};
 
 use crate::effects::gaussian_blur;
@@ -29,13 +32,21 @@ impl Surface {
 
     /// The device pixels the surface covers.
     pub(crate) fn rect(&self) -> IntRect {
-        IntRect::from_xywh(self.origin.0, self.origin.1, self.pixmap.width(), self.pixmap.height())
-            .unwrap_or_else(|| IntRect::from_xywh(0, 0, 1, 1).expect("unit rect"))
+        IntRect::from_xywh(
+            self.origin.0,
+            self.origin.1,
+            self.pixmap.width(),
+            self.pixmap.height(),
+        )
+        .unwrap_or_else(|| IntRect::from_xywh(0, 0, 1, 1).expect("unit rect"))
     }
 
     /// Maps device coordinates into this surface's pixel coordinates.
     fn to_surface(&self, to_device: Affine) -> Affine {
-        Affine::translate(Vec2::new(-f64::from(self.origin.0), -f64::from(self.origin.1))) * to_device
+        Affine::translate(Vec2::new(
+            -f64::from(self.origin.0),
+            -f64::from(self.origin.1),
+        )) * to_device
     }
 
     /// `rect` (device pixels) in this surface's pixel coordinates, clipped
@@ -101,11 +112,25 @@ impl Painter<'_> {
 
     /// Draws one node and its subtree at its place on the page.
     pub(crate) fn draw_root(&self, id: NodeId, page_to_device: Affine, surface: &mut Surface) {
-        let parent = self.document.parent(id).map(|parent| self.document.world_transform(parent));
-        self.draw_node(id, page_to_device * parent.unwrap_or(Affine::IDENTITY), surface, None);
+        let parent = self
+            .document
+            .parent(id)
+            .map(|parent| self.document.world_transform(parent));
+        self.draw_node(
+            id,
+            page_to_device * parent.unwrap_or(Affine::IDENTITY),
+            surface,
+            None,
+        );
     }
 
-    fn draw_node(&self, id: NodeId, parent_to_device: Affine, surface: &mut Surface, clip: Option<&Mask>) {
+    fn draw_node(
+        &self,
+        id: NodeId,
+        parent_to_device: Affine,
+        surface: &mut Surface,
+        clip: Option<&Mask>,
+    ) {
         let (Some(node), Some(entry)) = (self.document.node(id), self.scene.get(id)) else {
             return;
         };
@@ -149,8 +174,14 @@ impl Painter<'_> {
     /// whenever drawing it straight onto what is beneath would differ.
     fn needs_layer(&self, id: NodeId, node: &Node, shape: &Shape) -> bool {
         let isolated_blend = !matches!(node.blend_mode, BlendMode::PassThrough | BlendMode::Normal);
-        let paints = || node.fills.iter().chain(&node.strokes).filter(|paint| paint.visible);
-        let paint_blends = paints().any(|paint| !matches!(paint.blend_mode, BlendMode::PassThrough | BlendMode::Normal));
+        let paints = || {
+            node.fills
+                .iter()
+                .chain(&node.strokes)
+                .filter(|paint| paint.visible)
+        };
+        let paint_blends = paints()
+            .any(|paint| !matches!(paint.blend_mode, BlendMode::PassThrough | BlendMode::Normal));
         let has_effects = node.effects.iter().any(Effect::is_visible);
         let children = draws_children(node) && !self.document.children(id).is_empty();
         // A normal (not pass-through) container keeps its children's blend
@@ -158,9 +189,9 @@ impl Painter<'_> {
         let contains_blends = node.blend_mode == BlendMode::Normal
             && children
             && self.document.children(id).iter().any(|child| {
-                self.document
-                    .node(*child)
-                    .is_some_and(|child| !matches!(child.blend_mode, BlendMode::PassThrough | BlendMode::Normal))
+                self.document.node(*child).is_some_and(|child| {
+                    !matches!(child.blend_mode, BlendMode::PassThrough | BlendMode::Normal)
+                })
             });
         let single_primitive = !children
             && node.kind != NodeKind::Text
@@ -209,22 +240,49 @@ impl Painter<'_> {
                     .and_then(|span| node.text.spans.get(span))
                     .and_then(|span| span.fills.as_deref())
                     .unwrap_or(&node.fills);
-                self.paint_with(surface, paints, placement, opacity, clip, |pixmap, paint, mask| {
-                    pixmap.fill_path(path, paint, tiny_skia::FillRule::Winding, transform, mask);
-                });
+                self.paint_with(
+                    surface,
+                    paints,
+                    placement,
+                    opacity,
+                    clip,
+                    |pixmap, paint, mask| {
+                        pixmap.fill_path(
+                            path,
+                            paint,
+                            tiny_skia::FillRule::Winding,
+                            transform,
+                            mask,
+                        );
+                    },
+                );
             }
         } else if let Some(path) = &shape.path {
             let rule = to_skia_fill_rule(shape.fill_rule);
-            self.paint_with(surface, &node.fills, placement, opacity, clip, |pixmap, paint, mask| {
-                pixmap.fill_path(path, paint, rule, transform, mask);
-            });
+            self.paint_with(
+                surface,
+                &node.fills,
+                placement,
+                opacity,
+                clip,
+                |pixmap, paint, mask| {
+                    pixmap.fill_path(path, paint, rule, transform, mask);
+                },
+            );
         }
 
         if draws_children(node) {
             let clip_path = shape.path.as_ref().filter(|_| node.clips_content);
             match clip_path {
                 Some(path) => {
-                    let mask = clip_mask(surface, clip, path, to_skia_fill_rule(shape.fill_rule), transform, false);
+                    let mask = clip_mask(
+                        surface,
+                        clip,
+                        path,
+                        to_skia_fill_rule(shape.fill_rule),
+                        transform,
+                        false,
+                    );
                     if let Some(mask) = mask {
                         self.draw_children(id, to_device, surface, Some(&mask));
                     }
@@ -260,29 +318,61 @@ impl Painter<'_> {
                 StrokeClip::Inside => clip_mask(surface, clip, path, rule, transform, false),
                 StrokeClip::Outside => clip_mask(surface, clip, path, rule, transform, true),
             };
-            let mask = if kind == StrokeClip::None { clip } else { limited.as_ref() };
+            let mask = if kind == StrokeClip::None {
+                clip
+            } else {
+                limited.as_ref()
+            };
             if kind == StrokeClip::None || mask.is_some() {
-                self.paint_with(surface, &node.strokes, placement, opacity, mask, |pixmap, paint, mask| {
-                    pixmap.stroke_path(path, paint, &stroke, transform, mask);
-                });
+                self.paint_with(
+                    surface,
+                    &node.strokes,
+                    placement,
+                    opacity,
+                    mask,
+                    |pixmap, paint, mask| {
+                        pixmap.stroke_path(path, paint, &stroke, transform, mask);
+                    },
+                );
             }
         }
         for line in geometry.lines.iter().filter_map(to_skia_path) {
             let mut stroke = skia_stroke(style, style.weight, false);
             stroke.line_join = tiny_skia::LineJoin::Miter;
-            self.paint_with(surface, &node.strokes, placement, opacity, clip, |pixmap, paint, mask| {
-                pixmap.stroke_path(&line, paint, &stroke, transform, mask);
-            });
+            self.paint_with(
+                surface,
+                &node.strokes,
+                placement,
+                opacity,
+                clip,
+                |pixmap, paint, mask| {
+                    pixmap.stroke_path(&line, paint, &stroke, transform, mask);
+                },
+            );
         }
         for region in geometry.fills.iter().filter_map(to_skia_path) {
-            self.paint_with(surface, &node.strokes, placement, opacity, clip, |pixmap, paint, mask| {
-                pixmap.fill_path(&region, paint, tiny_skia::FillRule::Winding, transform, mask);
-            });
+            self.paint_with(
+                surface,
+                &node.strokes,
+                placement,
+                opacity,
+                clip,
+                |pixmap, paint, mask| {
+                    pixmap.fill_path(
+                        &region,
+                        paint,
+                        tiny_skia::FillRule::Winding,
+                        transform,
+                        mask,
+                    );
+                },
+            );
         }
     }
 
     /// Paints each visible paint of a stack, bottom first, by calling `draw`
-    /// with the rasterizer paint and the mask to respect.
+    /// with the rasterizer paint and the mask to respect. `draw` must draw
+    /// with the transform `placement.to_surface`.
     fn paint_with(
         &self,
         surface: &mut Surface,
@@ -292,26 +382,42 @@ impl Painter<'_> {
         clip: Option<&Mask>,
         draw: impl Fn(&mut Pixmap, &tiny_skia::Paint, Option<&Mask>),
     ) {
+        // Sources are placed in surface pixels, but the rasterizer moves
+        // shaders along with the path transform; undo that once here.
+        if placement.to_surface.determinant().abs() < 1e-12 {
+            return;
+        }
+        let surface_to_local = to_skia_transform(placement.to_surface.inverse());
         for paint in paints {
             let Some(paint_source) = source(paint, placement, opacity, self.images) else {
                 continue;
             };
             let limited = paint_source.limit.as_ref().and_then(|limit| {
                 let path = to_skia_path(limit)?;
-                clip_mask(surface, clip, &path, tiny_skia::FillRule::Winding, Transform::identity(), false)
+                clip_mask(
+                    surface,
+                    clip,
+                    &path,
+                    tiny_skia::FillRule::Winding,
+                    Transform::identity(),
+                    false,
+                )
             });
             if paint_source.limit.is_some() && limited.is_none() {
                 continue;
             }
             let mask = limited.as_ref().or(clip);
+            let mut shader = paint_source.shader();
+            shader.transform(surface_to_local);
             let skia_paint = tiny_skia::Paint {
-                shader: paint_source.shader(),
+                shader,
                 blend_mode: skia_blend(paint.blend_mode),
                 anti_alias: true,
                 force_hq_pipeline: false,
             };
             if paint.blend_mode == BlendMode::PlusDarker {
-                let Some(mut alone) = Pixmap::new(surface.pixmap.width(), surface.pixmap.height()) else {
+                let Some(mut alone) = Pixmap::new(surface.pixmap.width(), surface.pixmap.height())
+                else {
                     continue;
                 };
                 draw(&mut alone, &skia_paint, mask);
@@ -324,9 +430,20 @@ impl Painter<'_> {
 
     /// Draws children in stacking order. A visible mask child hides the
     /// siblings above it (up to the next mask) outside its shape.
-    fn draw_children(&self, parent: NodeId, to_device: Affine, surface: &mut Surface, clip: Option<&Mask>) {
+    fn draw_children(
+        &self,
+        parent: NodeId,
+        to_device: Affine,
+        surface: &mut Surface,
+        clip: Option<&Mask>,
+    ) {
         let children = self.document.children(parent);
-        let mask_of = |id: NodeId| self.document.node(id).filter(|node| node.visible).and_then(|node| node.mask);
+        let mask_of = |id: NodeId| {
+            self.document
+                .node(id)
+                .filter(|node| node.visible)
+                .and_then(|node| node.mask)
+        };
         let mut index = 0;
         while index < children.len() {
             let child = children[index];
@@ -335,7 +452,14 @@ impl Painter<'_> {
                     .iter()
                     .position(|sibling| mask_of(*sibling).is_some())
                     .map_or(children.len(), |offset| index + 1 + offset);
-                self.draw_masked(child, kind, &children[index + 1..end], to_device, surface, clip);
+                self.draw_masked(
+                    child,
+                    kind,
+                    &children[index + 1..end],
+                    to_device,
+                    surface,
+                    clip,
+                );
                 index = end;
             } else {
                 self.draw_node(child, to_device, surface, clip);
@@ -353,7 +477,8 @@ impl Painter<'_> {
         surface: &mut Surface,
         clip: Option<&Mask>,
     ) {
-        let (Some(mask_node), Some(entry)) = (self.document.node(mask_id), self.scene.get(mask_id)) else {
+        let (Some(mask_node), Some(entry)) = (self.document.node(mask_id), self.scene.get(mask_id))
+        else {
             return;
         };
         let Some(bounds) = entry.bounds.or(entry.shape.ink) else {
@@ -363,12 +488,15 @@ impl Painter<'_> {
         let Some(rect) = round_out(device).and_then(|rect| rect.intersect(&surface.rect())) else {
             return;
         };
-        let (Some(mut mask_layer), Some(mut group)) = (Surface::new(rect), Surface::new(rect)) else {
+        let (Some(mut mask_layer), Some(mut group)) = (Surface::new(rect), Surface::new(rect))
+        else {
             return;
         };
         match kind {
             MaskKind::Vector => self.draw_silhouette(mask_id, to_device, &mut mask_layer),
-            MaskKind::Alpha | MaskKind::Luminance => self.draw_node(mask_id, to_device, &mut mask_layer, None),
+            MaskKind::Alpha | MaskKind::Luminance => {
+                self.draw_node(mask_id, to_device, &mut mask_layer, None)
+            }
         }
         let mask_type = if kind == MaskKind::Luminance {
             MaskType::Luminance
@@ -397,9 +525,13 @@ impl Painter<'_> {
         let mut paint = tiny_skia::Paint::default();
         paint.set_color(tiny_skia::Color::WHITE);
         if let Some(path) = &entry.shape.path {
-            surface
-                .pixmap
-                .fill_path(path, &paint, to_skia_fill_rule(entry.shape.fill_rule), transform, None);
+            surface.pixmap.fill_path(
+                path,
+                &paint,
+                to_skia_fill_rule(entry.shape.fill_rule),
+                transform,
+                None,
+            );
         }
         if draws_children(node) {
             for child in self.document.children(id) {
@@ -411,41 +543,71 @@ impl Painter<'_> {
     /// Adds shadows below and inside the layer's content and blurs it, as
     /// its effects ask.
     fn apply_effects(&self, node: &Node, shape: &Shape, to_device: Affine, layer: &mut Surface) {
-        let effects: Vec<&Effect> = node.effects.iter().filter(|effect| effect.is_visible()).collect();
+        let effects: Vec<&Effect> = node
+            .effects
+            .iter()
+            .filter(|effect| effect.is_visible())
+            .collect();
         if effects.is_empty() {
             return;
         }
         let (width, height) = (layer.pixmap.width(), layer.pixmap.height());
         let content = layer.pixmap.clone();
-        let content_alpha: Vec<u8> = content.data().chunks_exact(4).map(|pixel| pixel[3]).collect();
+        let content_alpha: Vec<u8> = content
+            .data()
+            .chunks_exact(4)
+            .map(|pixel| pixel[3])
+            .collect();
         let Some(mut result) = Pixmap::new(width, height) else {
             return;
         };
         let scale = max_scale(to_device);
         for effect in &effects {
             if let Effect::DropShadow(shadow) = effect {
-                let mut alpha = self.shadow_alpha(node, shape, to_device, layer, &content_alpha, shadow, false);
-                gaussian_blur(&mut alpha, width as usize, height as usize, 1, blur_sigma(shadow.blur) * scale);
+                let mut alpha =
+                    self.shadow_alpha(node, shape, to_device, layer, &content_alpha, shadow, false);
+                gaussian_blur(
+                    &mut alpha,
+                    width as usize,
+                    height as usize,
+                    1,
+                    blur_sigma(shadow.blur) * scale,
+                );
                 if !shadow.show_behind {
                     for (value, cover) in alpha.iter_mut().zip(&content_alpha) {
                         *value = mul_u8(*value, 255 - cover);
                     }
                 }
-                composite_pixmap(&mut result, &colorize(&alpha, width, height, shadow), shadow.blend_mode);
+                composite_pixmap(
+                    &mut result,
+                    &colorize(&alpha, width, height, shadow),
+                    shadow.blend_mode,
+                );
             }
         }
         composite_pixmap(&mut result, &content, BlendMode::Normal);
         for effect in &effects {
             if let Effect::InnerShadow(shadow) = effect {
-                let mut alpha = self.shadow_alpha(node, shape, to_device, layer, &content_alpha, shadow, true);
+                let mut alpha =
+                    self.shadow_alpha(node, shape, to_device, layer, &content_alpha, shadow, true);
                 for value in alpha.iter_mut() {
                     *value = 255 - *value;
                 }
-                gaussian_blur(&mut alpha, width as usize, height as usize, 1, blur_sigma(shadow.blur) * scale);
+                gaussian_blur(
+                    &mut alpha,
+                    width as usize,
+                    height as usize,
+                    1,
+                    blur_sigma(shadow.blur) * scale,
+                );
                 for (value, cover) in alpha.iter_mut().zip(&content_alpha) {
                     *value = mul_u8(*value, *cover);
                 }
-                composite_pixmap(&mut result, &colorize(&alpha, width, height, shadow), shadow.blend_mode);
+                composite_pixmap(
+                    &mut result,
+                    &colorize(&alpha, width, height, shadow),
+                    shadow.blend_mode,
+                );
             }
         }
         for effect in &effects {
@@ -474,9 +636,13 @@ impl Painter<'_> {
         // Offsets stay in page directions when layers rotate, as in Figma.
         let offset = Vec2::new(shadow.x, shadow.y) * self.zoom;
         let spread = if inner { -shadow.spread } else { shadow.spread };
-        let geometric = shape.path.as_ref().filter(|_| spread != 0.0 && node.kind != NodeKind::Text);
+        let geometric = shape
+            .path
+            .as_ref()
+            .filter(|_| spread != 0.0 && node.kind != NodeKind::Text);
         if let (Some(path), Some(mut pixmap)) = (geometric, Pixmap::new(width, height)) {
-            let transform = to_skia_transform(Affine::translate(offset) * layer.to_surface(to_device));
+            let transform =
+                to_skia_transform(Affine::translate(offset) * layer.to_surface(to_device));
             let mut paint = tiny_skia::Paint::default();
             paint.set_color(tiny_skia::Color::WHITE);
             let rule = to_skia_fill_rule(shape.fill_rule);
@@ -490,7 +656,11 @@ impl Painter<'_> {
                 paint.blend_mode = tiny_skia::BlendMode::DestinationOut;
             }
             pixmap.stroke_path(path, &paint, &stroke, transform, None);
-            return pixmap.data().chunks_exact(4).map(|pixel| pixel[3]).collect();
+            return pixmap
+                .data()
+                .chunks_exact(4)
+                .map(|pixel| pixel[3])
+                .collect();
         }
         let (dx, dy) = (offset.x.round() as i64, offset.y.round() as i64);
         let mut shifted = vec![0u8; content_alpha.len()];
@@ -503,7 +673,8 @@ impl Painter<'_> {
             for x in 0..width {
                 let source_x = x - dx;
                 if (0..width).contains(&source_x) {
-                    shifted[(y * width + x) as usize] = content_alpha[(source_y * width + source_x) as usize];
+                    shifted[(y * width + x) as usize] =
+                        content_alpha[(source_y * width + source_x) as usize];
                 }
             }
         }
@@ -525,7 +696,9 @@ impl Painter<'_> {
             .effects
             .iter()
             .filter_map(|effect| match effect {
-                Effect::BackgroundBlur(blur) if blur.visible && blur.radius > 0.0 => Some(blur.radius),
+                Effect::BackgroundBlur(blur) if blur.visible && blur.radius > 0.0 => {
+                    Some(blur.radius)
+                }
                 _ => None,
             })
             .fold(0.0, f64::max);
@@ -551,26 +724,59 @@ impl Painter<'_> {
 
         let transform = to_skia_transform(surface.to_surface(to_device));
         let inside = match &shape.path {
-            Some(path) => clip_mask(surface, clip, path, to_skia_fill_rule(shape.fill_rule), transform, false),
+            Some(path) => clip_mask(
+                surface,
+                clip,
+                path,
+                to_skia_fill_rule(shape.fill_rule),
+                transform,
+                false,
+            ),
             None => {
-                let Some(mut placed) = Pixmap::new(surface.pixmap.width(), surface.pixmap.height()) else {
+                let Some(mut placed) = Pixmap::new(surface.pixmap.width(), surface.pixmap.height())
+                else {
                     return;
                 };
-                let (dx, dy) = (layer.origin.0 - surface.origin.0, layer.origin.1 - surface.origin.1);
-                placed.draw_pixmap(dx, dy, layer.pixmap.as_ref(), &PixmapPaint::default(), Transform::identity(), clip);
+                let (dx, dy) = (
+                    layer.origin.0 - surface.origin.0,
+                    layer.origin.1 - surface.origin.1,
+                );
+                placed.draw_pixmap(
+                    dx,
+                    dy,
+                    layer.pixmap.as_ref(),
+                    &PixmapPaint::default(),
+                    Transform::identity(),
+                    clip,
+                );
                 Some(Mask::from_pixmap(placed.as_ref(), MaskType::Alpha))
             }
         };
         let Some(inside) = inside else {
             return;
         };
-        let paint = PixmapPaint {
-            blend_mode: tiny_skia::BlendMode::Source,
-            ..Default::default()
-        };
-        surface
-            .pixmap
-            .draw_pixmap(local.x(), local.y(), backdrop.as_ref(), &paint, Transform::identity(), Some(&inside));
+        // Replace what is beneath by the blurred copy, in proportion to the
+        // shape's coverage.
+        let surface_width = surface.pixmap.width() as usize;
+        let coverage = inside.data();
+        let target = surface.pixmap.data_mut();
+        for row in 0..height {
+            for column in 0..width {
+                let at = (local.y() as usize + row) * surface_width + local.x() as usize + column;
+                let amount = coverage[at];
+                if amount == 0 {
+                    continue;
+                }
+                let from = (row * width + column) * 4;
+                for channel in 0..4 {
+                    let blurred = backdrop.data()[from + channel];
+                    let current = target[at * 4 + channel];
+                    let mixed = u16::from(mul_u8(blurred, amount))
+                        + u16::from(mul_u8(current, 255 - amount));
+                    target[at * 4 + channel] = mixed.min(255) as u8;
+                }
+            }
+        }
     }
 }
 
@@ -578,16 +784,20 @@ impl Painter<'_> {
 pub(crate) fn page_background(document: &Document, page: NodeId) -> Option<misketch_core::Color> {
     let paint = document.node(page)?.fills.first()?;
     match &paint.kind {
-        PaintKind::Solid { color } if paint.visible => {
-            Some(color.with_alpha((f64::from(color.a) * paint.opacity.clamp(0.0, 1.0)).round() as u8))
-        }
+        PaintKind::Solid { color } if paint.visible => Some(
+            color.with_alpha((f64::from(color.a) * paint.opacity.clamp(0.0, 1.0)).round() as u8),
+        ),
         _ => None,
     }
 }
 
 /// A stroke description for the rasterizer.
 fn skia_stroke(style: &misketch_core::StrokeStyle, width: f64, dashed: bool) -> tiny_skia::Stroke {
-    let dash = if dashed { dash_pattern(&style.dashes) } else { None };
+    let dash = if dashed {
+        dash_pattern(&style.dashes)
+    } else {
+        None
+    };
     tiny_skia::Stroke {
         width: width as f32,
         miter_limit: style.miter_limit.max(1.0) as f32,
@@ -608,7 +818,10 @@ fn skia_stroke(style: &misketch_core::StrokeStyle, width: f64, dashed: bool) -> 
 /// The dash pattern for the rasterizer: odd lists repeat once (as in SVG),
 /// and patterns without any length draw solid.
 fn dash_pattern(dashes: &[f64]) -> Option<tiny_skia::StrokeDash> {
-    if dashes.is_empty() || dashes.iter().any(|dash| *dash < 0.0) || dashes.iter().sum::<f64>() <= 0.0 {
+    if dashes.is_empty()
+        || dashes.iter().any(|dash| *dash < 0.0)
+        || dashes.iter().sum::<f64>() <= 0.0
+    {
         return None;
     }
     let mut pattern: Vec<f32> = dashes.iter().map(|dash| *dash as f32).collect();
@@ -643,8 +856,17 @@ fn clip_mask(
 
 /// Composites a layer surface onto a surface with opacity, blend mode and
 /// an optional mask (the size of `surface`).
-fn composite(surface: &mut Surface, layer: &Surface, opacity: f64, blend: BlendMode, clip: Option<&Mask>) {
-    let (dx, dy) = (layer.origin.0 - surface.origin.0, layer.origin.1 - surface.origin.1);
+fn composite(
+    surface: &mut Surface,
+    layer: &Surface,
+    opacity: f64,
+    blend: BlendMode,
+    clip: Option<&Mask>,
+) {
+    let (dx, dy) = (
+        layer.origin.0 - surface.origin.0,
+        layer.origin.1 - surface.origin.1,
+    );
     let opacity = opacity.clamp(0.0, 1.0) as f32;
     if blend == BlendMode::PlusDarker {
         let Some(mut placed) = Pixmap::new(surface.pixmap.width(), surface.pixmap.height()) else {
@@ -654,7 +876,14 @@ fn composite(surface: &mut Surface, layer: &Surface, opacity: f64, blend: BlendM
             opacity,
             ..Default::default()
         };
-        placed.draw_pixmap(dx, dy, layer.pixmap.as_ref(), &paint, Transform::identity(), clip);
+        placed.draw_pixmap(
+            dx,
+            dy,
+            layer.pixmap.as_ref(),
+            &paint,
+            Transform::identity(),
+            clip,
+        );
         plus_darker(&mut surface.pixmap, &placed);
         return;
     }
@@ -663,9 +892,14 @@ fn composite(surface: &mut Surface, layer: &Surface, opacity: f64, blend: BlendM
         blend_mode: skia_blend(blend),
         quality: tiny_skia::FilterQuality::Nearest,
     };
-    surface
-        .pixmap
-        .draw_pixmap(dx, dy, layer.pixmap.as_ref(), &paint, Transform::identity(), clip);
+    surface.pixmap.draw_pixmap(
+        dx,
+        dy,
+        layer.pixmap.as_ref(),
+        &paint,
+        Transform::identity(),
+        clip,
+    );
 }
 
 /// Composites `source` onto `target` (same size, same place).

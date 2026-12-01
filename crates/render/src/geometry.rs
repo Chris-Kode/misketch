@@ -2,7 +2,10 @@
 //! (tiny-skia), and the geometry of strokes: alignment, per-side weights and
 //! end markers, shared by the rasterizer and the SVG writer.
 
-use kurbo::{Affine, BezPath, ParamCurve, Ellipse, PathEl, Point, Rect, RoundedRect, RoundedRectRadii, Shape, Vec2};
+use kurbo::{
+    Affine, BezPath, Ellipse, ParamCurve, PathEl, Point, Rect, RoundedRect, RoundedRectRadii,
+    Shape, Vec2,
+};
 use misketch_core::{FillRule, Node, NodeKind, StrokeAlign, StrokeMarker};
 
 /// Flattening tolerance for shapes built here, in local pixels.
@@ -186,13 +189,12 @@ impl StrokeGeometry {
             misketch_core::StrokeJoin::Miter => style.miter_limit.max(1.0),
             _ => 1.0,
         };
-        let markers = if style.start_marker != StrokeMarker::None
-            || style.end_marker != StrokeMarker::None
-        {
-            marker_length(weight) * 1.5
-        } else {
-            0.0
-        };
+        let markers =
+            if style.start_marker != StrokeMarker::None || style.end_marker != StrokeMarker::None {
+                marker_length(weight) * 1.5
+            } else {
+                0.0
+            };
         (extent * miter * std::f64::consts::SQRT_2).max(markers)
     }
 
@@ -335,7 +337,9 @@ fn side_ring(node: &Node, [top, right, bottom, left]: [f64; 4], align: StrokeAli
     );
     let mut ring = RoundedRect::from_rect(outer, outer_radii).to_path(TOLERANCE);
     if inner.width() > 0.0 && inner.height() > 0.0 {
-        ring.extend(reversed(&RoundedRect::from_rect(inner, inner_radii).to_path(TOLERANCE)));
+        ring.extend(reversed(
+            &RoundedRect::from_rect(inner, inner_radii).to_path(TOLERANCE),
+        ));
     }
     ring
 }

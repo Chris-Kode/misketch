@@ -21,16 +21,35 @@ pub(crate) fn encode_raster(image: &Image, format: ExportFormat) -> Vec<u8> {
     let result = match format {
         ExportFormat::Jpg => {
             let rgb: Vec<u8> = image_on_white(image, width, height);
-            let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, JPEG_QUALITY);
-            image::ImageEncoder::write_image(encoder, &rgb, width, height, image::ExtendedColorType::Rgb8)
+            let encoder =
+                image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, JPEG_QUALITY);
+            image::ImageEncoder::write_image(
+                encoder,
+                &rgb,
+                width,
+                height,
+                image::ExtendedColorType::Rgb8,
+            )
         }
         ExportFormat::Webp => {
             let encoder = image::codecs::webp::WebPEncoder::new_lossless(&mut bytes);
-            image::ImageEncoder::write_image(encoder, &rgba, width, height, image::ExtendedColorType::Rgba8)
+            image::ImageEncoder::write_image(
+                encoder,
+                &rgba,
+                width,
+                height,
+                image::ExtendedColorType::Rgba8,
+            )
         }
         ExportFormat::Png | ExportFormat::Svg | ExportFormat::Pdf => {
             let encoder = image::codecs::png::PngEncoder::new(&mut bytes);
-            image::ImageEncoder::write_image(encoder, &rgba, width, height, image::ExtendedColorType::Rgba8)
+            image::ImageEncoder::write_image(
+                encoder,
+                &rgba,
+                width,
+                height,
+                image::ExtendedColorType::Rgba8,
+            )
         }
     };
     // Encoding to memory fails only on dimensions the renderer never makes.
@@ -61,7 +80,11 @@ pub(crate) fn export_scale(setting: &ExportSetting, width: f64, height: f64) -> 
         ExportConstraint::Height(target) if height > 0.0 => target / height,
         ExportConstraint::Width(_) | ExportConstraint::Height(_) => 1.0,
     };
-    if scale.is_finite() && scale > 0.0 { scale } else { 1.0 }
+    if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    }
 }
 
 /// The file name for exporting `node` with `setting`: the layer name, the
@@ -90,7 +113,9 @@ pub fn export_file_name(document: &Document, node: NodeId, setting: &ExportSetti
     };
     let mut stem = sanitize(name.trim()).trim_matches(['.', ' ']).to_owned();
     if stem.is_empty() {
-        stem = layer.map_or("Export", |layer| layer.kind.label()).to_owned();
+        stem = layer
+            .map_or("Export", |layer| layer.kind.label())
+            .to_owned();
     }
     // Leave room for the suffix and extension under common 255-byte limits.
     while stem.len() > 200 {

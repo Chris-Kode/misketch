@@ -83,7 +83,10 @@ impl ImageCache {
             .map(f64::to_bits),
         };
         let image = {
-            let mut guard = self.slots.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut guard = self
+                .slots
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             let (slots, clock) = &mut *guard;
             *clock += 1;
             let slot = slots.entry(key).or_insert_with(|| Slot {
@@ -102,13 +105,22 @@ impl ImageCache {
     }
 
     fn evict(&self) {
-        let mut guard = self.slots.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut guard = self
+            .slots
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let (slots, _) = &mut *guard;
         let size = |slot: &Slot| {
             slot.image
                 .get()
                 .and_then(Option::as_ref)
-                .map(|image| image.levels.iter().map(|level| level.data().len()).sum::<usize>())
+                .map(|image| {
+                    image
+                        .levels
+                        .iter()
+                        .map(|level| level.data().len())
+                        .sum::<usize>()
+                })
                 .unwrap_or(0)
         };
         let mut total: usize = slots.values().map(size).sum();
@@ -206,7 +218,8 @@ fn adjust(pixel: &mut [u8; 4], filters: &ImageFilters) {
         let light = luma(&color).clamp(0.0, 1.0);
         let highlight_weight = ((light - 0.5) * 2.0).max(0.0).powi(2);
         let shadow_weight = ((0.5 - light) * 2.0).max(0.0).powi(2);
-        let shift = 0.35 * (filters.highlights * highlight_weight + filters.shadows * shadow_weight);
+        let shift =
+            0.35 * (filters.highlights * highlight_weight + filters.shadows * shadow_weight);
         color = color.map(|value| value + shift);
     }
     if filters.contrast != 0.0 {

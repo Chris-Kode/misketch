@@ -10,14 +10,14 @@ use std::fmt::Write as _;
 
 use kurbo::{Affine, BezPath, Rect, Size, Vec2};
 use misketch_core::{
-    BlendMode, Color, Effect, FillRule, GradientKind, ImageScaleMode, MaskKind, Node, NodeId, NodeKind, Paint,
-    PaintKind, StrokeCap, StrokeJoin, StrokeStyle,
+    BlendMode, Color, Effect, FillRule, GradientKind, ImageScaleMode, MaskKind, Node, NodeId,
+    NodeKind, Paint, PaintKind, StrokeCap, StrokeJoin, StrokeStyle,
 };
 
 use crate::draw::{Painter, round_out};
 use crate::geometry::{StrokeClip, rect_path};
 use crate::paint::{Ramp, gradient_space, image_placement, ramp_position, skia_color};
-use crate::scene::{Entry, blur_sigma, draws_children};
+use crate::scene::{Entry, blur_extent, blur_sigma, draws_children};
 
 /// The SVG document for `root`, covering `bounds` (page coordinates) and
 /// sized at the painter's zoom. `None` bounds give an empty one-pixel SVG.
@@ -35,7 +35,9 @@ pub(crate) fn write(painter: &Painter, root: NodeId, bounds: Option<Rect>) -> St
     let parent = painter
         .document
         .parent(root)
-        .map_or(Affine::IDENTITY, |parent| painter.document.world_transform(parent));
+        .map_or(Affine::IDENTITY, |parent| {
+            painter.document.world_transform(parent)
+        });
     writer.write_node(&mut body, root, parent);
     let zoom = painter.zoom;
     let mut svg = String::new();
@@ -90,7 +92,11 @@ struct Writer<'a> {
 /// Whether a paint stack fills a shape or strokes its outline.
 enum Mark<'a> {
     Fill(FillRule),
-    Stroke { width: f64, style: &'a StrokeStyle, dashed: bool },
+    Stroke {
+        width: f64,
+        style: &'a StrokeStyle,
+        dashed: bool,
+    },
 }
 
 impl Writer<'_> {
@@ -104,7 +110,11 @@ impl Writer<'_> {
         let (Some(node), Some(entry)) = (document.node(id), self.painter.scene.get(id)) else {
             return;
         };
-        if !node.visible || node.opacity <= 0.0 || node.kind == NodeKind::Slice || entry.bounds.is_none() {
+        if !node.visible
+            || node.opacity <= 0.0
+            || node.kind == NodeKind::Slice
+            || entry.bounds.is_none()
+        {
             return;
         }
         let to_page = parent_to_page * node.transform;
@@ -130,7 +140,14 @@ impl Writer<'_> {
         out.push_str("</g>");
     }
 
-    fn write_content(&mut self, out: &mut String, id: NodeId, node: &Node, entry: &Entry, to_page: Affine) {
+    fn write_content(
+        &mut self,
+        out: &mut String,
+        id: NodeId,
+        node: &Node,
+        entry: &Entry,
+        to_page: Affine,
+    ) {
         let shape = &entry.shape;
         let region = entry.bounds.unwrap_or_default();
         if node.kind == NodeKind::Text {
@@ -140,10 +157,24 @@ impl Writer<'_> {
                     .and_then(|span| node.text.spans.get(span))
                     .and_then(|span| span.fills.as_deref())
                     .unwrap_or(&node.fills);
-                self.write_painted(out, &run.outline, paints, node.size, region, Mark::Fill(FillRule::NonZero));
+                self.write_painted(
+                    out,
+                    &run.outline,
+                    paints,
+                    node.size,
+                    region,
+                    Mark::Fill(FillRule::NonZero),
+                );
             }
         } else if !shape.outline.elements().is_empty() {
-            self.write_painted(out, &shape.outline, &node.fills, node.size, region, Mark::Fill(shape.fill_rule));
+            self.write_painted(
+                out,
+                &shape.outline,
+                &node.fills,
+                node.size,
+                region,
+                Mark::Fill(shape.fill_rule),
+            );
         }
 
         if draws_children(node) && !self.painter.document.children(id).is_empty() {
@@ -165,7 +196,9 @@ impl Writer<'_> {
                 dashed: true,
             };
             match kind {
-                StrokeClip::None => self.write_painted(out, &shape.outline, &node.strokes, node.size, region, mark),
+                StrokeClip::None => {
+                    self.write_painted(out, &shape.outline, &node.strokes, node.size, region, mark)
+                }
                 StrokeClip::Inside => {
                     let clip = self.clip_path(&shape.outline, shape.fill_rule);
                     let _ = write!(out, r#"<g clip-path="url(#{clip})">"#);
@@ -197,14 +230,26 @@ impl Writer<'_> {
             self.write_painted(out, line, &node.strokes, node.size, region, mark);
         }
         for fill in &stroke.fills {
-            self.write_painted(out, fill, &node.strokes, node.size, region, Mark::Fill(FillRule::NonZero));
+            self.write_painted(
+                out,
+                fill,
+                &node.strokes,
+                node.size,
+                region,
+                Mark::Fill(FillRule::NonZero),
+            );
         }
     }
 
     fn write_children(&mut self, out: &mut String, parent: NodeId, to_page: Affine) {
         let document = self.painter.document;
         let children = document.children(parent);
-        let mask_of = |id: NodeId| document.node(id).filter(|node| node.visible).and_then(|node| node.mask);
+        let mask_of = |id: NodeId| {
+            document
+                .node(id)
+                .filter(|node| node.visible)
+                .and_then(|node| node.mask)
+        };
         let mut index = 0;
         while index < children.len() {
             let child = children[index];
@@ -227,9 +272,15 @@ impl Writer<'_> {
             let mut content = String::new();
             match kind {
                 MaskKind::Vector => self.write_silhouette(&mut content, child),
-                MaskKind::Alpha | MaskKind::Luminance => self.write_node(&mut content, child, to_page),
+                MaskKind::Alpha | MaskKind::Luminance => {
+                    self.write_node(&mut content, child, to_page)
+                }
             }
-            let mask_type = if kind == MaskKind::Luminance { "luminance" } else { "alpha" };
+            let mask_type = if kind == MaskKind::Luminance {
+                "luminance"
+            } else {
+                "alpha"
+            };
             let _ = write!(
                 self.defs,
                 r#"<mask id="{mask}" mask-type="{mask_type}" maskUnits="userSpaceOnUse" {}>{content}</mask>"#,
@@ -270,26 +321,37 @@ impl Writer<'_> {
     }
 
     /// Writes `path` once per visible paint, bottom first.
-    fn write_painted(&mut self, out: &mut String, path: &BezPath, paints: &[Paint], size: Size, region: Rect, mark: Mark) {
+    fn write_painted(
+        &mut self,
+        out: &mut String,
+        path: &BezPath,
+        paints: &[Paint],
+        size: Size,
+        region: Rect,
+        mark: Mark,
+    ) {
         if path.elements().is_empty() {
             return;
         }
         let d = path.to_svg();
-        for paint in paints.iter().filter(|paint| paint.visible && paint.opacity > 0.0) {
+        for paint in paints
+            .iter()
+            .filter(|paint| paint.visible && paint.opacity > 0.0)
+        {
             let blend = css_blend(paint.blend_mode)
                 .map(|mode| format!(r#" style="mix-blend-mode:{mode}""#))
                 .unwrap_or_default();
             let native = match &paint.kind {
                 PaintKind::Solid { color } => Some((hex(*color), color.opacity() * paint.opacity)),
                 PaintKind::Gradient(gradient) => match gradient.kind {
-                    GradientKind::Linear | GradientKind::Radial => {
-                        self.gradient(gradient, size, paint.opacity).map(|id| (format!("url(#{id})"), 1.0))
-                    }
+                    GradientKind::Linear | GradientKind::Radial => self
+                        .gradient(gradient, size, paint.opacity)
+                        .map(|id| (format!("url(#{id})"), 1.0)),
                     GradientKind::Angular | GradientKind::Diamond => None,
                 },
-                PaintKind::Image(image) if image.mode == ImageScaleMode::Tile => {
-                    self.image_pattern(image, size).map(|id| (format!("url(#{id})"), paint.opacity))
-                }
+                PaintKind::Image(image) if image.mode == ImageScaleMode::Tile => self
+                    .image_pattern(image, size)
+                    .map(|id| (format!("url(#{id})"), paint.opacity)),
                 PaintKind::Image(_) => None,
             };
             match native {
@@ -319,7 +381,12 @@ impl Writer<'_> {
         }
     }
 
-    fn gradient(&mut self, gradient: &misketch_core::Gradient, size: Size, opacity: f64) -> Option<String> {
+    fn gradient(
+        &mut self,
+        gradient: &misketch_core::Gradient,
+        size: Size,
+        opacity: f64,
+    ) -> Option<String> {
         let mut stops: Vec<_> = gradient.stops.clone();
         stops.sort_by(|a, b| a.position.total_cmp(&b.position));
         if stops.is_empty() {
@@ -339,7 +406,10 @@ impl Writer<'_> {
             .collect();
         match gradient.kind {
             GradientKind::Linear => {
-                let start = (gradient.start[0] * size.width, gradient.start[1] * size.height);
+                let start = (
+                    gradient.start[0] * size.width,
+                    gradient.start[1] * size.height,
+                );
                 let end = (gradient.end[0] * size.width, gradient.end[1] * size.height);
                 let _ = write!(
                     self.defs,
@@ -407,7 +477,10 @@ impl Writer<'_> {
             PaintKind::Image(image) => {
                 let (id, image_size) = self.embedded_image(image)?;
                 let placement = image_placement(image, image_size, size);
-                let mut markup = format!(r##"<use xlink:href="#{id}" transform="{}""##, matrix(placement));
+                let mut markup = format!(
+                    r##"<use xlink:href="#{id}" transform="{}""##,
+                    matrix(placement)
+                );
                 if paint.opacity < 1.0 {
                     let _ = write!(markup, r#" opacity="{}""#, number(paint.opacity));
                 }
@@ -419,7 +492,12 @@ impl Writer<'_> {
                 let mut stops: Vec<_> = gradient
                     .stops
                     .iter()
-                    .map(|stop| (stop.position.clamp(0.0, 1.0) as f32, skia_color(stop.color, paint.opacity)))
+                    .map(|stop| {
+                        (
+                            stop.position.clamp(0.0, 1.0) as f32,
+                            skia_color(stop.color, paint.opacity),
+                        )
+                    })
                     .collect();
                 stops.sort_by(|a, b| a.0.total_cmp(&b.0));
                 if stops.is_empty() {
@@ -427,17 +505,29 @@ impl Writer<'_> {
                 }
                 let ramp = Ramp::new(&stops);
                 let resolution = (self.painter.zoom * 2.0).clamp(0.25, 8.0);
-                let pixels = round_out(Rect::from_origin_size((0.0, 0.0), region.size() * resolution))?;
+                let pixels = round_out(Rect::from_origin_size(
+                    (0.0, 0.0),
+                    region.size() * resolution,
+                ))?;
                 let (width, height) = (pixels.width().min(4096), pixels.height().min(4096));
                 let mut pixmap = tiny_skia::Pixmap::new(width, height)?;
                 let to_space = space.inverse();
-                let step = Vec2::new(region.width() / f64::from(width), region.height() / f64::from(height));
+                let step = Vec2::new(
+                    region.width() / f64::from(width),
+                    region.height() / f64::from(height),
+                );
                 for (index, out) in pixmap.pixels_mut().iter_mut().enumerate() {
                     let x = region.x0 + ((index % width as usize) as f64 + 0.5) * step.x;
                     let y = region.y0 + ((index / width as usize) as f64 + 0.5) * step.y;
-                    let color = ramp.at(ramp_position(gradient.kind, to_space * kurbo::Point::new(x, y)));
-                    let [r, g, b, a] = color.map(|value| (value * 255.0 + 0.5).clamp(0.0, 255.0) as u8);
-                    if let Some(color) = tiny_skia::PremultipliedColorU8::from_rgba(r.min(a), g.min(a), b.min(a), a) {
+                    let color = ramp.at(ramp_position(
+                        gradient.kind,
+                        to_space * kurbo::Point::new(x, y),
+                    ));
+                    let [r, g, b, a] =
+                        color.map(|value| (value * 255.0 + 0.5).clamp(0.0, 255.0) as u8);
+                    if let Some(color) =
+                        tiny_skia::PremultipliedColorU8::from_rgba(r.min(a), g.min(a), b.min(a), a)
+                    {
                         *out = color;
                     }
                 }
@@ -477,7 +567,21 @@ impl Writer<'_> {
         if effects.is_empty() {
             return None;
         }
-        let region = entry.bounds?;
+        // Inner shadows read the transparent area around the shape, so the
+        // filter region extends past everything the node paints.
+        let margin = effects
+            .iter()
+            .map(|effect| match effect {
+                Effect::DropShadow(shadow) | Effect::InnerShadow(shadow) => {
+                    shadow.x.abs().max(shadow.y.abs())
+                        + shadow.spread.abs()
+                        + blur_extent(shadow.blur)
+                }
+                Effect::LayerBlur(blur) | Effect::BackgroundBlur(blur) => blur_extent(blur.radius),
+            })
+            .fold(0.0, f64::max)
+            + 2.0;
+        let region = entry.bounds?.inflate(margin, margin);
         let id = self.id("f");
         // Shadow offsets point in page directions whatever the rotation.
         let to_local = Affine::new({
@@ -502,7 +606,11 @@ impl Writer<'_> {
                 source = format!("inv{index}");
             }
             if shadow.spread != 0.0 {
-                let operator = if shadow.spread > 0.0 { "dilate" } else { "erode" };
+                let operator = if shadow.spread > 0.0 {
+                    "dilate"
+                } else {
+                    "erode"
+                };
                 let _ = write!(
                     primitives,
                     r#"<feMorphology in="{source}" operator="{operator}" radius="{}" result="spread{index}"/>"#,
@@ -567,7 +675,11 @@ fn write_mark(out: &mut String, mark: &Mark, value: &str, opacity: f64) {
                 let _ = write!(out, r#" fill-opacity="{}""#, number(opacity));
             }
         }
-        Mark::Stroke { width, style, dashed } => {
+        Mark::Stroke {
+            width,
+            style,
+            dashed,
+        } => {
             let _ = write!(
                 out,
                 r#"fill="none" stroke="{value}" stroke-width="{}" stroke-linecap="{}" stroke-linejoin="{}" stroke-miterlimit="{}""#,
@@ -585,7 +697,11 @@ fn write_mark(out: &mut String, mark: &Mark, value: &str, opacity: f64) {
                 number(style.miter_limit.max(1.0)),
             );
             if *dashed && !style.dashes.is_empty() && style.dashes.iter().sum::<f64>() > 0.0 {
-                let dashes: Vec<String> = style.dashes.iter().map(|dash| number(dash.max(0.0))).collect();
+                let dashes: Vec<String> = style
+                    .dashes
+                    .iter()
+                    .map(|dash| number(dash.max(0.0)))
+                    .collect();
                 let _ = write!(out, r#" stroke-dasharray="{}""#, dashes.join(" "));
             }
             if opacity < 1.0 {

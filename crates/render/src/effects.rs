@@ -5,7 +5,13 @@
 /// Blurs interleaved 8-bit channels in place with a Gaussian of standard
 /// deviation `sigma` pixels. `channels` is 1 for alpha planes and 4 for
 /// premultiplied RGBA. Pixels outside the plane count as transparent.
-pub(crate) fn gaussian_blur(data: &mut [u8], width: usize, height: usize, channels: usize, sigma: f64) {
+pub(crate) fn gaussian_blur(
+    data: &mut [u8],
+    width: usize,
+    height: usize,
+    channels: usize,
+    sigma: f64,
+) {
     if sigma.is_nan() || sigma <= 0.2 || width == 0 || height == 0 {
         return;
     }
@@ -22,9 +28,21 @@ pub(crate) fn gaussian_blur(data: &mut [u8], width: usize, height: usize, channe
     }
     let (small_width, small_height) = (width.div_ceil(factor), height.div_ceil(factor));
     let mut small = downsample(data, width, height, channels, factor);
-    let residual = (sigma * sigma - (factor * factor) as f64 / 12.0).max(0.25).sqrt() / factor as f64;
+    let residual = (sigma * sigma - (factor * factor) as f64 / 12.0)
+        .max(0.25)
+        .sqrt()
+        / factor as f64;
     blur_in_place(&mut small, small_width, small_height, channels, residual);
-    upsample(&small, small_width, small_height, data, width, height, channels, factor);
+    upsample(
+        &small,
+        small_width,
+        small_height,
+        data,
+        width,
+        height,
+        channels,
+        factor,
+    );
 }
 
 fn blur_in_place(data: &mut [u8], width: usize, height: usize, channels: usize, sigma: f64) {
@@ -49,7 +67,10 @@ fn box_radii(sigma: f64) -> [usize; 3] {
     let lower = lower.max(1);
     let upper = lower + 2;
     let lower_f = lower as f64;
-    let count_lower = ((12.0 * sigma * sigma - passes * lower_f * lower_f - 4.0 * passes * lower_f - 3.0 * passes)
+    let count_lower = ((12.0 * sigma * sigma
+        - passes * lower_f * lower_f
+        - 4.0 * passes * lower_f
+        - 3.0 * passes)
         / (-4.0 * lower_f - 4.0))
         .round() as i64;
     [0, 1, 2].map(|pass| {
@@ -58,7 +79,14 @@ fn box_radii(sigma: f64) -> [usize; 3] {
     })
 }
 
-fn box_horizontal(source: &[u8], target: &mut [u8], width: usize, height: usize, channels: usize, radius: usize) {
+fn box_horizontal(
+    source: &[u8],
+    target: &mut [u8],
+    width: usize,
+    height: usize,
+    channels: usize,
+    radius: usize,
+) {
     let window = (2 * radius + 1) as u32;
     let half = window / 2;
     for y in 0..height {
@@ -79,7 +107,14 @@ fn box_horizontal(source: &[u8], target: &mut [u8], width: usize, height: usize,
     }
 }
 
-fn box_vertical(source: &[u8], target: &mut [u8], width: usize, height: usize, channels: usize, radius: usize) {
+fn box_vertical(
+    source: &[u8],
+    target: &mut [u8],
+    width: usize,
+    height: usize,
+    channels: usize,
+    radius: usize,
+) {
     let window = (2 * radius + 1) as u32;
     let half = window / 2;
     let stride = width * channels;
@@ -125,7 +160,9 @@ fn downsample(data: &[u8], width: usize, height: usize, channels: usize, factor:
     // Edge blocks are partial; dividing by the full block size treats the
     // missing pixels as transparent, matching the blur's edge rule.
     let area = (factor * factor) as u32;
-    sums.into_iter().map(|sum| ((sum + area / 2) / area) as u8).collect()
+    sums.into_iter()
+        .map(|sum| ((sum + area / 2) / area) as u8)
+        .collect()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -153,7 +190,9 @@ fn upsample(
         let (top, bottom, fy) = sample_axis(y, small_height);
         for (x, &(left, right, fx)) in columns.iter().enumerate() {
             for channel in 0..channels {
-                let at = |row: usize, column: usize| f32::from(small[(row * small_width + column) * channels + channel]);
+                let at = |row: usize, column: usize| {
+                    f32::from(small[(row * small_width + column) * channels + channel])
+                };
                 let upper = at(top, left) * (1.0 - fx) + at(top, right) * fx;
                 let lower = at(bottom, left) * (1.0 - fx) + at(bottom, right) * fx;
                 let value = upper * (1.0 - fy) + lower * fy;

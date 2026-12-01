@@ -101,7 +101,12 @@ impl Renderer {
             return Image::default();
         };
         let page_to_device = Affine::scale(scale) * Affine::translate(-area.origin().to_vec2());
-        let pixmap = render_region(&self.painter(document, &scene, scale), page, page_to_device, rect);
+        let pixmap = render_region(
+            &self.painter(document, &scene, scale),
+            page,
+            page_to_device,
+            rect,
+        );
         pixmap.map(Image::from_pixmap).unwrap_or_default()
     }
 
@@ -121,7 +126,9 @@ impl Renderer {
             ExportFormat::Png | ExportFormat::Jpg | ExportFormat::Webp => {
                 export::encode_raster(&self.render_node(document, node, scale), setting.format)
             }
-            ExportFormat::Svg => svg::write(&self.painter(document, &scene, scale), node, bounds).into_bytes(),
+            ExportFormat::Svg => {
+                svg::write(&self.painter(document, &scene, scale), node, bounds).into_bytes()
+            }
             ExportFormat::Pdf => {
                 let markup = svg::write(&self.painter(document, &scene, scale), node, bounds);
                 svg::to_pdf(&markup)
@@ -141,7 +148,11 @@ impl Renderer {
 
 /// `scale`, reduced if needed so `bounds` stays within [`MAX_IMAGE_SIZE`].
 fn fit_scale(bounds: Rect, scale: f64) -> f64 {
-    let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+    let scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
     let largest = bounds.width().max(bounds.height()) * scale;
     if largest > f64::from(MAX_IMAGE_SIZE) {
         scale * f64::from(MAX_IMAGE_SIZE) / largest
@@ -153,8 +164,16 @@ fn fit_scale(bounds: Rect, scale: f64) -> f64 {
 /// Draws the page region `rect` (device pixels under `page_to_device`) over
 /// the page background. Background blurs sample beyond the region, so the
 /// region is drawn with a margin and cropped.
-fn render_region(painter: &Painter, page: NodeId, page_to_device: Affine, rect: tiny_skia::IntRect) -> Option<tiny_skia::Pixmap> {
-    let backdrop = painter.scene.get(page).map_or(0.0, |entry| entry.backdrop_blur);
+fn render_region(
+    painter: &Painter,
+    page: NodeId,
+    page_to_device: Affine,
+    rect: tiny_skia::IntRect,
+) -> Option<tiny_skia::Pixmap> {
+    let backdrop = painter
+        .scene
+        .get(page)
+        .map_or(0.0, |entry| entry.backdrop_blur);
     let apron = (scene::blur_extent(backdrop) * painter.zoom).ceil() as i32;
     let drawn = outset(rect, apron);
     let mut surface = Surface::new(drawn)?;

@@ -7,7 +7,9 @@ use std::f64::consts::TAU;
 use std::sync::Arc;
 
 use kurbo::{Affine, BezPath, Point, Rect, Size, Vec2};
-use misketch_core::{BlendMode, Color, Gradient, GradientKind, ImagePaint, ImageScaleMode, Paint, PaintKind};
+use misketch_core::{
+    BlendMode, Color, Gradient, GradientKind, ImagePaint, ImageScaleMode, Paint, PaintKind,
+};
 use tiny_skia::{FilterQuality, IntRect, Pixmap, Shader, SpreadMode};
 
 use crate::geometry::{rect_path, to_skia_transform};
@@ -42,9 +44,13 @@ impl Source {
     pub(crate) fn shader(&self) -> Shader<'_> {
         match &self.fill {
             Fill::Shader(shader) => shader.clone(),
-            Fill::Owned { pixmap, transform } => {
-                tiny_skia::Pattern::new(pixmap.as_ref(), SpreadMode::Pad, FilterQuality::Nearest, 1.0, *transform)
-            }
+            Fill::Owned { pixmap, transform } => tiny_skia::Pattern::new(
+                pixmap.as_ref(),
+                SpreadMode::Pad,
+                FilterQuality::Nearest,
+                1.0,
+                *transform,
+            ),
             Fill::Image {
                 image,
                 level,
@@ -52,7 +58,13 @@ impl Source {
                 quality,
                 spread,
                 opacity,
-            } => tiny_skia::Pattern::new(image.levels[*level].as_ref(), *spread, *quality, *opacity, *transform),
+            } => tiny_skia::Pattern::new(
+                image.levels[*level].as_ref(),
+                *spread,
+                *quality,
+                *opacity,
+                *transform,
+            ),
         }
     }
 }
@@ -72,7 +84,12 @@ pub(crate) struct Placement {
 /// The fill source for `paint` with the layer's `opacity` folded in, or
 /// `None` when the paint draws nothing (hidden, transparent, degenerate, or
 /// a missing image).
-pub(crate) fn source(paint: &Paint, placement: Placement, opacity: f64, images: &ImageCache) -> Option<Source> {
+pub(crate) fn source(
+    paint: &Paint,
+    placement: Placement,
+    opacity: f64,
+    images: &ImageCache,
+) -> Option<Source> {
     let opacity = paint.opacity * opacity;
     if !paint.visible || opacity <= 0.0 {
         return None;
@@ -118,7 +135,11 @@ pub(crate) fn skia_blend(mode: BlendMode) -> tiny_skia::BlendMode {
 /// Composites premultiplied `source` onto `target` (same size) with the
 /// plus-darker rule: the sum of both colors minus one, never below black.
 pub(crate) fn plus_darker(target: &mut Pixmap, source: &Pixmap) {
-    for (target, source) in target.data_mut().chunks_exact_mut(4).zip(source.data().chunks_exact(4)) {
+    for (target, source) in target
+        .data_mut()
+        .chunks_exact_mut(4)
+        .zip(source.data().chunks_exact(4))
+    {
         let source_alpha = i32::from(source[3]);
         if source_alpha == 0 {
             continue;
@@ -126,8 +147,9 @@ pub(crate) fn plus_darker(target: &mut Pixmap, source: &Pixmap) {
         let target_alpha = i32::from(target[3]);
         let alpha = source_alpha + target_alpha - (source_alpha * target_alpha + 127) / 255;
         for channel in 0..3 {
-            let value =
-                alpha - (source_alpha - i32::from(source[channel])) - (target_alpha - i32::from(target[channel]));
+            let value = alpha
+                - (source_alpha - i32::from(source[channel]))
+                - (target_alpha - i32::from(target[channel]));
             target[channel] = value.clamp(0, alpha) as u8;
         }
         target[3] = alpha as u8;
@@ -162,7 +184,12 @@ fn sorted_stops(gradient: &Gradient, opacity: f64) -> Vec<(f32, tiny_skia::Color
     let mut stops: Vec<_> = gradient
         .stops
         .iter()
-        .map(|stop| (stop.position.clamp(0.0, 1.0) as f32, skia_color(stop.color, opacity)))
+        .map(|stop| {
+            (
+                stop.position.clamp(0.0, 1.0) as f32,
+                skia_color(stop.color, opacity),
+            )
+        })
         .collect();
     stops.sort_by(|a, b| a.0.total_cmp(&b.0));
     stops
@@ -179,7 +206,12 @@ fn gradient_source(gradient: &Gradient, placement: Placement, opacity: f64) -> O
             limit: None,
         });
     }
-    let skia_stops = || stops.iter().map(|(position, color)| tiny_skia::GradientStop::new(*position, *color)).collect();
+    let skia_stops = || {
+        stops
+            .iter()
+            .map(|(position, color)| tiny_skia::GradientStop::new(*position, *color))
+            .collect()
+    };
     let fill = match gradient.kind {
         GradientKind::Linear => {
             let space = linear_space(gradient, placement.size)?;
@@ -205,7 +237,12 @@ fn gradient_source(gradient: &Gradient, placement: Placement, opacity: f64) -> O
         GradientKind::Angular | GradientKind::Diamond => {
             let space = gradient_space(gradient, placement.size)?;
             let ramp = Ramp::new(&stops);
-            let (pixmap, transform) = evaluate(gradient.kind, &ramp, placement.to_surface * space, placement.area)?;
+            let (pixmap, transform) = evaluate(
+                gradient.kind,
+                &ramp,
+                placement.to_surface * space,
+                placement.area,
+            )?;
             Fill::Owned { pixmap, transform }
         }
     };
@@ -216,14 +253,19 @@ fn gradient_source(gradient: &Gradient, placement: Placement, opacity: f64) -> O
 /// The perpendicular axis does not matter, so a unit perpendicular keeps the
 /// transform invertible whatever the aspect.
 fn linear_space(gradient: &Gradient, size: Size) -> Option<Affine> {
-    let start = Vec2::new(gradient.start[0] * size.width, gradient.start[1] * size.height);
+    let start = Vec2::new(
+        gradient.start[0] * size.width,
+        gradient.start[1] * size.height,
+    );
     let end = Vec2::new(gradient.end[0] * size.width, gradient.end[1] * size.height);
     let axis = end - start;
     if axis.hypot() < 1e-9 {
         return None;
     }
     let across = Vec2::new(-axis.y, axis.x);
-    Some(Affine::new([axis.x, axis.y, across.x, across.y, start.x, start.y]))
+    Some(Affine::new([
+        axis.x, axis.y, across.x, across.y, start.x, start.y,
+    ]))
 }
 
 /// Gradient colors precomputed at fine steps, premultiplied.
@@ -240,7 +282,10 @@ impl Ramp {
         let colors = (0..Self::STEPS)
             .map(|step| {
                 let t = step as f32 / (Self::STEPS - 1) as f32;
-                let after = stops.iter().position(|(position, _)| *position >= t).unwrap_or(stops.len());
+                let after = stops
+                    .iter()
+                    .position(|(position, _)| *position >= t)
+                    .unwrap_or(stops.len());
                 let color = if after == 0 {
                     stops[0].1
                 } else if after == stops.len() {
@@ -259,7 +304,12 @@ impl Ramp {
                     .unwrap_or(c0)
                 };
                 let alpha = color.alpha();
-                [color.red() * alpha, color.green() * alpha, color.blue() * alpha, alpha]
+                [
+                    color.red() * alpha,
+                    color.green() * alpha,
+                    color.blue() * alpha,
+                    alpha,
+                ]
             })
             .collect();
         Self { colors }
@@ -306,12 +356,16 @@ fn evaluate(
         let y = f64::from(area.y()) + (index / width) as f64 + 0.5;
         let center = to_space * Point::new(x, y);
         let needs_supersampling = kind == GradientKind::Angular
-            && (center.to_vec2().hypot() < pixel * 2.0 || (center.x > 0.0 && center.y.abs() < pixel * 1.5));
+            && (center.to_vec2().hypot() < pixel * 2.0
+                || (center.x > 0.0 && center.y.abs() < pixel * 1.5));
         let color = if needs_supersampling {
             let mut sum = [0.0f32; 4];
             for sy in 0..4 {
                 for sx in 0..4 {
-                    let c = sample(x - 0.375 + 0.25 * f64::from(sx), y - 0.375 + 0.25 * f64::from(sy));
+                    let c = sample(
+                        x - 0.375 + 0.25 * f64::from(sx),
+                        y - 0.375 + 0.25 * f64::from(sy),
+                    );
                     for channel in 0..4 {
                         sum[channel] += c[channel] / 16.0;
                     }
@@ -322,11 +376,16 @@ fn evaluate(
             ramp.at(ramp_position(kind, center))
         };
         let [r, g, b, a] = color.map(|value| (value * 255.0 + 0.5).clamp(0.0, 255.0) as u8);
-        if let Some(premultiplied) = tiny_skia::PremultipliedColorU8::from_rgba(r.min(a), g.min(a), b.min(a), a) {
+        if let Some(premultiplied) =
+            tiny_skia::PremultipliedColorU8::from_rgba(r.min(a), g.min(a), b.min(a), a)
+        {
             *out = premultiplied;
         }
     }
-    Some((pixmap, tiny_skia::Transform::from_translate(area.x() as f32, area.y() as f32)))
+    Some((
+        pixmap,
+        tiny_skia::Transform::from_translate(area.x() as f32, area.y() as f32),
+    ))
 }
 
 /// Maps the image's pixel coordinates (as stored, before rotation) to the
@@ -340,7 +399,11 @@ pub(crate) fn image_placement(paint: &ImagePaint, image_size: Size, layer: Size)
         3 => Affine::new([0.0, -1.0, 1.0, 0.0, 0.0, width]),
         _ => Affine::IDENTITY,
     };
-    let (shown_width, shown_height) = if turns % 2 == 1 { (height, width) } else { (width, height) };
+    let (shown_width, shown_height) = if turns % 2 == 1 {
+        (height, width)
+    } else {
+        (width, height)
+    };
     let placed = match paint.mode {
         ImageScaleMode::Fill | ImageScaleMode::Fit => {
             let scale_x = layer.width / shown_width;
@@ -371,7 +434,12 @@ pub(crate) fn image_placement(paint: &ImagePaint, image_size: Size, layer: Size)
     placed * rotation
 }
 
-fn image_source(paint: &ImagePaint, placement: Placement, opacity: f64, images: &ImageCache) -> Option<Source> {
+fn image_source(
+    paint: &ImagePaint,
+    placement: Placement,
+    opacity: f64,
+    images: &ImageCache,
+) -> Option<Source> {
     let image = images.get(&paint.asset, &paint.filters)?;
     let image_size = Size::new(f64::from(image.width()), f64::from(image.height()));
     let to_layer = image_placement(paint, image_size, placement.size);

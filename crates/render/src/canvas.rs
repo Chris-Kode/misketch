@@ -45,7 +45,11 @@ impl Viewport {
     /// Device pixels per page pixel.
     fn device_scale(&self) -> f64 {
         let scale = self.zoom * self.scale_factor;
-        if scale.is_finite() && scale > 0.0 { scale } else { 1.0 }
+        if scale.is_finite() && scale > 0.0 {
+            scale
+        } else {
+            1.0
+        }
     }
 }
 
@@ -105,7 +109,11 @@ impl Canvas {
     /// A canvas for `document`, drawing with `renderer`'s image cache.
     /// `on_ready` is called from background threads when new tiles can be
     /// shown.
-    pub fn new(renderer: &Renderer, document: &Document, on_ready: impl Fn() + Send + Sync + 'static) -> Self {
+    pub fn new(
+        renderer: &Renderer,
+        document: &Document,
+        on_ready: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
         let snapshot = Snapshot {
             document: document.clone(),
             scene: Scene::build(document, document.root()),
@@ -172,7 +180,9 @@ impl Canvas {
             }
         }
         if !state.in_flight.is_empty() {
-            state.damage_log.extend(damage.into_iter().map(|damage| (generation, damage)));
+            state
+                .damage_log
+                .extend(damage.into_iter().map(|damage| (generation, damage)));
         }
         state.plan();
         drop(state);
@@ -303,7 +313,9 @@ impl State {
         };
         let by_distance = |keys: &mut Vec<TileKey>| {
             keys.sort_by(|a, b| {
-                let distance = |key: &TileKey| (Vec2::new(f64::from(key.x), f64::from(key.y)) - center).hypot2();
+                let distance = |key: &TileKey| {
+                    (Vec2::new(f64::from(key.x), f64::from(key.y)) - center).hypot2()
+                };
                 distance(a).total_cmp(&distance(b))
             });
         };
@@ -400,7 +412,9 @@ impl State {
                                 let page_rect = key.page_rect();
                                 let destination = Rect::from_points(
                                     (page_rect.origin().to_vec2() * scale - origin).to_point(),
-                                    ((Point::new(page_rect.x1, page_rect.y1)).to_vec2() * scale - origin).to_point(),
+                                    ((Point::new(page_rect.x1, page_rect.y1)).to_vec2() * scale
+                                        - origin)
+                                        .to_point(),
                                 );
                                 stand_ins.push(Tile {
                                     id: tile.id,
@@ -517,7 +531,9 @@ struct Shared {
 
 impl Shared {
     fn lock(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// A worker thread: draws queued tiles until the canvas is dropped.
@@ -534,14 +550,19 @@ impl Shared {
                         state.in_flight.insert(key, snapshot.generation);
                         break (key, snapshot);
                     }
-                    state = self.work.wait(state).unwrap_or_else(|poisoned| poisoned.into_inner());
+                    state = self
+                        .work
+                        .wait(state)
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
                 }
             };
             let image = self.draw(&snapshot, key);
             let visible = {
                 let mut state = self.lock();
                 state.finish(key, snapshot.generation, image);
-                state.viewport.is_some_and(|last| last.viewport.page == key.page)
+                state
+                    .viewport
+                    .is_some_and(|last| last.viewport.page == key.page)
             };
             self.work.notify_all();
             if visible {
