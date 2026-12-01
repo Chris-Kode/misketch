@@ -9,11 +9,15 @@
 //! layout, auto layout and project files.
 
 mod assets;
+mod bounds;
 mod color;
+mod derived;
 mod document;
 mod effect;
+mod hit;
 mod layout;
 mod node;
+mod page_index;
 mod paint;
 pub mod shape;
 mod stroke;
@@ -24,6 +28,7 @@ pub use assets::Assets;
 pub use color::Color;
 pub use document::{Change, Document, DocumentError, Edit, Op};
 pub use effect::{Blur, Effect, Shadow};
+pub use hit::{Hit, HitPart, RectHit};
 pub use layout::{
     AutoLayout, Constraint, Constraints, CrossAlign, Guide, GuideAxis, LayoutGrid, LayoutItem,
     LayoutMode, Padding, PrimaryAlign, Sizing,
