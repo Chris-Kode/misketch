@@ -164,10 +164,6 @@ impl InspectorPanel {
 
     /// Selects `source`, switches to Prototype mode and opens the popover
     /// of its interaction `index` (a connection chosen on the canvas).
-    #[expect(
-        dead_code,
-        reason = "the workspace calls it when a connection is chosen on the canvas"
-    )]
     pub fn show_interaction(
         &mut self,
         source: NodeId,

@@ -314,14 +314,11 @@ impl Workspace {
                     this.inspector
                         .update(cx, |inspector, cx| inspector.set_mode(mode, window, cx));
                 }
-                // The inspector lists the source layer's interactions; opening
-                // the selected one's popover waits for an inspector API.
+                // The inspector selects the source and opens that interaction.
                 canvas::PrototypeEvent::ConnectionSelected(Some(connection)) => {
                     this.inspector.update(cx, |inspector, cx| {
-                        inspector.set_mode(InspectorMode::Prototype, window, cx)
+                        inspector.show_interaction(connection.source, connection.index, window, cx)
                     });
-                    let layers = serde_json::json!({ "layers": [connection.source] });
-                    this.run_editor_command("selection.set", layers, cx);
                 }
                 canvas::PrototypeEvent::ConnectionSelected(None) => {}
                 canvas::PrototypeEvent::PresentFlow(frame) => crate::presentation::present(
