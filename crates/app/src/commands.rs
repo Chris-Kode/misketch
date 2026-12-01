@@ -58,6 +58,9 @@ const SHELL: &[(&str, &str, &str, Option<&str>)] = &[
         Some("shift-f6"),
     ),
     ("view.share", "Share…", NO_ARGUMENTS, None),
+    ("file.import", "Import…", NO_ARGUMENTS, None),
+    ("panels.layers", "Show layers", NO_ARGUMENTS, Some("alt-1")),
+    ("panels.assets", "Show assets", NO_ARGUMENTS, Some("alt-2")),
     ("agent.stop", "Stop Claude", NO_ARGUMENTS, None),
     ("mcp.settings", "MCP servers…", NO_ARGUMENTS, None),
     (
@@ -85,6 +88,13 @@ const SHELL: &[(&str, &str, &str, Option<&str>)] = &[
 
 /// Registry commands that need a pointer or a target, not a menu entry.
 const NOT_LISTED: &[&str] = &["layer.nudge", "layer.move_into", "view.follow"];
+
+/// Variants with their own name, listed whether or not a shortcut supplies
+/// their arguments: `(id, arguments, label)`.
+const NAMED_VARIANTS: &[(&str, &str, &str)] = &[
+    ("clipboard.copy_as", r#"{"format":"png"}"#, "Copy as PNG"),
+    ("clipboard.copy_as", r#"{"format":"svg"}"#, "Copy as SVG"),
+];
 
 /// The entry of `catalog` that runs `id` with `arguments`, if listed.
 pub fn find<'a>(
@@ -132,16 +142,36 @@ pub fn catalog(editor: &Editor) -> Vec<CommandInfo> {
                 enabled,
             });
         }
+        let named = NAMED_VARIANTS.iter().filter(|(id, ..)| *id == command.id);
         for shortcut in command
             .shortcuts
             .iter()
             .filter(|shortcut| shortcut.arguments != NO_ARGUMENTS)
+            .filter(|shortcut| {
+                !named
+                    .clone()
+                    .any(|(_, arguments, _)| *arguments == shortcut.arguments)
+            })
         {
             entries.push(CommandInfo {
                 id: command.id.into(),
                 label: variant_label(command.label, shortcut.arguments).into(),
                 arguments: shortcut.arguments.into(),
                 shortcut: Some(shortcut.keys.into()),
+                enabled,
+            });
+        }
+        for (_, arguments, label) in named {
+            let shortcut = command
+                .shortcuts
+                .iter()
+                .find(|shortcut| shortcut.arguments == *arguments)
+                .map(|shortcut| SharedString::from(shortcut.keys));
+            entries.push(CommandInfo {
+                id: command.id.into(),
+                label: (*label).into(),
+                arguments: (*arguments).into(),
+                shortcut,
                 enabled,
             });
         }

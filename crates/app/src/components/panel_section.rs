@@ -2,6 +2,8 @@
 //! quiet icon buttons at the right, then content. Sections are divided by one
 //! hairline. No cards, no nested boxes, no backgrounds.
 
+use std::rc::Rc;
+
 use gpui::{AnyElement, App, IntoElement, SharedString, Window, div, prelude::*};
 
 use crate::theme::{Theme, ThemeStyled, TypeStyle, metrics};
@@ -10,6 +12,7 @@ use crate::theme::{Theme, ThemeStyled, TypeStyle, metrics};
 #[derive(IntoElement)]
 pub struct PanelSection {
     title: SharedString,
+    modes: Option<Modes>,
     actions: Vec<AnyElement>,
     children: Vec<AnyElement>,
     divided: bool,
@@ -21,11 +24,31 @@ impl PanelSection {
     pub fn new(title: impl Into<SharedString>) -> Self {
         Self {
             title: title.into(),
+            modes: None,
             actions: Vec::new(),
             children: Vec::new(),
             divided: true,
             padded: true,
         }
+    }
+
+    /// Turns the title into a mode switch (DESIGN.md §6, Layers and
+    /// Assets): every name in `names`, `current` in `--text` and the others
+    /// in `--text-3`. Clicking a name calls `on_switch` with its index.
+    pub fn modes(
+        mut self,
+        names: &[&'static str],
+        current: usize,
+        on_switch: impl Fn(usize, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.modes = Some(Modes {
+            names: names.to_vec(),
+            current,
+            on_switch: Rc::new(move |index: &usize, window: &mut Window, cx: &mut App| {
+                on_switch(*index, window, cx)
+            }),
+        });
+        self
     }
 
     /// Adds a quiet control (usually an [`super::IconButton`]) to the title row.
@@ -74,7 +97,10 @@ impl RenderOnce for PanelSection {
                     .pr(metrics::SPACE_1)
                     .type_style(TypeStyle::UiStrong)
                     .text_color(colors.text)
-                    .child(self.title)
+                    .map(|this| match self.modes {
+                        Some(modes) => this.child(modes.render(cx)),
+                        None => this.child(self.title),
+                    })
                     .child(div().flex().items_center().children(self.actions)),
             )
             .child(
@@ -87,5 +113,32 @@ impl RenderOnce for PanelSection {
                     })
                     .children(self.children),
             )
+    }
+}
+
+struct Modes {
+    names: Vec<&'static str>,
+    current: usize,
+    on_switch: super::Handler<usize>,
+}
+
+impl Modes {
+    fn render(self, cx: &App) -> impl IntoElement {
+        let colors = *Theme::of(cx).colors();
+        div().flex().items_center().gap(metrics::SPACE_3).children(
+            self.names.into_iter().enumerate().map(|(index, name)| {
+                let on_switch = self.on_switch.clone();
+                let current = index == self.current;
+                div()
+                    .id(name)
+                    .text_color(if current { colors.text } else { colors.text_3 })
+                    .when(!current, |this| {
+                        this.cursor_pointer()
+                            .hover(|style| style.text_color(colors.text_2))
+                            .on_click(move |_, window, cx| on_switch(&index, window, cx))
+                    })
+                    .child(name)
+            }),
+        )
     }
 }

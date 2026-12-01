@@ -111,17 +111,19 @@ impl Workspace {
         cx.notify();
     }
 
-    fn write_files(
+    pub(super) fn write_files(
         &mut self,
         folder: Option<PathBuf>,
         files: &[ExportFile],
         cx: &mut Context<Self>,
     ) {
         let folder = folder.unwrap_or_else(|| self.session.read(cx).folder().join("exports"));
+        let names = unique_names(files.iter().map(|file| file.name.as_str()));
         let written = std::fs::create_dir_all(&folder).and_then(|()| {
             files
                 .iter()
-                .try_for_each(|file| std::fs::write(folder.join(&file.name), &file.bytes))
+                .zip(&names)
+                .try_for_each(|(file, name)| std::fs::write(folder.join(name), &file.bytes))
         });
         match written {
             Ok(()) => {
@@ -282,4 +284,25 @@ fn write_clipboard_data(media_type: &str, bytes: &[u8], cx: &mut Context<Workspa
         None => ClipboardItem::new_string(String::from_utf8_lossy(bytes).into_owned()),
     };
     cx.write_to_clipboard(item);
+}
+
+/// `names` with repeats numbered (`Card.png`, `Card 2.png`), so layers
+/// with the same name do not overwrite each other's files.
+fn unique_names<'a>(names: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let mut taken = std::collections::HashSet::new();
+    names
+        .map(|name| {
+            let (stem, extension) = match name.rsplit_once('.') {
+                Some((stem, extension)) => (stem, format!(".{extension}")),
+                None => (name, String::new()),
+            };
+            let mut candidate = name.to_string();
+            let mut number = 2;
+            while !taken.insert(candidate.to_lowercase()) {
+                candidate = format!("{stem} {number}{extension}");
+                number += 1;
+            }
+            candidate
+        })
+        .collect()
 }
