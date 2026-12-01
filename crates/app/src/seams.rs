@@ -36,66 +36,6 @@ impl CommandInfo {
     }
 }
 
-/// Identifies a layer across updates.
-pub type LayerId = u64;
-
-/// One layer in the layer tree, with its children.
-#[derive(Clone, Debug)]
-pub struct Layer {
-    /// Stable id.
-    pub id: LayerId,
-    /// Display name.
-    pub name: SharedString,
-    /// Kind, as its icon.
-    pub icon: Icon,
-    /// Child layers, top of the stack first.
-    pub children: Vec<Layer>,
-    /// Whether the layer is shown.
-    pub visible: bool,
-    /// Whether the layer is locked.
-    pub locked: bool,
-    /// Whether it is in your selection.
-    pub selected: bool,
-    /// Another actor selecting it, if any (their presence bar).
-    pub selected_by: Option<Actor>,
-}
-
-impl crate::components::TreeNode for Layer {
-    type Key = LayerId;
-
-    fn key(&self) -> LayerId {
-        self.id
-    }
-
-    fn children(&self) -> &[Layer] {
-        &self.children
-    }
-}
-
-/// Things a person does to layers in the layer list. The owner turns each
-/// into a command.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum LayerAction {
-    /// Select this layer; `extend` adds to the selection (shift or cmd).
-    Select {
-        /// The layer.
-        id: LayerId,
-        /// Whether to add to the current selection.
-        extend: bool,
-    },
-    /// Rename a layer.
-    Rename {
-        /// The layer.
-        id: LayerId,
-        /// The new name.
-        name: SharedString,
-    },
-    /// Show or hide a layer.
-    ToggleVisible(LayerId),
-    /// Lock or unlock a layer.
-    ToggleLocked(LayerId),
-}
-
 /// One history entry (DESIGN.md §7.4): `actor marker · command label · time`.
 #[derive(Clone, Debug)]
 pub struct HistoryEntry {

@@ -814,6 +814,8 @@ impl RotateDrag {
             cx.run(LayerRotate {
                 layers: Targets::selection(),
                 degrees: step,
+                pivot_x: Some(self.pivot.x),
+                pivot_y: Some(self.pivot.y),
             });
             self.applied = turned;
         }

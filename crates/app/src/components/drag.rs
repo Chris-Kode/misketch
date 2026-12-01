@@ -3,8 +3,8 @@
 //! scrollbar thumb).
 
 use gpui::{
-    App, CursorStyle, DispatchPhase, IntoElement, MouseMoveEvent, MouseUpEvent, Window, canvas,
-    div, prelude::*,
+    App, CursorStyle, DispatchPhase, FocusHandle, IntoElement, KeyBinding, MouseMoveEvent,
+    MouseUpEvent, Window, actions, canvas, div, prelude::*,
 };
 
 /// While rendered, holds the pointer for one gesture: every pointer move in
@@ -39,4 +39,29 @@ pub fn pointer_capture(
         )
         .size_0(),
     )
+}
+
+actions!(gesture, [CancelGesture]);
+
+const KEY_CONTEXT: &str = "Gesture";
+
+/// Binds Esc to cancelling a gesture in progress. Call once at startup.
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([KeyBinding::new("escape", CancelGesture, Some(KEY_CONTEXT))]);
+}
+
+/// Calls `on_escape` when Esc is pressed while `focus` is focused, ahead of
+/// Esc's other meanings. Render it during a gesture that Esc cancels (a
+/// scrub, a drag in a color picker) and focus `focus` when the gesture
+/// starts: keys only travel along the focus path.
+pub fn escape_capture(
+    focus: &FocusHandle,
+    on_escape: impl Fn(&mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .absolute()
+        .size_0()
+        .key_context(KEY_CONTEXT)
+        .track_focus(focus)
+        .on_action(move |_: &CancelGesture, window, cx| on_escape(window, cx))
 }

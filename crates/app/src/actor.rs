@@ -56,6 +56,25 @@ impl Actor {
         }
     }
 
+    /// How the editor's actor `actor` is drawn.
+    pub fn from_editor(actor: &misketch_editor::Actor) -> Self {
+        let color = match actor.color {
+            misketch_editor::PresenceColor::Agent => PresenceColor::Agent,
+            // The editor counts humans from 1, the theme from 0.
+            misketch_editor::PresenceColor::Human(order) => {
+                PresenceColor::Human(usize::from(order.saturating_sub(1)))
+            }
+        };
+        Self {
+            name: actor.name.clone().into(),
+            kind: match actor.kind {
+                misketch_editor::ActorKind::Agent => ActorKind::Agent,
+                misketch_editor::ActorKind::Human => ActorKind::Human,
+            },
+            color,
+        }
+    }
+
     /// The actor's presence fill.
     pub fn fill(&self) -> Hsla {
         self.color.fill()

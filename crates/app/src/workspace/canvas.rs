@@ -108,6 +108,10 @@ impl CanvasView {
         let subscription = cx.subscribe(&session, |this, session, event: &SessionEvent, cx| {
             match event {
                 SessionEvent::Actor(_) => this.follow_editor(&session, cx),
+                SessionEvent::Hovered => {
+                    let hovered = session.read(cx).hovered_layer();
+                    this.set_hovered_layer(hovered, cx);
+                }
                 SessionEvent::Pixels
                 | SessionEvent::Document
                 | SessionEvent::Selection(_)

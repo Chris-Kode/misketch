@@ -4,7 +4,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use misketch_core::{Change, Document};
+use misketch_core::{Change, Document, NodeId};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -45,6 +45,25 @@ pub struct Entry {
     pub undone: bool,
     #[serde(skip)]
     change: Change,
+    /// The actor's selection before and after the change, restored by undo
+    /// and redo.
+    #[serde(skip)]
+    selections: Selections,
+}
+
+/// An actor's selection around a history entry.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Selections {
+    pub(crate) before: Vec<NodeId>,
+    pub(crate) after: Vec<NodeId>,
+}
+
+/// A gesture in progress: the entry it records into, and the document as it
+/// was when it began.
+#[derive(Debug)]
+struct Gesture {
+    entry: Option<EntryId>,
+    origin: Document,
 }
 
 impl Entry {
@@ -94,7 +113,7 @@ pub struct History {
     entries: VecDeque<Entry>,
     runs: VecDeque<Run>,
     redo: HashMap<ActorId, Vec<EntryId>>,
-    gestures: HashMap<ActorId, Option<EntryId>>,
+    gestures: HashMap<ActorId, Gesture>,
     open_runs: HashMap<ActorId, RunId>,
     next_entry: u64,
     next_run: u64,
@@ -161,20 +180,22 @@ impl History {
         command: &'static str,
         label: &'static str,
         change: Change,
+        selections: Selections,
     ) {
         if change.is_empty() {
             return;
         }
         self.operations += change.ops().len();
         self.redo.remove(&actor);
-        let gesture_entry = self.gestures.get(&actor).copied().flatten();
+        let gesture_entry = self.gestures.get(&actor).and_then(|gesture| gesture.entry);
         if let Some(entry) = gesture_entry.and_then(|id| self.entry_mut(id)) {
             entry.change.extend(change);
+            entry.selections.after = selections.after;
             entry.time = now();
         } else {
-            let id = self.push_entry(actor, command, label, change);
+            let id = self.push_entry(actor, command, label, change, selections);
             if let Some(gesture) = self.gestures.get_mut(&actor) {
-                *gesture = Some(id);
+                gesture.entry = Some(id);
             }
         }
         self.forget_oldest();
@@ -186,6 +207,7 @@ impl History {
         command: &'static str,
         label: &'static str,
         change: Change,
+        selections: Selections,
     ) -> EntryId {
         let id = EntryId(self.next_entry);
         self.next_entry += 1;
@@ -198,21 +220,27 @@ impl History {
             run: self.open_run(actor),
             undone: false,
             change,
+            selections,
         });
         id
     }
 
     /// Undoes the latest change of `actor` that still does something, and
-    /// returns what changed in the document. Changes undone by someone
+    /// returns what changed in the document with the selection the actor had
+    /// before it (`None` if nothing was undone). Changes undone by someone
     /// else's later edits are skipped over.
-    pub(crate) fn undo(&mut self, actor: ActorId, document: &mut Document) -> Change {
+    pub(crate) fn undo(
+        &mut self,
+        actor: ActorId,
+        document: &mut Document,
+    ) -> (Change, Option<Vec<NodeId>>) {
         loop {
             let Some(index) = self
                 .entries
                 .iter()
                 .rposition(|entry| self.is_undoable_by(entry, actor))
             else {
-                return Change::default();
+                return (Change::default(), None);
             };
             let entry = &mut self.entries[index];
             // Reverting returns the change that was applied, which is also
@@ -220,17 +248,23 @@ impl History {
             entry.change = document.revert(&entry.change);
             entry.undone = true;
             let (id, change) = (entry.id, entry.change.clone());
+            let selection = entry.selections.before.clone();
             self.redo.entry(actor).or_default().push(id);
             self.mark_reverts(id, false);
             if !change.is_empty() {
-                return change;
+                return (change, Some(selection));
             }
         }
     }
 
     /// Redoes the change `actor` undid last, and returns what changed in
-    /// the document.
-    pub(crate) fn redo(&mut self, actor: ActorId, document: &mut Document) -> Change {
+    /// the document with the selection the actor had after it (`None` if
+    /// nothing was redone).
+    pub(crate) fn redo(
+        &mut self,
+        actor: ActorId,
+        document: &mut Document,
+    ) -> (Change, Option<Vec<NodeId>>) {
         while let Some(id) = self.redo.get_mut(&actor).and_then(Vec::pop) {
             let Some(entry) = self.entry_mut(id) else {
                 continue;
@@ -238,12 +272,13 @@ impl History {
             entry.change = document.revert(&entry.change);
             entry.undone = false;
             let change = entry.change.clone();
+            let selection = entry.selections.after.clone();
             self.mark_reverts(id, true);
             if !change.is_empty() {
-                return change;
+                return (change, Some(selection));
             }
         }
-        Change::default()
+        (Change::default(), None)
     }
 
     /// Reverts every change of a run that is not already undone, newest
@@ -254,6 +289,7 @@ impl History {
         run: RunId,
         actor: ActorId,
         command: (&'static str, &'static str),
+        selections: Selections,
         document: &mut Document,
     ) -> Change {
         let mut reverted = Change::default();
@@ -268,7 +304,7 @@ impl History {
         self.operations += reverted.ops().len();
         self.redo.remove(&actor);
         let (id, label) = command;
-        let entry = self.push_entry(actor, id, label, reverted.clone());
+        let entry = self.push_entry(actor, id, label, reverted.clone(), selections);
         if let Some(run) = self.runs.iter_mut().find(|candidate| candidate.id == run) {
             run.reverted_by = Some(entry);
         }
@@ -289,19 +325,51 @@ impl History {
 
     /// Starts coalescing `actor`'s changes into one entry until
     /// [`History::end_gesture`] or [`History::cancel_gesture`].
-    pub(crate) fn begin_gesture(&mut self, actor: ActorId) {
-        self.gestures.insert(actor, None);
+    /// `document` is the state the gesture starts from, kept for
+    /// [`History::gesture_origin`].
+    pub(crate) fn begin_gesture(&mut self, actor: ActorId, document: Document) {
+        self.gestures.insert(
+            actor,
+            Gesture {
+                entry: None,
+                origin: document,
+            },
+        );
     }
 
-    /// Ends `actor`'s gesture, keeping its entry. No-op without a gesture.
+    /// The document as it was when `actor`'s gesture began, if it has one:
+    /// commands that run once per drag frame compute from it, so each frame
+    /// replaces the last instead of adding to it.
+    pub(crate) fn gesture_origin(&self, actor: ActorId) -> Option<&Document> {
+        self.gestures.get(&actor).map(|gesture| &gesture.origin)
+    }
+
+    /// Ends `actor`'s gesture, keeping its entry, compacted to one patch per
+    /// layer. No-op without a gesture.
     pub(crate) fn end_gesture(&mut self, actor: ActorId) {
-        self.gestures.remove(&actor);
+        let Some(id) = self
+            .gestures
+            .remove(&actor)
+            .and_then(|gesture| gesture.entry)
+        else {
+            return;
+        };
+        if let Some(entry) = self.entry_mut(id) {
+            let before = entry.change.ops().len();
+            entry.change.compact();
+            let after = entry.change.ops().len();
+            self.operations = self.operations.saturating_sub(before - after);
+        }
     }
 
     /// Ends `actor`'s gesture and undoes everything it did, removing its
     /// entry. Returns what changed in the document.
     pub(crate) fn cancel_gesture(&mut self, actor: ActorId, document: &mut Document) -> Change {
-        let Some(Some(id)) = self.gestures.remove(&actor) else {
+        let Some(id) = self
+            .gestures
+            .remove(&actor)
+            .and_then(|gesture| gesture.entry)
+        else {
             return Change::default();
         };
         let Some(index) = self.entries.iter().position(|entry| entry.id == id) else {
