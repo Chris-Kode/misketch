@@ -119,10 +119,36 @@ impl Scene {
         let mut order: Vec<NodeId> = std::iter::once(root)
             .chain(document.descendants(root))
             .collect();
-        // Children before parents: boolean outlines and bounds need them.
+        // Children before parents: bounds need them.
         order.reverse();
-        for id in order {
-            scene.refresh_shape(document, id);
+        // Shapes are independent of each other: make them on every core.
+        let threads = std::thread::available_parallelism().map_or(1, |count| count.get());
+        let chunk = order.len().div_ceil(threads).max(256);
+        let shapes: Vec<Shape> = std::thread::scope(|scope| {
+            let handles: Vec<_> = order
+                .chunks(chunk)
+                .map(|ids| {
+                    scope.spawn(move || {
+                        ids.iter()
+                            .map(|id| {
+                                document
+                                    .node(*id)
+                                    .map(|node| shape_of(document, *id, node))
+                                    .unwrap_or_default()
+                            })
+                            .collect::<Vec<Shape>>()
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .flat_map(|handle| handle.join().unwrap_or_default())
+                .collect()
+        });
+        for (id, shape) in order.into_iter().zip(shapes) {
+            if let Some(node) = document.node(id) {
+                scene.install_shape(id, node, shape);
+            }
             scene.refresh_bounds(document, id, &BTreeSet::new());
         }
         scene
@@ -381,7 +407,12 @@ impl Scene {
         let Some(node) = document.node(id) else {
             return;
         };
-        let shape = Arc::new(shape_of(document, id, node));
+        let shape = shape_of(document, id, node);
+        self.install_shape(id, node, shape);
+    }
+
+    fn install_shape(&mut self, id: NodeId, node: &Node, shape: Shape) {
+        let shape = Arc::new(shape);
         let version = next_version();
         match self.entries.get_mut(&id) {
             Some(entry) => {

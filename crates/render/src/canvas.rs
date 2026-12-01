@@ -115,9 +115,11 @@ impl Canvas {
         document: &Document,
         on_ready: impl Fn() + Send + Sync + 'static,
     ) -> Self {
+        // The scene is built on a thread of its own: for large documents it
+        // takes long enough to be felt. Until it is in, frames are empty.
         let snapshot = Snapshot {
             document: document.clone(),
-            scene: Scene::build(document, document.root()),
+            scene: Scene::default(),
             generation: 0,
         };
         let shared = Arc::new(Shared {
@@ -135,6 +137,7 @@ impl Canvas {
                 bytes: 0,
                 next_id: 0,
                 lifting: Lifting::default(),
+                loading: Some(Vec::new()),
                 shutdown: false,
             }),
             work: Condvar::new(),
@@ -152,6 +155,12 @@ impl Canvas {
                     .expect("spawning a tile thread")
             })
             .collect();
+        let loader = shared.clone();
+        let base = document.clone();
+        std::thread::Builder::new()
+            .name("misketch-scene".to_owned())
+            .spawn(move || loader.load(base))
+            .expect("spawning the scene thread");
         Self { shared, workers }
     }
 
@@ -165,6 +174,10 @@ impl Canvas {
             return;
         }
         let mut state = self.shared.lock();
+        if let Some(pending) = &mut state.loading {
+            pending.push((document.clone(), change.clone()));
+            return;
+        }
         state.refresh_fonts();
         let previous = state.snapshot.clone();
         let mut scene = previous.scene.clone();
@@ -283,6 +296,9 @@ struct State {
     bytes: usize,
     next_id: u64,
     lifting: Lifting,
+    /// While the first scene is being built: the changes that arrived
+    /// meanwhile, each with the document it produced.
+    loading: Option<Vec<(Document, Change)>>,
     shutdown: bool,
 }
 
@@ -356,7 +372,7 @@ impl State {
     /// Reshapes all text when fonts were registered since the snapshot was
     /// made, and redraws everything.
     fn refresh_fonts(&mut self) {
-        if !self.snapshot.scene.fonts_changed() {
+        if self.loading.is_some() || !self.snapshot.scene.fonts_changed() {
             return;
         }
         let document = self.snapshot.document.clone();
@@ -479,6 +495,9 @@ impl State {
     /// first. Work no longer needed is dropped.
     fn plan(&mut self) {
         self.queue.clear();
+        if self.loading.is_some() {
+            return;
+        }
         let Some(Settled { viewport, settled }) = self.viewport else {
             return;
         };
@@ -591,6 +610,42 @@ impl Shared {
         self.state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Builds the first scene for `document`, catches up with the changes
+    /// made meanwhile, and makes it current.
+    fn load(&self, mut document: Document) {
+        let mut scene = Scene::build(&document, document.root());
+        loop {
+            let pending = {
+                let mut state = self.lock();
+                if state.shutdown {
+                    return;
+                }
+                let pending = state
+                    .loading
+                    .as_mut()
+                    .map(std::mem::take)
+                    .unwrap_or_default();
+                if pending.is_empty() {
+                    state.loading = None;
+                    state.snapshot = Arc::new(Snapshot {
+                        document,
+                        scene,
+                        generation: state.snapshot.generation + 1,
+                    });
+                    state.plan();
+                    break;
+                }
+                pending
+            };
+            for (next, change) in pending {
+                scene.update(&document, &next, &change);
+                document = next;
+            }
+        }
+        self.work.notify_all();
+        (self.on_ready)();
     }
 
     /// A worker thread: draws queued tiles until the canvas is dropped.
