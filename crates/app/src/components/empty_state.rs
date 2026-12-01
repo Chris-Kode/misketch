@@ -43,6 +43,7 @@ impl RenderOnce for EmptyState {
                 div()
                     .type_style(TypeStyle::Body)
                     .text_color(colors.text_2)
+                    .text_center()
                     .child(self.text),
             )
             .child(div().flex().gap(metrics::SPACE_1).children(self.actions))

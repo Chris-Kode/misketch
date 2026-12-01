@@ -437,7 +437,7 @@ impl Render for FindBar {
                     div()
                         .flex()
                         .flex_col()
-                        .max_h(metrics::ROW_HEIGHT * VISIBLE_RESULTS as f32)
+                        .h(metrics::ROW_HEIGHT * self.results.len().min(VISIBLE_RESULTS) as f32)
                         .child(ScrollArea::new("find-results").children(rows)),
                 )
             })
