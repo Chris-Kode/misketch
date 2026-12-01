@@ -281,7 +281,7 @@ pub struct TextToggle {
     #[serde(default)]
     pub layers: Targets,
     /// What to toggle.
-    pub style: TextToggleStyle,
+    pub property: TextToggleStyle,
     /// First character of the range (character index, not bytes). Omit
     /// `start` and `end` for the whole text.
     pub start: Option<usize>,
@@ -298,10 +298,10 @@ impl Command for TextToggle {
     const KIND: CommandKind = CommandKind::Edit;
     const NEEDS_SELECTION: bool = true;
     const SHORTCUTS: &'static [crate::Shortcut] = &[
-        crate::Shortcut::with("cmd-b", r#"{"style":"bold"}"#),
-        crate::Shortcut::with("cmd-i", r#"{"style":"italic"}"#),
-        crate::Shortcut::with("cmd-u", r#"{"style":"underline"}"#),
-        crate::Shortcut::with("cmd-shift-x", r#"{"style":"strikethrough"}"#),
+        crate::Shortcut::with("cmd-b", r#"{"property":"bold"}"#),
+        crate::Shortcut::with("cmd-i", r#"{"property":"italic"}"#),
+        crate::Shortcut::with("cmd-u", r#"{"property":"underline"}"#),
+        crate::Shortcut::with("cmd-shift-x", r#"{"property":"strikethrough"}"#),
     ];
 
     fn run(self, context: &mut Context) -> Result<(), CommandError> {
@@ -314,7 +314,7 @@ impl Command for TextToggle {
                 Mixed::Same(decoration) if decoration == wanted => TextDecoration::None,
                 _ => wanted,
             };
-            match self.style {
+            match self.property {
                 TextToggleStyle::Bold => {
                     let weight = match current.font_weight {
                         Mixed::Same(weight) if weight >= 600 => 400,

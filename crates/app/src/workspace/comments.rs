@@ -7,7 +7,7 @@ use gpui::{
     prelude::*,
 };
 use misketch_core::{NodeId, geometry::Point};
-use misketch_editor::{ActorKind, CommentAnchor, Editor};
+use misketch_editor::{ActorKind, CommentAnchor, CommentId, Editor};
 use serde_json::json;
 
 use crate::{
@@ -25,9 +25,13 @@ const VISIBLE_THREADS: usize = 10;
 pub enum CommentsEvent {
     /// Close the list.
     Closed,
+    /// The view moved to this thread's pin: close the list and open the
+    /// thread there.
+    Jumped(CommentId),
 }
 
 struct Thread {
+    id: CommentId,
     author: Actor,
     text: SharedString,
     replies: usize,
@@ -73,6 +77,7 @@ impl CommentsList {
             .filter_map(|comment| {
                 let (on, at) = anchor(editor, &comment.anchor)?;
                 (on == page).then(|| Thread {
+                    id: comment.id(),
                     author: author(editor, &comment.message.author, comment.message.author_kind),
                     text: comment
                         .message
@@ -126,6 +131,7 @@ impl Render for CommentsList {
             .into_iter()
             .enumerate()
             .map(|(index, thread)| {
+                let id = thread.id;
                 let page = thread.page;
                 let at = thread.at;
                 let trailing = match (thread.resolved, thread.replies) {
@@ -148,7 +154,7 @@ impl Render for CommentsList {
                         RunCommand::with_arguments("view.set", json!({ "x": at.x, "y": at.y }));
                     window.dispatch_action(Box::new(switch), cx);
                     window.dispatch_action(Box::new(view), cx);
-                    cx.emit(CommentsEvent::Closed);
+                    cx.emit(CommentsEvent::Jumped(id));
                 }))
                 .into_any_element()
             })
@@ -162,6 +168,7 @@ impl Render for CommentsList {
             .w(metrics::FIND_BAR_WIDTH)
             .p(metrics::SPACE_2)
             .floating(theme)
+            .occlude()
             .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(CommentsEvent::Closed)))
             .child(
                 div()

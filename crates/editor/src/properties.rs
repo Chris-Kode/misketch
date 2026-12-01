@@ -8,8 +8,8 @@ use std::borrow::Cow;
 use kurbo::{Affine, BezPath, Point, Shape, Size};
 use misketch_core::{
     AutoLayout, BlendMode, Color, Constraint, CrossAlign, Effect, ExportSetting, FillRule,
-    LayoutMode, LetterSpacing, LineHeight, MaskKind, Node, NodeKind, Padding, Paint, PrimaryAlign,
-    SideWeights, Sizing, StrokeAlign, StrokeCap, StrokeJoin, StrokeMarker, TextAlign,
+    LayoutGrid, LayoutMode, LetterSpacing, LineHeight, MaskKind, Node, NodeKind, Padding, Paint,
+    PrimaryAlign, SideWeights, Sizing, StrokeAlign, StrokeCap, StrokeJoin, StrokeMarker, TextAlign,
     TextAutoResize, TextCase, TextDecoration, TextStyle, TextVerticalAlign, VectorPath,
 };
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
@@ -345,6 +345,12 @@ pub struct Properties {
     #[serde(default)]
     #[schemars(schema_with = "effects_schema")]
     pub effects: Option<Vec<Effect>>,
+    /// Frames only: layout grids drawn over the content as a design aid,
+    /// bottom first; `[]` removes them. Each is `{"type": "grid", "size":
+    /// 8, "color": "#FF000019"}`, `{"type": "columns", "count": 12,
+    /// "gutter": 20, "margin": 24, "color": "#FF000019"}` or the same with
+    /// `rows`.
+    pub layout_grids: Option<Vec<LayoutGrid>>,
     /// Containers only: hide content outside the box.
     pub clips_content: Option<bool>,
     /// Use the layer as a mask for the siblings above it.
@@ -435,6 +441,7 @@ impl Properties {
             &self.corner_smoothing.map(|value| value.clamp(0.0, 1.0)),
         );
         set(&mut node.effects, &self.effects);
+        set(&mut node.layout_grids, &self.layout_grids);
         set(&mut node.clips_content, &self.clips_content);
         if let Some(mask) = self.mask {
             node.mask = mask.kind();

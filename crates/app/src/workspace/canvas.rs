@@ -1421,10 +1421,6 @@ impl CanvasView {
     /// Shows the gradient handles of `paint` (a layer and the index of one
     /// of its fills) while its paint popover is open in the inspector, or
     /// hides them with `None`. Fills that are not gradients show nothing.
-    #[allow(
-        dead_code,
-        reason = "the workspace forwards the inspector's paint popover to it"
-    )]
     pub fn set_edited_paint(&mut self, paint: Option<EditedPaint>, cx: &mut Context<Self>) {
         if self.edited_paint != paint {
             self.edited_paint = paint;
@@ -1434,7 +1430,6 @@ impl CanvasView {
 
     /// Opens the popover of comment thread `id` at its pin (from the
     /// comments list). The view does not move.
-    #[allow(dead_code, reason = "the workspace's comments list calls it")]
     pub fn open_comment_thread(
         &mut self,
         id: CommentId,

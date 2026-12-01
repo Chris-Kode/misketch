@@ -207,7 +207,7 @@ impl PaintPopover {
             layers: Targets::selection(),
             index: Some(self.index),
             asset: None,
-            mode: None,
+            scale_mode: None,
         });
         self.edits.commit(write, cx);
     }

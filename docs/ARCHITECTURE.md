@@ -93,6 +93,7 @@ The parity rules in DESIGN.md §2 are implemented here, not in the UI.
 
 - `.github/workflows/ci.yml` checks formatting, `cargo check` and `cargo clippy` on every push, on macOS and Linux.
 - `.github/workflows/release.yml` builds the macOS app (Apple Silicon and Intel) on a `v*` tag and publishes a GitHub release with a `.dmg`, an archive of the `.app` for the updater, and checksums.
+- Neither workflow runs on ordinary branch pushes (macOS runner minutes are expensive while the repository is private). A push whose last commit message contains `[ci]` runs the checks; one containing `[package]` runs the release build as a dry run and uploads the packaged app as a workflow artifact without publishing.
 - `misketch-update` asks the GitHub releases API for a newer version, downloads the macOS archive, verifies its checksum, replaces the installed `.app` and offers a restart.
 
 ## Working rules for contributors (people and agents)

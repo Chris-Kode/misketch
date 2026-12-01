@@ -194,7 +194,7 @@ pub struct FillSetImage {
     pub asset: Option<String>,
     /// How the image fills the box: `fill` (cover, default), `fit`, `crop`
     /// or `tile`.
-    pub mode: Option<ImageScaleMode>,
+    pub scale_mode: Option<ImageScaleMode>,
 }
 
 impl Command for FillSetImage {
@@ -222,7 +222,7 @@ impl Command for FillSetImage {
         }
         let paint = Paint::from(PaintKind::Image(ImagePaint {
             asset,
-            mode: self.mode.unwrap_or_default(),
+            mode: self.scale_mode.unwrap_or_default(),
             transform: None,
             scale: 1.0,
             quarter_turns: 0,
@@ -280,8 +280,9 @@ pub struct StrokeSet {
     pub layers: Targets,
     /// The new stroke paints, bottom first. `[]` removes the stroke.
     pub strokes: Vec<PaintInput>,
-    /// Stroke settings to change at the same time. Omit to keep.
-    pub style: Option<StrokeArgs>,
+    /// Stroke settings (weight, alignment, dashes, …) to change at the
+    /// same time, as in layer.set. Omit to keep.
+    pub stroke: Option<StrokeArgs>,
 }
 
 impl Command for StrokeSet {
@@ -296,7 +297,7 @@ impl Command for StrokeSet {
     fn run(self, context: &mut Context) -> Result<(), CommandError> {
         let properties = Properties {
             strokes: Some(self.strokes),
-            stroke: self.style,
+            stroke: self.stroke,
             ..Properties::default()
         };
         set_properties(context, &self.layers, &properties)
