@@ -193,11 +193,16 @@ impl Painter<'_> {
                     !matches!(child.blend_mode, BlendMode::PassThrough | BlendMode::Normal)
                 })
             });
-        let single_primitive = !children
-            && node.kind != NodeKind::Text
-            && paints().count() <= 1
-            && shape.stroke.lines.is_empty()
-            && (shape.stroke.fills.is_empty() || node.fills.iter().all(|paint| !paint.visible));
+        // Opacity can be folded into the paint when exactly one shape is
+        // painted once; overlapping pieces would otherwise show through.
+        let visible =
+            |paints: &[misketch_core::Paint]| paints.iter().filter(|paint| paint.visible).count();
+        let stroke_pieces = usize::from(shape.stroke.outline.is_some())
+            + shape.stroke.lines.len()
+            + shape.stroke.fills.len();
+        let primitives = visible(&node.fills) * usize::from(shape.path.is_some())
+            + visible(&node.strokes) * stroke_pieces;
+        let single_primitive = !children && node.kind != NodeKind::Text && primitives <= 1;
         isolated_blend
             || paint_blends
             || has_effects
