@@ -3170,9 +3170,11 @@ dependencies = [
  "async-channel",
  "gpui-pre",
  "gpui-pre-platform",
+ "imagesize 0.13.0",
  "misketch-core",
  "misketch-editor",
  "misketch-render",
+ "misketch-update",
  "serde_json",
  "unicode-segmentation",
 ]

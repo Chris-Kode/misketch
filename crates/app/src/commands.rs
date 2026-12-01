@@ -1,85 +1,221 @@
-//! The host's own commands: what only the application or a window can do
-//! (quit, open a project, close a window, show the command bar, zoom). They
-//! sit beside the editor's commands in the command bar, the keymap and the
-//! menu bar, and run through the same `RunCommand` action.
+//! The command catalog: every command the person can reach, from the
+//! editor's registry (DESIGN.md §2: one command set) plus the few that only
+//! the shell can do (window chrome, regions, tools, help). The command bar,
+//! the keymap, the menu bar and context menus are all generated from it, and
+//! every entry runs through the same `RunCommand` action.
 //!
-//! App-wide commands run here, from a global action handler, so they work
-//! from any window or with none open. Window commands are handled by the
-//! window's root view, which lets app-wide ids propagate to this handler.
+//! App-wide shell commands run here, from a global action handler, so they
+//! work from any window or with none open.
 
 use std::path::PathBuf;
 
 use gpui::{App, PathPromptOptions, SharedString, Window};
+use misketch_editor::{Category, CommandKind, Editor};
+use serde_json::Value;
 
 use crate::{
-    keymap::{self, RunCommand, Shortcut},
+    keymap::{self, NO_ARGUMENTS, RunCommand, Shortcut},
     seams::CommandInfo,
+    toolbar::Tool,
 };
 
-/// Every host command: id, label, default shortcut.
-const HOST: [(&str, &str, Option<&str>); 29] = [
-    ("app.about", "About misketch", None),
-    ("app.preferences", "Preferences…", Some("cmd-,")),
-    ("app.hide", "Hide misketch", Some("cmd-h")),
-    ("app.hide_others", "Hide others", Some("cmd-alt-h")),
-    ("app.show_all", "Show all", None),
-    ("app.quit", "Quit misketch", Some("cmd-q")),
-    ("file.new_project", "New project…", Some("cmd-n")),
-    ("file.open_project", "Open project…", Some("cmd-o")),
-    ("window.close", "Close window", Some("cmd-w")),
-    ("window.minimize", "Minimize", Some("cmd-m")),
-    ("window.zoom", "Zoom window", None),
-    ("view.command_bar", "Show command bar", Some("cmd-k")),
-    ("view.toggle_panels", "Show or hide panels", Some("cmd-\\")),
+/// Commands only the shell can do: id, label, JSON arguments, shortcut.
+const SHELL: &[(&str, &str, &str, Option<&str>)] = &[
+    ("app.about", "About misketch", NO_ARGUMENTS, None),
+    (
+        "app.preferences",
+        "Preferences…",
+        NO_ARGUMENTS,
+        Some("cmd-,"),
+    ),
+    ("app.hide", "Hide misketch", NO_ARGUMENTS, Some("cmd-h")),
+    (
+        "app.hide_others",
+        "Hide others",
+        NO_ARGUMENTS,
+        Some("cmd-alt-h"),
+    ),
+    ("app.show_all", "Show all", NO_ARGUMENTS, None),
+    ("window.close", "Close window", NO_ARGUMENTS, Some("cmd-w")),
+    ("window.minimize", "Minimize", NO_ARGUMENTS, Some("cmd-m")),
+    ("window.zoom", "Zoom window", NO_ARGUMENTS, None),
     (
         "view.full_screen",
         "Enter or exit full screen",
+        NO_ARGUMENTS,
         Some("cmd-ctrl-f"),
     ),
-    ("view.next_region", "Focus next region", Some("f6")),
+    (
+        "view.next_region",
+        "Focus next region",
+        NO_ARGUMENTS,
+        Some("f6"),
+    ),
     (
         "view.previous_region",
         "Focus previous region",
+        NO_ARGUMENTS,
         Some("shift-f6"),
     ),
-    ("view.zoom_in", "Zoom in", Some("cmd-=")),
-    ("view.zoom_out", "Zoom out", Some("cmd--")),
-    ("view.zoom_reset", "Zoom to 100%", Some("shift-0")),
-    ("view.zoom_fit", "Zoom to fit", Some("shift-1")),
-    ("view.zoom_selection", "Zoom to selection", Some("shift-2")),
-    ("view.stop_following", "Stop following", Some("escape")),
-    ("view.theme_system", "Use system appearance", None),
-    ("view.theme_light", "Use light appearance", None),
-    ("view.theme_dark", "Use dark appearance", None),
-    ("view.share", "Share…", None),
-    ("help.shortcuts", "Keyboard shortcuts", Some("cmd-/")),
-    ("help.docs", "misketch help", None),
-    ("help.report", "Report an issue", None),
+    ("view.share", "Share…", NO_ARGUMENTS, None),
+    (
+        "theme.set",
+        "Use system appearance",
+        r#"{"theme":"system"}"#,
+        None,
+    ),
+    (
+        "theme.set",
+        "Use light appearance",
+        r#"{"theme":"light"}"#,
+        None,
+    ),
+    (
+        "theme.set",
+        "Use dark appearance",
+        r#"{"theme":"dark"}"#,
+        None,
+    ),
+    ("help.shortcuts", "Keyboard shortcuts", NO_ARGUMENTS, None),
+    ("help.docs", "misketch help", NO_ARGUMENTS, None),
+    ("help.report", "Report an issue", NO_ARGUMENTS, None),
 ];
 
-/// The host commands, as the command bar and menu bar list them.
-pub fn host_commands() -> impl Iterator<Item = CommandInfo> {
-    HOST.into_iter().map(|(id, label, shortcut)| CommandInfo {
-        id: id.into(),
-        label: label.into(),
-        shortcut: shortcut.map(SharedString::from),
-        enabled: true,
-    })
+/// Registry commands that need a pointer or a target, not a menu entry.
+const NOT_LISTED: &[&str] = &["layer.nudge", "layer.move_into", "view.follow"];
+
+/// Every command for the person, in a stable order: the editor's registry
+/// first, then the shell's. Commands that need arguments appear once per
+/// default shortcut that supplies them ("Align left", "Align right"), and
+/// queries and presence commands (for the agent) are left out.
+pub fn catalog(editor: &Editor) -> Vec<CommandInfo> {
+    let you = editor.you();
+    let mut entries = Vec::new();
+    for command in editor.commands() {
+        if command.kind == CommandKind::Query
+            || command.category == Category::Presence
+            || NOT_LISTED.contains(&command.id)
+        {
+            continue;
+        }
+        let enabled = editor.is_enabled(you, command.id);
+        if !has_required_arguments(&command.arguments) {
+            // Prefer the shortcut with modifiers (`cmd-=` over `=`).
+            let shortcut = command
+                .shortcuts
+                .iter()
+                .filter(|shortcut| shortcut.arguments == NO_ARGUMENTS)
+                .max_by_key(|shortcut| shortcut.keys.matches('-').count())
+                .map(|shortcut| SharedString::from(shortcut.keys));
+            entries.push(CommandInfo {
+                id: command.id.into(),
+                label: command.label.into(),
+                arguments: NO_ARGUMENTS.into(),
+                shortcut,
+                enabled,
+            });
+        }
+        for shortcut in command
+            .shortcuts
+            .iter()
+            .filter(|shortcut| shortcut.arguments != NO_ARGUMENTS)
+        {
+            entries.push(CommandInfo {
+                id: command.id.into(),
+                label: variant_label(command.label, shortcut.arguments).into(),
+                arguments: shortcut.arguments.into(),
+                shortcut: Some(shortcut.keys.into()),
+                enabled,
+            });
+        }
+    }
+    entries.extend(shell_commands());
+    entries
 }
 
-/// Binds `commands`' default shortcuts.
-pub fn bind_shortcuts(commands: impl IntoIterator<Item = CommandInfo>, cx: &mut App) {
-    let shortcuts: Vec<Shortcut> = commands
-        .into_iter()
-        .filter_map(|command| Some(Shortcut::new(command.shortcut?, command.id)))
+/// The catalog as it stands with no project open (the start screen, the
+/// gallery, the menu bar before a project window opens).
+pub fn blank_catalog() -> Vec<CommandInfo> {
+    catalog(&blank_editor())
+}
+
+fn blank_editor() -> Editor {
+    Editor::new(Default::default(), Default::default())
+}
+
+/// The shell's own commands and the tools, as catalog entries.
+pub fn shell_commands() -> impl Iterator<Item = CommandInfo> {
+    SHELL
+        .iter()
+        .map(|(id, label, arguments, shortcut)| CommandInfo {
+            id: (*id).into(),
+            label: (*label).into(),
+            arguments: (*arguments).into(),
+            shortcut: shortcut.map(SharedString::from),
+            enabled: true,
+        })
+        .chain(Tool::ALL.into_iter().map(|tool| CommandInfo {
+            id: tool.command(),
+            label: format!("{} tool", tool.name()).into(),
+            arguments: NO_ARGUMENTS.into(),
+            shortcut: tool.shortcut().map(SharedString::from),
+            enabled: true,
+        }))
+}
+
+/// Every default key binding: each registry shortcut with its arguments,
+/// then the shell's.
+pub fn shortcuts(editor: &Editor) -> Vec<Shortcut> {
+    let registry = editor.commands().iter().flat_map(|command| {
+        command.shortcuts.iter().map(|shortcut| Shortcut {
+            keys: shortcut.keys.into(),
+            command: RunCommand {
+                id: command.id.into(),
+                arguments: shortcut.arguments.into(),
+            },
+        })
+    });
+    let shell = shell_commands().filter_map(|command| {
+        Some(Shortcut {
+            keys: command.shortcut.clone()?,
+            command: command.action(),
+        })
+    });
+    registry.chain(shell).collect()
+}
+
+fn has_required_arguments(schema: &Value) -> bool {
+    schema
+        .get("required")
+        .and_then(Value::as_array)
+        .is_some_and(|required| !required.is_empty())
+}
+
+/// "Align" with `{"alignment":"left"}` reads "Align left".
+fn variant_label(label: &str, arguments: &str) -> String {
+    let values: Vec<String> = serde_json::from_str::<serde_json::Map<String, Value>>(arguments)
+        .unwrap_or_default()
+        .values()
+        .map(|value| match value {
+            Value::String(text) => text.replace('_', " "),
+            other => other.to_string(),
+        })
         .collect();
-    keymap::bind(&shortcuts, cx);
+    if values.is_empty() {
+        label.to_string()
+    } else {
+        format!("{label} {}", values.join(" "))
+    }
 }
 
-/// Installs the host commands' shortcuts and the global handler for
-/// app-wide commands. Call once at startup.
+/// Binds every default shortcut (the registry's and the shell's; they are
+/// the same for every project), installs the menu bar, and the global
+/// handler for app-wide commands (they work with no project open). Call
+/// once at startup.
 pub fn init(cx: &mut App) {
-    bind_shortcuts(host_commands(), cx);
+    let editor = blank_editor();
+    keymap::bind(&shortcuts(&editor), cx);
+    crate::menu_bar::install(&catalog(&editor), cx);
     cx.on_action(|action: &RunCommand, cx| run_app_command(&action.id, cx));
 }
 
@@ -105,21 +241,23 @@ pub fn run_window_command(id: &str, window: &mut Window, _cx: &mut App) -> bool 
     true
 }
 
-/// Runs an app-wide command. Window views let these propagate to the
-/// global handler; the command bar calls this directly.
+/// Runs an app-wide command: the shell's, and the registry's project and
+/// quit commands when no project window is there to take them (the start
+/// screen, or no window at all).
 pub fn run_app_command(id: &str, cx: &mut App) {
     match id {
         "app.quit" => cx.quit(),
         "app.hide" => cx.hide(),
         "app.hide_others" => cx.hide_other_apps(),
         "app.show_all" => cx.unhide_other_apps(),
-        "file.new_project" => prompt_for_project("Create", open_window, cx),
-        "file.open_project" => prompt_for_project("Open", open_window, cx),
+        "project.new" => prompt_for_project("Create", open_window, cx),
+        "project.open" => prompt_for_project("Open", open_window, cx),
         _ => {}
     }
 }
 
-fn open_window(folder: PathBuf, cx: &mut App) {
+/// Opens `folder` in its own window, or shows why it cannot be opened.
+pub fn open_window(folder: PathBuf, cx: &mut App) {
     if let Err(error) = crate::workspace::open(&folder, cx) {
         crate::workspace::show_error(error.to_string(), cx);
     }
