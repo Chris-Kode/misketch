@@ -13,7 +13,9 @@ use crate::effects::gaussian_blur;
 use crate::geometry::{StrokeClip, max_scale, to_skia_fill_rule, to_skia_path, to_skia_transform};
 use crate::images::ImageCache;
 use crate::paint::{Placement, plus_darker, skia_blend, skia_color, source};
-use crate::scene::{Entry, Scene, Shape, blur_extent, blur_sigma, draws_children, effect_reach};
+use crate::scene::{
+    Entry, Scene, Shape, blur_extent, blur_sigma, drawing_order, draws_children, effect_reach,
+};
 
 /// Pixels being drawn: a pixmap placed at `origin` in device space.
 pub(crate) struct Surface {
@@ -262,6 +264,7 @@ impl Painter<'_> {
                     },
                 );
             }
+            self.draw_color_glyphs(shape, to_device, surface, clip, opacity);
         } else if let Some(path) = &shape.path {
             let rule = to_skia_fill_rule(shape.fill_rule);
             self.paint_with(
@@ -375,6 +378,50 @@ impl Painter<'_> {
         }
     }
 
+    /// Draws emoji and other color glyphs, rasterized for the current scale.
+    fn draw_color_glyphs(
+        &self,
+        shape: &Shape,
+        to_device: Affine,
+        surface: &mut Surface,
+        clip: Option<&Mask>,
+        opacity: f64,
+    ) {
+        let scale = max_scale(to_device);
+        let to_surface = surface.to_surface(to_device);
+        for glyph in &shape.color_glyphs {
+            let Some(image) = glyph.rasterize(scale) else {
+                continue;
+            };
+            let Some(size) = tiny_skia::IntSize::from_wh(image.width, image.height) else {
+                continue;
+            };
+            let Some(pixmap) = Pixmap::from_vec(image.rgba.to_vec(), size) else {
+                continue;
+            };
+            let bounds = image.bounds;
+            let place = to_surface
+                * Affine::translate(bounds.origin().to_vec2())
+                * Affine::scale_non_uniform(
+                    bounds.width() / f64::from(image.width),
+                    bounds.height() / f64::from(image.height),
+                );
+            let paint = PixmapPaint {
+                opacity: opacity.clamp(0.0, 1.0) as f32,
+                quality: tiny_skia::FilterQuality::Bilinear,
+                ..Default::default()
+            };
+            surface.pixmap.draw_pixmap(
+                0,
+                0,
+                pixmap.as_ref(),
+                &paint,
+                to_skia_transform(place),
+                clip,
+            );
+        }
+    }
+
     /// Paints each visible paint of a stack, bottom first, by calling `draw`
     /// with the rasterizer paint and the mask to respect. `draw` must draw
     /// with the transform `placement.to_surface`.
@@ -442,7 +489,7 @@ impl Painter<'_> {
         surface: &mut Surface,
         clip: Option<&Mask>,
     ) {
-        let children = self.document.children(parent);
+        let children = drawing_order(self.document, parent);
         let mask_of = |id: NodeId| {
             self.document
                 .node(id)

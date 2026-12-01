@@ -12,7 +12,7 @@ use tiny_skia::IntRect;
 use crate::draw::{Painter, page_background};
 use crate::geometry::overlaps;
 use crate::images::ImageCache;
-use crate::scene::{Damage, Scene};
+use crate::scene::{Damage, EVERYWHERE, Scene};
 use crate::{Image, Renderer, render_region};
 
 /// Edge length of a tile in device pixels.
@@ -163,27 +163,11 @@ impl Canvas {
             return;
         }
         let mut state = self.shared.lock();
+        state.refresh_fonts();
         let previous = state.snapshot.clone();
         let mut scene = previous.scene.clone();
         let damage = scene.update(&previous.document, document, change);
-        let generation = previous.generation + 1;
-        state.snapshot = Arc::new(Snapshot {
-            document: document.clone(),
-            scene,
-            generation,
-        });
-        for area in &damage {
-            for (key, tile) in state.tiles.iter_mut() {
-                if key.touches(area) {
-                    tile.stale = true;
-                }
-            }
-        }
-        if !state.in_flight.is_empty() {
-            state
-                .damage_log
-                .extend(damage.into_iter().map(|damage| (generation, damage)));
-        }
+        state.replace_snapshot(document.clone(), scene, damage);
         state.plan();
         drop(state);
         self.shared.work.notify_all();
@@ -192,6 +176,7 @@ impl Canvas {
     /// The tiles to paint for `viewport` right now. Never waits.
     pub fn frame(&mut self, viewport: &Viewport) -> Frame {
         let mut state = self.shared.lock();
+        state.refresh_fonts();
         let scale = viewport.device_scale();
         let settled = state.previous_scale == Some(scale);
         state.previous_scale = Some(scale);
@@ -333,6 +318,48 @@ impl State {
         by_distance(&mut visible);
         by_distance(&mut around);
         (visible, around)
+    }
+
+    /// Makes `document` (with its `scene`) the current snapshot and marks
+    /// the tiles showing `damage` for redrawing.
+    fn replace_snapshot(&mut self, document: Document, scene: Scene, damage: Vec<Damage>) {
+        let generation = self.snapshot.generation + 1;
+        self.snapshot = Arc::new(Snapshot {
+            document,
+            scene,
+            generation,
+        });
+        for area in &damage {
+            for (key, tile) in self.tiles.iter_mut() {
+                if key.touches(area) {
+                    tile.stale = true;
+                }
+            }
+        }
+        if !self.in_flight.is_empty() {
+            self.damage_log
+                .extend(damage.into_iter().map(|damage| (generation, damage)));
+        }
+    }
+
+    /// Reshapes all text when fonts were registered since the snapshot was
+    /// made, and redraws everything.
+    fn refresh_fonts(&mut self) {
+        if !self.snapshot.scene.fonts_changed() {
+            return;
+        }
+        let document = self.snapshot.document.clone();
+        let scene = Scene::build(&document, document.root());
+        let damage = document
+            .pages()
+            .iter()
+            .map(|page| Damage {
+                page: *page,
+                area: EVERYWHERE,
+            })
+            .collect();
+        self.replace_snapshot(document, scene, damage);
+        self.plan();
     }
 
     /// Picks the tiles to show for `viewport`, oldest zoom stand-ins first.

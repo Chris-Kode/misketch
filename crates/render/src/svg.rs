@@ -17,7 +17,7 @@ use misketch_core::{
 use crate::draw::{Painter, round_out};
 use crate::geometry::{StrokeClip, rect_path};
 use crate::paint::{Ramp, gradient_space, image_placement, ramp_position, skia_color};
-use crate::scene::{Entry, blur_extent, blur_sigma, draws_children};
+use crate::scene::{Entry, blur_extent, blur_sigma, drawing_order, draws_children};
 
 /// The SVG document for `root`, covering `bounds` (page coordinates) and
 /// sized at the painter's zoom. `None` bounds give an empty one-pixel SVG.
@@ -166,6 +166,7 @@ impl Writer<'_> {
                     Mark::Fill(FillRule::NonZero),
                 );
             }
+            self.write_color_glyphs(out, &shape.color_glyphs);
         } else if !shape.outline.elements().is_empty() {
             self.write_painted(
                 out,
@@ -243,7 +244,7 @@ impl Writer<'_> {
 
     fn write_children(&mut self, out: &mut String, parent: NodeId, to_page: Affine) {
         let document = self.painter.document;
-        let children = document.children(parent);
+        let children = drawing_order(document, parent);
         let mask_of = |id: NodeId| {
             document
                 .node(id)
@@ -378,6 +379,33 @@ impl Writer<'_> {
                     let _ = write!(out, r#"<g mask="url(#{mask})"{blend}>{content}</g>"#);
                 }
             }
+        }
+    }
+
+    /// Emoji and other color glyphs, embedded as images rasterized at
+    /// twice the export scale.
+    fn write_color_glyphs(&mut self, out: &mut String, glyphs: &[misketch_core::text::ColorGlyph]) {
+        let scale = (self.painter.zoom * 2.0).max(1.0);
+        for glyph in glyphs {
+            let Some(image) = glyph.rasterize(scale) else {
+                continue;
+            };
+            let Some(size) = tiny_skia::IntSize::from_wh(image.width, image.height) else {
+                continue;
+            };
+            let Some(pixmap) = tiny_skia::Pixmap::from_vec(image.rgba.to_vec(), size) else {
+                continue;
+            };
+            let png = crate::Image::from_pixmap(pixmap).to_png();
+            let _ = write!(
+                out,
+                r#"<image x="{}" y="{}" width="{}" height="{}" preserveAspectRatio="none" xlink:href="data:image/png;base64,{}"/>"#,
+                number(image.bounds.x0),
+                number(image.bounds.y0),
+                number(image.bounds.width()),
+                number(image.bounds.height()),
+                base64(&png)
+            );
         }
     }
 

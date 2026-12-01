@@ -23,6 +23,9 @@ pub(crate) struct Shape {
     pub fill_rule: FillRule,
     /// Text only: glyph runs with the span whose fills paint them.
     pub runs: Vec<Run>,
+    /// Text only: glyphs with their own colors (emoji), drawn as images on
+    /// top of the runs.
+    pub color_glyphs: Vec<text::ColorGlyph>,
     /// The stroke, ready to draw.
     pub stroke: StrokeGeometry,
     /// What the node paints itself (fills, strokes, markers), excluding
@@ -57,6 +60,8 @@ pub(crate) struct Entry {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Scene {
     entries: imbl::HashMap<NodeId, Entry>,
+    /// The font revision text shapes were made with.
+    fonts: u64,
 }
 
 /// A region of a page that must be drawn again.
@@ -74,7 +79,10 @@ pub(crate) const EVERYWHERE: Rect = Rect::new(-1e300, -1e300, 1e300, 1e300);
 impl Scene {
     /// The geometry of `root` and everything below it.
     pub(crate) fn build(document: &Document, root: NodeId) -> Self {
-        let mut scene = Self::default();
+        let mut scene = Self {
+            fonts: text::fonts::revision(),
+            ..Self::default()
+        };
         let mut order: Vec<NodeId> = std::iter::once(root)
             .chain(document.descendants(root))
             .collect();
@@ -85,6 +93,12 @@ impl Scene {
             scene.refresh_bounds(document, id);
         }
         scene
+    }
+
+    /// Whether fonts were added or removed since text was shaped, so text
+    /// shapes (and everything drawn from them) are out of date.
+    pub(crate) fn fonts_changed(&self) -> bool {
+        self.fonts != text::fonts::revision()
     }
 
     /// The cached geometry of a node.
@@ -277,6 +291,19 @@ impl Scene {
     }
 }
 
+/// A node's children in the order they are drawn, bottom first. Auto
+/// layout containers can draw their first child on top.
+pub(crate) fn drawing_order<'a>(
+    document: &'a Document,
+    id: NodeId,
+) -> std::borrow::Cow<'a, [NodeId]> {
+    let children = document.children(id);
+    match document.node(id) {
+        Some(node) if node.layout.first_on_top => children.iter().rev().copied().collect(),
+        _ => std::borrow::Cow::Borrowed(children),
+    }
+}
+
 /// Whether a node's children are drawn as layers of their own (a boolean's
 /// children only contribute to its outline).
 pub(crate) fn draws_children(node: &Node) -> bool {
@@ -285,8 +312,10 @@ pub(crate) fn draws_children(node: &Node) -> bool {
 
 fn shape_of(document: &Document, id: NodeId, node: &Node) -> Shape {
     let mut runs = Vec::new();
+    let mut color_glyphs = Vec::new();
     let (outline, fill_rule) = if node.kind == NodeKind::Text {
         let layout = text::layout(&node.text, node.size);
+        color_glyphs = layout.color_glyphs.clone();
         let mut outline = BezPath::new();
         for run in &layout.runs {
             outline.extend(run.outline.iter());
@@ -303,12 +332,17 @@ fn shape_of(document: &Document, id: NodeId, node: &Node) -> Shape {
     };
     let stroke = StrokeGeometry::of(node, &outline);
     let path = to_skia_path(&outline);
-    let ink = ink_of(node, &outline, &stroke);
+    let glyph_ink = color_glyphs
+        .iter()
+        .map(|glyph| glyph.bounds)
+        .reduce(|a, b| a.union(b));
+    let ink = union(ink_of(node, &outline, &stroke), glyph_ink);
     Shape {
         outline,
         path,
         fill_rule,
         runs,
+        color_glyphs,
         stroke,
         ink,
     }
