@@ -30,7 +30,7 @@ use crate::{
     },
     icons::Icon,
     inspector::{
-        Edits, Inspection, Section, Shared, TextRange, Write,
+        Edits, Inspection, Section, Selection, Shared, TextRange, Write,
         bind::{Choice, NumberControl, Opt, Property, Toggle},
     },
     theme::{Theme, ThemeStyled, TypeStyle, metrics, radius},
@@ -40,7 +40,8 @@ fn is_text(node: &Node) -> bool {
     node.kind == NodeKind::Text
 }
 
-/// A property of the text layers' style.
+/// A property of the text layers' style. It shows Mixed when the
+/// characters shown (the range being edited, or the whole text) disagree.
 fn style<T: Clone + PartialEq + 'static>(
     edits: &Edits,
     read: impl Fn(&TextStyle) -> T + 'static,
@@ -48,10 +49,15 @@ fn style<T: Clone + PartialEq + 'static>(
 ) -> Property<T> {
     let write = Rc::new(write);
     let range_write = write.clone();
-    let (shown, routed) = (edits.clone(), edits.clone());
+    let read = Rc::new(read);
+    let varied = read.clone();
+    let (shown, varying, routed) = (edits.clone(), edits.clone(), edits.clone());
     Property::new(
         &["text"],
-        move |node| is_text(node).then(|| read(&shown_style(node, shown.text_range()))),
+        move |node| {
+            let styles = shown_styles(node, shown.text_range());
+            (is_text(node) && !styles.is_empty()).then(|| read(&styles[0]))
+        },
         move |node, value| {
             Some(Properties {
                 text_style: write(node, value),
@@ -59,6 +65,13 @@ fn style<T: Clone + PartialEq + 'static>(
             })
         },
     )
+    .varying(move |node| {
+        let styles = shown_styles(node, varying.text_range());
+        matches!(
+            Shared::of(styles.iter().map(|style| varied(style))),
+            Some(Shared::Mixed)
+        )
+    })
     // While text is edited in place, a selected range takes the change.
     .routed(move |node, value| {
         let range = routed
@@ -74,15 +87,69 @@ fn style<T: Clone + PartialEq + 'static>(
     })
 }
 
-/// The style the Text section shows for `node`: the style of the range
-/// being edited in place when it is in this layer (a value that varies
-/// across the range shows the layer's own), else the layer's style.
-fn shown_style(node: &Node, range: Option<TextRange>) -> TextStyle {
-    let base = node.text.style.clone();
-    let Some(range) = range.filter(|range| range.layer == node.id()) else {
-        return base;
+/// The styles the Text section shows for `node`, one per differently
+/// styled run of characters: the runs of the range being edited in place
+/// when it is in this layer, else of the whole text. A caret (an empty
+/// range) shows the style typing there would get. Empty for layers that
+/// are not text.
+fn shown_styles(node: &Node, range: Option<TextRange>) -> Vec<TextStyle> {
+    if !is_text(node) {
+        return Vec::new();
+    }
+    let text = &node.text;
+    let bytes = match range.filter(|range| range.layer == node.id()) {
+        Some(range) => range.bytes(&text.characters),
+        None => 0..text.characters.len(),
     };
-    let style = node.text.style_in(range.bytes(&node.text.characters));
+    if bytes.is_empty() {
+        return vec![caret_style(node, bytes)];
+    }
+    let mut spans: Vec<_> = text
+        .spans
+        .iter()
+        .filter(|span| span.start < bytes.end && span.end > bytes.start)
+        .collect();
+    spans.sort_by_key(|span| span.start);
+    let mut styles: Vec<TextStyle> = Vec::new();
+    let mut add = |style: &TextStyle| {
+        if !styles.contains(style) {
+            styles.push(style.clone());
+        }
+    };
+    // Characters no span covers have the layer's own style.
+    let mut covered = bytes.start;
+    for span in spans {
+        if span.start > covered {
+            add(&text.style);
+        }
+        add(&span.style);
+        covered = covered.max(span.end);
+    }
+    if covered < bytes.end {
+        add(&text.style);
+    }
+    styles
+}
+
+/// `read` of every style shown across `selection` (see [`shown_styles`]).
+fn shown_across<T: PartialEq>(
+    selection: &Selection,
+    range: Option<TextRange>,
+    read: impl Fn(&TextStyle) -> T,
+) -> Option<Shared<T>> {
+    Shared::of(
+        selection
+            .nodes()
+            .iter()
+            .flat_map(|node| shown_styles(node, range))
+            .map(|style| read(&style)),
+    )
+}
+
+/// The style text typed at `caret` (an empty range of bytes) would get.
+fn caret_style(node: &Node, caret: std::ops::Range<usize>) -> TextStyle {
+    let base = node.text.style.clone();
+    let style = node.text.style_in(caret);
     fn pick<T: Clone>(value: &Mixed<T>, fallback: T) -> T {
         match value {
             Mixed::Same(value) => value.clone(),
@@ -450,13 +517,10 @@ impl Section for TextSection {
         }
         self.style.show(inspection);
         let range = self.edits.text_range();
-        self.family = selection.common(|node| Some(shown_style(node, range).font_family));
-        let face = selection.common(|node| {
-            let style = shown_style(node, range);
-            Some(FontFace {
-                weight: style.font_weight,
-                italic: style.italic,
-            })
+        self.family = shown_across(selection, range, |style| style.font_family.clone());
+        let face = shown_across(selection, range, |style| FontFace {
+            weight: style.font_weight,
+            italic: style.italic,
         });
         self.current_face = face.as_ref().and_then(|face| face.same().copied());
         self.show_faces(window, cx);
@@ -680,7 +744,7 @@ impl Render for TextSection {
         });
         PanelSection::new("Text")
             .action(button)
-            .child(style)
+            .children(style)
             .children(typography)
             .child(row([self.auto_resize.element("auto-resize")]))
             .child(row([
