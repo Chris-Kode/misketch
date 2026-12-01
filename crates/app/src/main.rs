@@ -16,6 +16,8 @@ mod keymap;
 mod menu_bar;
 mod placeholder;
 mod seams;
+#[expect(dead_code, reason = "the workspace views are being wired to it")]
+mod session;
 mod start_screen;
 mod theme;
 mod toolbar;

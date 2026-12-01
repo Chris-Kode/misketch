@@ -1,0 +1,442 @@
+//! The [`Editor`]: one document, the actors working on it, and the history
+//! of what each of them did.
+
+use std::collections::{BTreeMap, HashMap};
+
+use misketch_core::{Assets, Document, NodeKind};
+use misketch_render::Renderer;
+use serde_json::Value;
+
+use crate::command::Context;
+use crate::event::Events;
+use crate::registry::{self, Meta};
+use crate::{
+    Actor, ActorId, ActorKind, Clipboard, Command, CommandError, CommandInfo, CommandKind, Event,
+    History, PresenceColor, Role, RunId, RunOutcome, Status, Viewport,
+};
+
+/// A design file being worked on: the document, the actors (the person and
+/// each agent), and one history.
+///
+/// Reading is through accessors. Every change goes through a command, run
+/// typed with [`Editor::run`] or by id with JSON arguments with
+/// [`Editor::run_json`]; both take the same path, so the person and the
+/// agent have the same abilities. After running commands, observers call
+/// [`Editor::drain_events`] to learn what happened.
+///
+/// The editor is headless and synchronous: it never blocks, spawns or does
+/// I/O. Host-only work (dialogs, export, quitting) is queued as
+/// [`crate::HostAction`] events.
+pub struct Editor {
+    state: State,
+    you: ActorId,
+    next_actor: u32,
+    humans_joined: u8,
+}
+
+/// The data commands work on, behind [`Context`].
+pub(crate) struct State {
+    pub(crate) document: Document,
+    pub(crate) actors: BTreeMap<ActorId, Actor>,
+    pub(crate) history: History,
+    pub(crate) clipboards: HashMap<ActorId, Clipboard>,
+    pub(crate) events: Events,
+    pub(crate) assets: Assets,
+    pub(crate) renderer: Renderer,
+}
+
+impl Default for Editor {
+    fn default() -> Self {
+        Self::new(Document::new(), Assets::new())
+    }
+}
+
+impl Editor {
+    /// An editor for `document`, whose images live in `assets` (the
+    /// project's store; pass [`Assets::new`] for a file without images).
+    /// The local person is already in the file as the editor actor named
+    /// `You` (see [`Editor::you`]).
+    pub fn new(document: Document, assets: Assets) -> Self {
+        let mut editor = Self {
+            state: State {
+                document,
+                actors: BTreeMap::new(),
+                history: History::default(),
+                clipboards: HashMap::new(),
+                events: Events::default(),
+                renderer: Renderer::new(assets.clone()),
+                assets,
+            },
+            you: ActorId(0),
+            next_actor: 0,
+            humans_joined: 0,
+        };
+        editor.you = editor.join(ActorKind::Human, "You");
+        editor
+    }
+
+    /// The document as it is now.
+    pub fn document(&self) -> &Document {
+        &self.state.document
+    }
+
+    /// The local person, the first human in the file.
+    pub fn you(&self) -> ActorId {
+        self.you
+    }
+
+    /// The actor with the given id, if it is in the file.
+    pub fn actor(&self, id: ActorId) -> Option<&Actor> {
+        self.state.actors.get(&id)
+    }
+
+    /// Everyone in the file, in join order.
+    pub fn actors(&self) -> impl Iterator<Item = &Actor> {
+        self.state.actors.values()
+    }
+
+    /// The file's history.
+    pub fn history(&self) -> &History {
+        &self.state.history
+    }
+
+    /// Every command, in registration order: the source for the command bar,
+    /// keymap, menus and the agent's tool list.
+    pub fn commands(&self) -> &'static [CommandInfo] {
+        registry::infos()
+    }
+
+    /// Whether the command `id` makes sense for `actor` right now, for
+    /// graying out menu items. False for unknown commands and actors, and
+    /// for file changes by actors who may not edit.
+    pub fn is_enabled(&self, actor: ActorId, id: &str) -> bool {
+        let (Some(actor), Some(command)) = (self.actor(actor), registry::find(id)) else {
+            return false;
+        };
+        (command.meta.kind != CommandKind::Edit || actor.role.can_edit())
+            && (command.is_enabled)(self, actor)
+    }
+
+    /// Runs a command as `actor` and returns its typed result.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the actor is not in the file, may not change it, or the
+    /// command cannot do what was asked. A failed command changes nothing.
+    pub fn run<C: Command>(
+        &mut self,
+        actor: ActorId,
+        command: C,
+    ) -> Result<C::Output, CommandError> {
+        self.execute(actor, Meta::of::<C>(), |context| command.run(context))
+    }
+
+    /// Runs the command `id` as `actor` with JSON arguments (an object, or
+    /// `null` for none) and returns its result as JSON. This is how the
+    /// agent and the command bar run commands.
+    ///
+    /// # Errors
+    ///
+    /// As [`Editor::run`], and also if no command has that id or the
+    /// arguments do not match its schema (unknown fields included).
+    pub fn run_json(
+        &mut self,
+        actor: ActorId,
+        id: &str,
+        arguments: Value,
+    ) -> Result<Value, CommandError> {
+        let command =
+            registry::find(id).ok_or_else(|| CommandError::UnknownCommand(id.to_owned()))?;
+        let arguments = registry::check_arguments(command, arguments)?;
+        let run = command.run;
+        self.execute(actor, command.meta, |context| run(context, arguments))
+    }
+
+    /// Adds an actor to the file as an editor and returns its id. Agents
+    /// always take the agent color; humans take presence colors in join
+    /// order.
+    pub fn join(&mut self, kind: ActorKind, name: impl Into<String>) -> ActorId {
+        let id = ActorId(self.next_actor);
+        self.next_actor += 1;
+        let color = match kind {
+            ActorKind::Agent => PresenceColor::Agent,
+            ActorKind::Human => {
+                self.humans_joined = self.humans_joined.wrapping_add(1);
+                PresenceColor::Human((self.humans_joined - 1) % 6 + 1)
+            }
+        };
+        let page = self.state.document.pages().first().copied();
+        let mut actor = Actor {
+            id,
+            kind,
+            name: name.into(),
+            color,
+            role: Role::Editor,
+            page: page.unwrap_or(self.state.document.root()),
+            selection: Vec::new(),
+            cursor: None,
+            viewport: Viewport::default(),
+            status: Status::Idle,
+            following: None,
+        };
+        if let Some(page) = page {
+            actor.viewport = framed_page(&self.state.document, page, actor.viewport);
+        }
+        self.state.actors.insert(id, actor);
+        self.state.events.push(Event::Actor(id));
+        id
+    }
+
+    /// Removes an actor from the file, stopping its run and gesture. Its
+    /// history entries stay. The local person cannot leave; that is a
+    /// no-op, as is removing an actor that is not in the file.
+    pub fn leave(&mut self, actor: ActorId) {
+        if actor == self.you || self.state.actors.remove(&actor).is_none() {
+            return;
+        }
+        self.state.history.forget_actor(actor);
+        self.state.clipboards.remove(&actor);
+        for other in self.state.actors.values_mut() {
+            if other.following == Some(actor) {
+                other.following = None;
+                self.state.events.push(Event::Actor(other.id));
+            }
+        }
+        self.state.events.push(Event::Actor(actor));
+        self.state.events.push(Event::History);
+    }
+
+    /// Starts a gesture for `actor`: a drag or field scrub that issues the
+    /// same command many times. Until [`Editor::end_gesture`], the actor's
+    /// changes join one history entry. No-op for unknown actors.
+    pub fn begin_gesture(&mut self, actor: ActorId) {
+        if self.state.actors.contains_key(&actor) {
+            self.state.history.begin_gesture(actor);
+        }
+    }
+
+    /// Ends `actor`'s gesture, keeping what it did as one history entry.
+    /// No-op without a gesture.
+    pub fn end_gesture(&mut self, actor: ActorId) {
+        self.state.history.end_gesture(actor);
+    }
+
+    /// Ends `actor`'s gesture and restores the document to how it was when
+    /// the gesture began (`Esc` during a drag). No-op without a gesture.
+    pub fn cancel_gesture(&mut self, actor: ActorId) {
+        let change = self
+            .state
+            .history
+            .cancel_gesture(actor, &mut self.state.document);
+        if !change.is_empty() {
+            self.state.events.push(Event::Document(change));
+            self.state.events.push(Event::History);
+            self.settle();
+        }
+    }
+
+    /// Opens a run for an agent's request: until [`Editor::end_run`], the
+    /// actor's history entries group under `request`, anyone can revert
+    /// them as one step, and its status line follows its work (`reading N
+    /// layers`, `editing`). Ends the actor's previous run if it had one.
+    ///
+    /// Returns `None` for an actor that is not in the file.
+    pub fn begin_run(&mut self, actor: ActorId, request: impl Into<String>) -> Option<RunId> {
+        let run = self
+            .state
+            .actors
+            .contains_key(&actor)
+            .then(|| self.state.history.begin_run(actor, request.into()))?;
+        self.set_status(actor, Status::Editing);
+        self.state.events.push(Event::History);
+        Some(run)
+    }
+
+    /// Ends `actor`'s run. Its status becomes `done · N changes` or
+    /// `stopped`. No-op without a run.
+    pub fn end_run(&mut self, actor: ActorId, outcome: RunOutcome) {
+        let Some(run) = self.state.history.end_run(actor, outcome) else {
+            return;
+        };
+        let status = match outcome {
+            RunOutcome::Done => Status::Done {
+                changes: self.state.history.run_entries(run).count(),
+            },
+            RunOutcome::Stopped => Status::Stopped,
+        };
+        self.set_status(actor, status);
+        self.state.events.push(Event::History);
+    }
+
+    /// Takes every event since the last call, oldest first.
+    pub fn drain_events(&mut self) -> Vec<Event> {
+        self.state.events.drain()
+    }
+
+    fn execute<T>(
+        &mut self,
+        actor: ActorId,
+        meta: Meta,
+        run: impl FnOnce(&mut Context) -> Result<T, CommandError>,
+    ) -> Result<T, CommandError> {
+        let Some(acting) = self.state.actors.get(&actor) else {
+            return Err(CommandError::UnknownActor(actor));
+        };
+        if meta.kind == CommandKind::Edit && !acting.role.can_edit() {
+            return Err(CommandError::NotAllowed {
+                name: acting.name.clone(),
+                role: acting.role,
+            });
+        }
+        let before: Vec<Actor> = self.state.actors.values().cloned().collect();
+
+        let mut context = Context::new(&mut self.state, actor);
+        let result = run(&mut context);
+        let outcome = context.finish();
+
+        let result = match result {
+            Ok(value) => value,
+            Err(error) => {
+                self.state.document.revert(&outcome.change);
+                self.state.actors = before.into_iter().map(|actor| (actor.id, actor)).collect();
+                return Err(error);
+            }
+        };
+        if !outcome.change.is_empty() {
+            self.state
+                .events
+                .push(Event::Document(outcome.change.clone()));
+            if !outcome.history_handled {
+                self.state
+                    .history
+                    .record(actor, meta.id, meta.label, outcome.change.clone());
+                self.state.events.push(Event::History);
+            }
+        }
+        self.show_work(actor, meta.kind, &outcome);
+        self.settle();
+        self.announce_actor_changes(&before);
+        Ok(result)
+    }
+
+    /// Updates an agent's presence to match what it just did: during a run
+    /// its status follows its work, and its cursor travels to what it
+    /// changed (DESIGN.md §7.3, §9).
+    fn show_work(&mut self, actor: ActorId, kind: CommandKind, outcome: &crate::command::Outcome) {
+        let in_run = self.state.history.open_run(actor).is_some();
+        let document = &self.state.document;
+        let Some(acting) = self.state.actors.get_mut(&actor) else {
+            return;
+        };
+        if in_run && kind == CommandKind::Query && !outcome.read.is_empty() {
+            acting.status = Status::Reading {
+                layers: outcome.read.clone(),
+            };
+        }
+        if outcome.change.is_empty() {
+            return;
+        }
+        if in_run {
+            acting.status = Status::Editing;
+        }
+        if acting.kind == ActorKind::Agent {
+            let touched = outcome.change.touched().into_iter().filter(|id| {
+                document.page_of(*id) == Some(acting.page)
+                    && document
+                        .node(*id)
+                        .is_some_and(|node| node.kind != NodeKind::Page)
+            });
+            if let Some(bounds) = touched
+                .map(|id| document.world_bounds(id))
+                .reduce(|union, bounds| union.union(bounds))
+            {
+                acting.cursor = Some(bounds.center());
+            }
+        }
+    }
+
+    /// Keeps actor state consistent with the document: selections only hold
+    /// existing layers on the actor's page, every actor is on an existing
+    /// page, and followers see what the actor they follow sees.
+    fn settle(&mut self) {
+        let document = &self.state.document;
+        let first_page = document.pages().first().copied();
+        for actor in self.state.actors.values_mut() {
+            if document.node(actor.page).map(|node| node.kind) != Some(NodeKind::Page)
+                && let Some(page) = first_page
+            {
+                actor.page = page;
+                actor.viewport = framed_page(document, page, actor.viewport);
+            }
+            actor
+                .selection
+                .retain(|id| document.page_of(*id) == Some(actor.page) && *id != actor.page);
+            if let Status::Reading { layers } = &mut actor.status {
+                layers.retain(|id| document.contains(*id));
+            }
+        }
+        let leaders: Vec<(ActorId, Actor)> = self
+            .state
+            .actors
+            .values()
+            .filter_map(|actor| {
+                let leader = self.state.actors.get(&actor.following?)?;
+                Some((actor.id, leader.clone()))
+            })
+            .collect();
+        for (follower, leader) in leaders {
+            if let Some(follower) = self.state.actors.get_mut(&follower) {
+                follower.page = leader.page;
+                follower.viewport.center = leader.viewport.center;
+                follower.viewport.zoom = leader.viewport.zoom;
+            }
+        }
+    }
+
+    fn announce_actor_changes(&mut self, before: &[Actor]) {
+        for old in before {
+            let Some(new) = self.state.actors.get(&old.id) else {
+                continue;
+            };
+            if new.selection != old.selection {
+                self.state.events.push(Event::Selection(old.id));
+            }
+            let mut without_selection = new.clone();
+            without_selection.selection.clone_from(&old.selection);
+            if without_selection != *old {
+                self.state.events.push(Event::Actor(old.id));
+            }
+        }
+    }
+
+    fn set_status(&mut self, actor: ActorId, status: Status) {
+        if let Some(acting) = self.state.actors.get_mut(&actor)
+            && acting.status != status
+        {
+            acting.status = status;
+            self.state.events.push(Event::Actor(actor));
+        }
+    }
+}
+
+/// `viewport` moved to show the content of `page`, or its origin at 100% if
+/// the page is empty.
+pub(crate) fn framed_page(
+    document: &Document,
+    page: misketch_core::NodeId,
+    viewport: Viewport,
+) -> Viewport {
+    let bounds = document
+        .children(page)
+        .iter()
+        .map(|id| document.world_bounds(*id))
+        .reduce(|union, rect| union.union(rect));
+    match bounds {
+        Some(bounds) => viewport.framing(bounds, 1.0),
+        None => Viewport {
+            center: kurbo::Point::ZERO,
+            zoom: 1.0,
+            size: viewport.size,
+        },
+    }
+}

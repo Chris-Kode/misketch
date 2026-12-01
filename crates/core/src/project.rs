@@ -119,6 +119,21 @@ impl Project {
         Ok(project)
     }
 
+    /// Opens the project in `folder`, or creates one there if the folder is
+    /// missing or empty.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`Project::open`] does for an existing project, and as
+    /// [`Project::create`] does for a folder that has files but no project.
+    pub fn open_or_create(folder: impl Into<PathBuf>) -> Result<Self, ProjectError> {
+        let folder = folder.into();
+        match Self::open(&folder) {
+            Err(ProjectError::NotAProject(_)) => Self::create(folder),
+            opened => opened,
+        }
+    }
+
     /// Opens the project in `folder`.
     ///
     /// A page file that is missing is skipped, so one lost file does not make
