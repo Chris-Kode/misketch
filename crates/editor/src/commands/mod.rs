@@ -10,6 +10,7 @@ mod arrange;
 mod boolean;
 mod canvas;
 mod clipboard;
+mod code;
 mod comment;
 mod component;
 mod create;
@@ -41,6 +42,7 @@ pub use arrange::*;
 pub use boolean::*;
 pub use canvas::*;
 pub use clipboard::*;
+pub use code::*;
 pub use comment::*;
 pub use component::*;
 pub use create::*;
@@ -97,5 +99,6 @@ pub(crate) fn register(registry: &mut Registry) {
     presence::register(registry);
     query::register(registry);
     canvas::register(registry);
+    code::register(registry);
     app::register(registry);
 }
