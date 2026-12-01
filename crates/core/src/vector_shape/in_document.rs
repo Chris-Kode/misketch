@@ -24,7 +24,9 @@ impl Document {
 
     /// What of vector layer `id` is under `point` (page coordinates) within
     /// `tolerance` page pixels: see [`VectorShape::pick`]. `selected` are the
-    /// points whose handles (and their neighbors') are showing.
+    /// points whose handles (and their neighbors') are showing. Picks in the
+    /// layer's own coordinates, so nothing is copied; under a non-uniform
+    /// scale the tolerance is its average.
     pub fn pick_vector(
         &self,
         id: NodeId,
@@ -32,8 +34,13 @@ impl Document {
         tolerance: f64,
         selected: &[PointId],
     ) -> Option<VectorTarget> {
-        self.vector_shape_on_page(id)?
-            .pick(point, tolerance, selected)
+        let shape = self.vector_shape(id)?;
+        let transform = self.world_transform(id);
+        let scale = transform.determinant().abs().sqrt();
+        if scale <= f64::EPSILON {
+            return None;
+        }
+        shape.pick(transform.inverse() * point, tolerance / scale, selected)
     }
 }
 

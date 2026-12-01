@@ -49,6 +49,10 @@ pub struct Document {
     /// by clones and validated against node identity, so edits never need
     /// to invalidate it.
     derived: DerivedGeometry,
+    /// Identifies the current state of the nodes: every applied operation
+    /// moves to a new, never reused step, and `derived` logs which nodes each
+    /// step touched so its caches can update incrementally.
+    step: u64,
     /// Instance layers by the layer they mirror.
     mirrors: Mirrors,
     /// Styles and variables, with the index of the nodes using them.
@@ -70,6 +74,7 @@ impl Document {
             root,
             next_id: 1,
             derived: DerivedGeometry::default(),
+            step: crate::derived::new_step(),
             mirrors: Mirrors::default(),
             library: Library::default(),
         };
@@ -152,6 +157,7 @@ impl Document {
             root,
             next_id,
             derived: DerivedGeometry::default(),
+            step: crate::derived::new_step(),
             mirrors,
             library,
         })
@@ -321,10 +327,9 @@ impl Document {
         &self.derived
     }
 
-    /// A marker of the current state of every node, for caches that depend
-    /// on the whole tree.
-    pub(crate) fn version(&self) -> DocumentVersion {
-        DocumentVersion(self.nodes.clone())
+    /// The current step: equal steps mean identical nodes. See `step`.
+    pub(crate) fn step(&self) -> u64 {
+        self.step
     }
 
     fn node_mut(&mut self, id: NodeId) -> Option<&mut Node> {
@@ -458,19 +463,6 @@ impl Document {
                 Some(applied)
             }
         }
-    }
-}
-
-/// The state of a document's nodes at one moment, from
-/// [`Document::version`]. Holding it keeps that state alive, so any later
-/// edit copies the node map and the two can no longer compare equal.
-#[derive(Clone)]
-pub(crate) struct DocumentVersion(HashMap<NodeId, Arc<Node>>);
-
-impl DocumentVersion {
-    /// Whether `document`'s nodes are exactly those of this version.
-    pub(crate) fn is_current(&self, document: &Document) -> bool {
-        self.0.ptr_eq(&document.nodes)
     }
 }
 
@@ -923,6 +915,17 @@ impl Edit<'_> {
         self.inverse_origins.resize(self.inverse.len(), self.origin);
         match applied {
             Some(applied) => {
+                if let Some(id) = applied.node_id() {
+                    let new_parent = match &applied {
+                        Op::Insert { parent, .. } | Op::Move { parent, .. } => Some(*parent),
+                        _ => None,
+                    };
+                    let touched = [Some(id), old_parent, new_parent];
+                    let document = &mut *self.document;
+                    document.step = document
+                        .derived
+                        .record_step(document.step, touched.into_iter().flatten());
+                }
                 self.touches
                     .extend(Touch::new(&applied, old_parent, self.origin));
                 self.pending
