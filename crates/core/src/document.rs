@@ -7,12 +7,14 @@ use kurbo::{Affine, Rect};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::component::{self, Mirrors};
 use crate::derived::DerivedGeometry;
-use crate::layout::{self, Touch};
+use crate::layout;
 use crate::library::resolve::{self, Pending};
 use crate::library::{
     CollectionId, Library, Style, StyleId, Variable, VariableCollection, VariableId,
 };
+use crate::touch::{Origin, Touch};
 use crate::{Node, NodeId, NodeKind, NodePatch};
 
 /// Why a set of nodes could not be assembled into a [`Document`].
@@ -43,11 +45,14 @@ pub struct Document {
     nodes: HashMap<NodeId, Arc<Node>>,
     root: NodeId,
     next_id: u64,
-    pub(crate) library: Library,
     /// Outlines, bounds and hit-testing indexes derived from `nodes`. Shared
     /// by clones and validated against node identity, so edits never need
     /// to invalidate it.
     derived: DerivedGeometry,
+    /// Instance layers by the layer they mirror.
+    mirrors: Mirrors,
+    /// Styles and variables, with the index of the nodes using them.
+    pub(crate) library: Library,
 }
 
 impl Default for Document {
@@ -64,8 +69,9 @@ impl Document {
             nodes: HashMap::new(),
             root,
             next_id: 1,
-            library: Library::default(),
             derived: DerivedGeometry::default(),
+            mirrors: Mirrors::default(),
+            library: Library::default(),
         };
         let mut root_node = Node::new(NodeKind::Document);
         root_node.id = root;
@@ -135,16 +141,19 @@ impl Document {
             .into_iter()
             .filter_map(|id| Some((id, Arc::new(loaded.remove(&id)?))))
             .collect();
+        let mut mirrors = Mirrors::default();
         let mut library = Library::default();
         for node in nodes.values() {
+            mirrors.add(node);
             library.reindex(None, Some(node));
         }
         Ok(Self {
             nodes,
             root,
             next_id,
-            library,
             derived: DerivedGeometry::default(),
+            mirrors,
+            library,
         })
     }
 
@@ -260,8 +269,11 @@ impl Document {
             document: self,
             ops: Vec::new(),
             inverse: Vec::new(),
+            inverse_origins: Vec::new(),
             touches: Vec::new(),
             pending: Pending::default(),
+            origin: Origin::User,
+            replaying: false,
         }
     }
 
@@ -271,24 +283,31 @@ impl Document {
     /// gone, a move would create a cycle) are skipped, so replaying history
     /// after someone else's edits never fails.
     pub fn apply(&mut self, ops: &[Op]) -> Change {
-        let mut edit = self.edit();
-        for op in ops {
-            match op {
-                // Values derived from the library are recomputed against
-                // the library as it is now, not copied (see `Op::Resolve`).
-                Op::Resolve { id, .. } => edit.pending.rederive(*id),
-                _ => {
-                    edit.record(op.clone());
-                }
-            }
-        }
-        edit.finish()
+        self.replay(ops, &[])
     }
 
     /// Undoes a change and returns the change that did so; reverting *that*
     /// redoes the original. Parts that no longer apply are skipped.
     pub fn revert(&mut self, change: &Change) -> Change {
-        self.apply(&change.inverse)
+        self.replay(&change.inverse, &change.inverse_origins)
+    }
+
+    /// Applies `ops`, each recorded with the origin at the same index in
+    /// `origins` ([`Origin::User`] where missing).
+    fn replay(&mut self, ops: &[Op], origins: &[Origin]) -> Change {
+        let mut edit = self.edit();
+        edit.replaying = true;
+        for (index, op) in ops.iter().enumerate() {
+            edit.origin = origins.get(index).copied().unwrap_or_default();
+            edit.record(op.clone());
+        }
+        edit.origin = Origin::User;
+        edit.finish()
+    }
+
+    /// The layers that mirror `id`, in id order.
+    pub(crate) fn mirrors_of(&self, id: NodeId) -> Vec<NodeId> {
+        self.mirrors.of(id)
     }
 
     /// The shared allocation holding a node. Its address identifies this
@@ -334,6 +353,7 @@ impl Document {
                 node.parent = Some(*parent);
                 node.children.clear();
                 self.next_id = self.next_id.max(id.0 + 1);
+                self.mirrors.add(&node);
                 self.library.reindex(None, Some(&node));
                 self.nodes.insert(id, Arc::new((*node).clone()));
                 inverse.push(Op::Remove { id });
@@ -357,6 +377,7 @@ impl Document {
                     };
                     let mut node = Arc::unwrap_or_clone(node);
                     node.children.clear();
+                    self.mirrors.remove(&node);
                     self.library.reindex(Some(&node), None);
                     let Some(parent) = node.parent else { continue };
                     let Some(siblings) = self.node_mut(parent).map(|parent| &mut parent.children)
@@ -403,25 +424,28 @@ impl Document {
                 Some(Op::Move { id, parent, index })
             }
             Op::Patch { id, patch } => {
-                let (forward, backward) = self.patch_node(*id, patch)?;
+                let before = self.node(*id)?;
+                let mut after = before.clone();
+                after.apply(patch);
+                let forward = before.diff(&after);
+                if forward.is_empty() {
+                    return None;
+                }
+                let backward = after.diff(before);
+                let before = before.clone();
+                if forward.source.is_some() {
+                    self.mirrors.remove(&before);
+                    self.mirrors.add(&after);
+                }
+                self.library.reindex(Some(&before), Some(&after));
+                self.nodes.insert(*id, Arc::new(after));
                 inverse.push(Op::Patch {
                     id: *id,
-                    patch: backward,
+                    patch: Box::new(backward),
                 });
                 Some(Op::Patch {
                     id: *id,
-                    patch: forward,
-                })
-            }
-            Op::Resolve { id, patch } => {
-                let (forward, backward) = self.patch_node(*id, patch)?;
-                inverse.push(Op::Resolve {
-                    id: *id,
-                    patch: backward,
-                });
-                Some(Op::Resolve {
-                    id: *id,
-                    patch: forward,
+                    patch: Box::new(forward),
                 })
             }
             Op::Style { .. }
@@ -434,27 +458,6 @@ impl Document {
                 Some(applied)
             }
         }
-    }
-
-    /// Assigns `patch` to a node and returns the forward and backward
-    /// patches of what actually changed.
-    fn patch_node(
-        &mut self,
-        id: NodeId,
-        patch: &NodePatch,
-    ) -> Option<(Box<NodePatch>, Box<NodePatch>)> {
-        let before = self.node(id)?;
-        let mut after = before.clone();
-        after.apply(patch);
-        let forward = before.diff(&after);
-        if forward.is_empty() {
-            return None;
-        }
-        let backward = after.diff(before);
-        let before = before.clone();
-        self.library.reindex(Some(&before), Some(&after));
-        self.nodes.insert(id, Arc::new(after));
-        Some((Box::new(forward), Box::new(backward)))
     }
 }
 
@@ -507,17 +510,6 @@ pub enum Op {
         /// The values to assign.
         patch: Box<NodePatch>,
     },
-    /// Assigns the values a node gets from the styles and variables it
-    /// uses, after one of them changed. Recorded like a patch, but replaying
-    /// it (undo, redo) recomputes the values from the library as it is then
-    /// instead of copying them, so undoing a style change does not overwrite
-    /// a node that was detached from the style in the meantime.
-    Resolve {
-        /// The node to change.
-        id: NodeId,
-        /// The values to assign.
-        patch: Box<NodePatch>,
-    },
     /// Creates, replaces or (with `None`) deletes a style.
     Style {
         /// The style.
@@ -557,10 +549,7 @@ impl Op {
     pub fn node_id(&self) -> Option<NodeId> {
         match self {
             Op::Insert { node, .. } => Some(node.id),
-            Op::Remove { id }
-            | Op::Move { id, .. }
-            | Op::Patch { id, .. }
-            | Op::Resolve { id, .. } => Some(*id),
+            Op::Remove { id } | Op::Move { id, .. } | Op::Patch { id, .. } => Some(*id),
             Op::Style { .. }
             | Op::StyleOrder { .. }
             | Op::Collection { .. }
@@ -575,6 +564,10 @@ impl Op {
 pub struct Change {
     ops: Vec<Op>,
     inverse: Vec<Op>,
+    /// Why each inverse operation's original was recorded, so replaying the
+    /// inverse can tell edits from what settling derived from them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    inverse_origins: Vec<Origin>,
 }
 
 impl Change {
@@ -602,9 +595,15 @@ impl Change {
 
     /// Appends a change that happened right after this one, so both revert
     /// as a single step.
-    pub fn extend(&mut self, later: Change) {
+    pub fn extend(&mut self, mut later: Change) {
+        self.inverse_origins
+            .resize(self.inverse.len(), Origin::User);
+        later
+            .inverse_origins
+            .resize(later.inverse.len(), Origin::User);
         self.ops.extend(later.ops);
         self.inverse.splice(0..0, later.inverse);
+        self.inverse_origins.splice(0..0, later.inverse_origins);
     }
 }
 
@@ -617,11 +616,16 @@ pub struct Edit<'a> {
     document: &'a mut Document,
     ops: Vec<Op>,
     inverse: Vec<Op>,
+    inverse_origins: Vec<Origin>,
     /// What the recorded operations touched, for settling derived layout.
     touches: Vec<Touch>,
-    /// What the recorded operations changed, for re-resolving styles and
-    /// variables.
+    /// What the recorded operations changed, for detaching and re-resolving
+    /// styles and variables.
     pending: Pending,
+    /// Why operations are being recorded right now.
+    origin: Origin,
+    /// The edit replays recorded history ([`Document::apply`]).
+    replaying: bool,
 }
 
 impl Deref for Edit<'_> {
@@ -636,7 +640,24 @@ impl Edit<'_> {
     /// Adds `node` under `parent` at `index` (clamped to the end) and returns
     /// its new id. The node's own id and children are ignored. Returns `None`
     /// if `parent` does not exist.
-    pub fn insert(&mut self, mut node: Node, parent: NodeId, index: usize) -> Option<NodeId> {
+    ///
+    /// The layers of an instance are fixed by its main component, so
+    /// inserting inside an instance does nothing and returns `None`.
+    pub fn insert(&mut self, node: Node, parent: NodeId, index: usize) -> Option<NodeId> {
+        if self.instance_of(parent).is_some() {
+            return None;
+        }
+        self.insert_unchecked(node, parent, index)
+    }
+
+    /// [`Edit::insert`] without the instance check, for keeping instances in
+    /// step with their main components.
+    pub(crate) fn insert_unchecked(
+        &mut self,
+        mut node: Node,
+        parent: NodeId,
+        index: usize,
+    ) -> Option<NodeId> {
         let id = NodeId(self.document.next_id);
         node.id = id;
         self.record(Op::Insert {
@@ -663,9 +684,24 @@ impl Edit<'_> {
         parent: NodeId,
         index: usize,
     ) -> Option<NodeId> {
-        let copy = self.insert(source.node(id)?.clone(), parent, index)?;
+        if self.instance_of(parent).is_some() {
+            return None;
+        }
+        let copy = self.copy_verbatim(source, id, parent, index)?;
+        component::unlink_copy(self, source, id, copy);
+        Some(copy)
+    }
+
+    fn copy_verbatim(
+        &mut self,
+        source: &Document,
+        id: NodeId,
+        parent: NodeId,
+        index: usize,
+    ) -> Option<NodeId> {
+        let copy = self.insert_unchecked(source.node(id)?.clone(), parent, index)?;
         for child in source.children(id) {
-            self.copy_from(source, *child, copy, usize::MAX);
+            self.copy_verbatim(source, *child, copy, usize::MAX);
         }
         Some(copy)
     }
@@ -689,16 +725,61 @@ impl Edit<'_> {
         });
     }
 
-    /// Removes a node and everything below it. The root cannot be removed.
+    /// Removes a node and everything below it. The root cannot be removed,
+    /// and neither can a layer inside an instance (hide it instead); a whole
+    /// instance can.
     pub fn remove(&mut self, id: NodeId) {
+        if self
+            .parent(id)
+            .and_then(|parent| self.instance_of(parent))
+            .is_none()
+        {
+            self.remove_unchecked(id);
+        }
+    }
+
+    /// [`Edit::remove`] without the instance check.
+    pub(crate) fn remove_unchecked(&mut self, id: NodeId) {
         self.record(Op::Remove { id });
     }
 
     /// Moves a node, with everything below it, under `parent` at `index`
     /// (its position once the node has left its old place; clamped to the
-    /// end). Does nothing if that would put a node inside itself.
+    /// end). Does nothing if that would put a node inside itself, or move a
+    /// layer into, out of or within an instance.
     pub fn move_to(&mut self, id: NodeId, parent: NodeId, index: usize) {
+        let locked = |edit: &Self, id: Option<NodeId>| id.and_then(|id| edit.instance_of(id));
+        if locked(self, self.parent(id)).is_none() && locked(self, Some(parent)).is_none() {
+            self.move_unchecked(id, parent, index);
+        }
+    }
+
+    /// [`Edit::move_to`] without the instance check.
+    pub(crate) fn move_unchecked(&mut self, id: NodeId, parent: NodeId, index: usize) {
         self.record(Op::Move { id, parent, index });
+    }
+
+    /// Records the operations made inside `steps` with `origin`, then
+    /// restores the previous origin.
+    pub(crate) fn with_origin<T>(
+        &mut self,
+        origin: Origin,
+        steps: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let previous = std::mem::replace(&mut self.origin, origin);
+        let result = steps(self);
+        self.origin = previous;
+        result
+    }
+
+    /// Whether this edit replays recorded history.
+    pub(crate) fn is_replaying(&self) -> bool {
+        self.replaying
+    }
+
+    /// Takes what the operations recorded so far touched.
+    pub(crate) fn take_touches(&mut self) -> Vec<Touch> {
+        std::mem::take(&mut self.touches)
     }
 
     /// Ends the edit and returns the record of what changed.
@@ -717,27 +798,41 @@ impl Edit<'_> {
         // replay meets a document that others have changed since does settling
         // add operations, and those are recorded in the replayed change, so
         // reverting *that* stays exact as well.
-        // Styles and variables resolve first: their values can change sizes,
-        // gaps and text, which layout then settles.
-        let pending = std::mem::take(&mut self.pending);
-        resolve::resolve(&mut self, pending);
-        self.pending = Pending::default();
-        let touches = std::mem::take(&mut self.touches);
+        //
+        // The steps run in this order because each feeds the next:
+        // 1. Detaching: a direct edit of a styled or bound property drops the
+        //    style or binding as part of the user's own edit, before
+        //    component sync, so that the drop is mirrored from a main
+        //    component into its instances, and on an instance layer is
+        //    recorded as an override like the edit itself.
+        // 2. Component sync: structure and properties of main components,
+        //    including style references, bindings and modes, reach their
+        //    instances. Sync never copies a property an instance layer
+        //    derives from its own style or variable.
+        // 3. Library resolution: every node whose styles, variables, modes or
+        //    place in the tree changed, main component layers and instance
+        //    layers alike, takes its values from the library in its own
+        //    context (an instance under a `Dark` frame resolves in `Dark`).
+        //    Running after sync means instances resolve the references they
+        //    just received; resolution writes no override and is never
+        //    mirrored, so nothing is applied twice.
+        // 4. Layout settling: resolved sizes, gaps, paddings and text change
+        //    boxes, so layout runs last over everything the steps touched.
+        if !self.replaying {
+            resolve::detach_changed(&mut self);
+        }
+        let mut touches = std::mem::take(&mut self.touches);
+        component::sync(&mut self, &touches);
+        resolve::resolve(&mut self);
+        touches.extend(self.take_touches());
         layout::settle(&mut self, touches);
         self.inverse.reverse();
+        self.inverse_origins.reverse();
         Change {
             ops: self.ops,
             inverse: self.inverse,
+            inverse_origins: self.inverse_origins,
         }
-    }
-
-    /// Assigns values a node derives from the library (see
-    /// [`Op::Resolve`]).
-    pub(crate) fn record_resolved(&mut self, id: NodeId, patch: NodePatch) {
-        self.record(Op::Resolve {
-            id,
-            patch: Box::new(patch),
-        });
     }
 
     /// A fresh id for a node, style, collection, mode or variable.
@@ -747,12 +842,35 @@ impl Edit<'_> {
         id
     }
 
+    /// What the operations recorded so far changed in ways that matter to
+    /// styles and variables.
+    pub(crate) fn pending(&self) -> &Pending {
+        &self.pending
+    }
+
+    /// Takes [`Edit::pending`].
+    pub(crate) fn take_pending(&mut self) -> Pending {
+        std::mem::take(&mut self.pending)
+    }
+
     pub(crate) fn record(&mut self, op: Op) -> bool {
         let old_parent = op.node_id().and_then(|id| self.document.parent(id));
-        match self.document.apply_op(&op, &mut self.inverse) {
+        let mut discarded = Vec::new();
+        // Copies from main components and values resolved from a changed
+        // library are recomputed on replay from what caused them, so their
+        // inverse is not kept.
+        let inverse = match (&op, self.origin) {
+            (Op::Patch { .. }, Origin::Propagated | Origin::Resolved) => &mut discarded,
+            _ => &mut self.inverse,
+        };
+        let applied = self.document.apply_op(&op, inverse);
+        self.inverse_origins.resize(self.inverse.len(), self.origin);
+        match applied {
             Some(applied) => {
-                self.touches.push(Touch::new(&applied, old_parent));
-                self.pending.note(&applied, self.inverse.last());
+                self.touches
+                    .extend(Touch::new(&applied, old_parent, self.origin));
+                self.pending
+                    .note(&applied, self.inverse.last(), self.origin);
                 self.ops.push(applied);
                 true
             }

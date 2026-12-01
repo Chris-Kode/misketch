@@ -311,6 +311,19 @@ impl Library {
     }
 }
 
+/// Whether `node` takes the value of `field` from a style or variable of its
+/// own, so that it resolves in its own context rather than copying another
+/// layer's value.
+pub(crate) fn derives(node: &Node, field: &str) -> bool {
+    StyleSlot::ALL
+        .iter()
+        .any(|slot| slot.value_field() == field && slot.of(node).is_some())
+        || node
+            .bindings
+            .keys()
+            .any(|property| property.field() == field)
+}
+
 fn update_index<K: Copy + Ord + Hash>(
     index: &mut imbl::HashMap<K, imbl::HashSet<NodeId>>,
     node: NodeId,
