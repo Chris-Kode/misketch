@@ -7,11 +7,13 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use kurbo::{BezPath, Rect};
+use misketch_core::shape::StrokeGeometry;
 use misketch_core::{
-    Change, Document, Effect, FillRule, Node, NodeId, NodeKind, Op, PaintKind, shape, text,
+    Change, Document, Effect, FillRule, Node, NodeId, NodeKind, Op, PaintKind, StrokeJoin, shape,
+    text,
 };
 
-use crate::geometry::{StrokeGeometry, to_skia_path, union};
+use crate::geometry::{to_skia_path, union};
 use crate::grid::{ChildGrid, LARGE};
 
 /// A node's drawable geometry in its local coordinates.
@@ -33,6 +35,8 @@ pub(crate) struct Shape {
     pub color_glyphs: Vec<text::ColorGlyph>,
     /// The stroke, ready to draw.
     pub stroke: StrokeGeometry,
+    /// The path the stroke strokes, for the rasterizer.
+    pub stroke_path: Option<tiny_skia::Path>,
     /// What the node paints itself (fills, strokes, markers), excluding
     /// children and effects. `None` when it paints nothing.
     pub ink: Option<Rect>,
@@ -571,7 +575,16 @@ fn shape_of(document: &Document, id: NodeId, node: &Node) -> Shape {
             .collect();
         (outline, regions)
     };
-    let stroke = StrokeGeometry::of(node, &outline);
+    // Strokes without a visible paint draw nothing and reach nowhere.
+    let stroke = if node.strokes.iter().any(|paint| paint.visible) {
+        shape::stroke_geometry(document, id)
+    } else {
+        StrokeGeometry::default()
+    };
+    let stroke_path = stroke
+        .outline
+        .as_ref()
+        .and_then(|outline| to_skia_path(&outline.path));
     let path = to_skia_path(&outline);
     let glyph_ink = color_glyphs
         .iter()
@@ -585,6 +598,7 @@ fn shape_of(document: &Document, id: NodeId, node: &Node) -> Shape {
         runs,
         color_glyphs,
         stroke,
+        stroke_path,
         ink,
     }
 }
@@ -592,19 +606,58 @@ fn shape_of(document: &Document, id: NodeId, node: &Node) -> Shape {
 /// The area a node paints itself, in local coordinates.
 fn ink_of(node: &Node, outline: &BezPath, stroke: &StrokeGeometry) -> Option<Rect> {
     use kurbo::Shape as _;
-    if outline.elements().is_empty() {
-        return None;
-    }
     let has_fill = node.fills.iter().any(|paint| paint.visible);
-    if !has_fill && stroke.is_empty() {
-        // Masks and shadows still need the silhouette.
-        if node.mask.is_none() && !node.effects.iter().any(Effect::is_visible) {
-            return None;
-        }
+    // Masks and shadows need the silhouette even without paints.
+    let silhouette = has_fill || node.mask.is_some() || node.effects.iter().any(Effect::is_visible);
+    let fill = (silhouette && !outline.elements().is_empty()).then(|| outline.bounding_box());
+    union(fill, stroke_ink(node, stroke))
+}
+
+/// The area a stroke covers, in local coordinates: its outline widened by
+/// half the stroke width (allowing for miter joins and square caps), plus
+/// rings and arrowheads.
+fn stroke_ink(node: &Node, stroke: &StrokeGeometry) -> Option<Rect> {
+    use kurbo::Shape as _;
+    let style = &node.stroke;
+    let miter = match style.join {
+        StrokeJoin::Miter => style.miter_limit.max(1.0),
+        _ => 1.0,
+    };
+    let outline = stroke.outline.as_ref().and_then(|outline| {
+        let reach = outline.width / 2.0 * miter * std::f64::consts::SQRT_2;
+        (!outline.path.elements().is_empty())
+            .then(|| outline.path.bounding_box().inflate(reach, reach))
+    });
+    let fills = stroke
+        .fills
+        .iter()
+        .map(|fill| fill.bounding_box())
+        .reduce(|a, b| a.union(b));
+    let reach = style.weight.max(0.0) * miter * std::f64::consts::SQRT_2;
+    let lines = stroke
+        .lines
+        .iter()
+        .map(|line| line.bounding_box().inflate(reach, reach))
+        .reduce(|a, b| a.union(b));
+    union(union(outline, fills), lines)
+}
+
+/// How far the stroke of a box reaches outside it, in local pixels.
+fn box_stroke_reach(node: &Node) -> f64 {
+    if !node.strokes.iter().any(|paint| paint.visible) {
+        return 0.0;
     }
-    let area = outline.bounding_box();
-    let reach = StrokeGeometry::reach(node);
-    Some(area.inflate(reach, reach))
+    let style = &node.stroke;
+    let weight = match style.side_weights {
+        Some(sides) => sides.top.max(sides.right).max(sides.bottom).max(sides.left),
+        None => style.weight,
+    }
+    .max(0.0);
+    let miter = match style.join {
+        StrokeJoin::Miter => style.miter_limit.max(1.0),
+        _ => 1.0,
+    };
+    weight * miter * std::f64::consts::SQRT_2
 }
 
 /// How far a node's effects reach outside what it paints, in local pixels,
@@ -707,7 +760,7 @@ fn edge_damage(before: &Node, after: &Node) -> Option<Vec<Rect>> {
         Some(sides) => sides.top.max(sides.right).max(sides.bottom).max(sides.left),
         None => node.stroke.weight,
     };
-    let reach = StrokeGeometry::reach(before).max(StrokeGeometry::reach(after))
+    let reach = box_stroke_reach(before).max(box_stroke_reach(after))
         + weight(before).max(weight(after)).max(0.0)
         + 1.0;
     let radius = before

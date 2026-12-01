@@ -13,13 +13,14 @@ use misketch_core::{
 use tiny_skia::{IntRect, Mask, MaskType, Pixmap, PixmapPaint, Transform};
 
 use crate::effects::gaussian_blur;
-use crate::geometry::{StrokeClip, max_scale, to_skia_fill_rule, to_skia_path, to_skia_transform};
+use crate::geometry::{max_scale, to_skia_fill_rule, to_skia_path, to_skia_transform};
 use crate::images::ImageCache;
 use crate::paint::{Placement, plus_darker, skia_blend, skia_color, source};
 use crate::scene::{
     Entry, Region, Scene, Shape, blur_extent, blur_sigma, drawing_order, draws_children,
     effect_reach,
 };
+use misketch_core::shape::StrokeClip;
 
 /// Pixels being drawn: a pixmap placed at `origin` in device space.
 pub(crate) struct Surface {
@@ -411,12 +412,13 @@ impl Painter<'_> {
         opacity: f64,
     ) {
         let geometry = &shape.stroke;
-        if geometry.is_empty() {
+        if geometry.outline.is_none() && geometry.fills.is_empty() && geometry.lines.is_empty() {
             return;
         }
         let transform = to_skia_transform(placement.to_surface);
         let style = &node.stroke;
-        if let (Some((width, kind)), Some(path)) = (geometry.outline, &shape.path) {
+        if let (Some(outline), Some(path)) = (&geometry.outline, &shape.stroke_path) {
+            let (width, kind) = (outline.width, outline.clip);
             let stroke = skia_stroke(style, width, true);
             let limited = match kind {
                 StrokeClip::None => None,
