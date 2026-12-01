@@ -7,8 +7,10 @@
 
 mod app;
 mod arrange;
+mod boolean;
 mod canvas;
 mod clipboard;
+mod component;
 mod create;
 mod effect;
 mod export;
@@ -29,8 +31,10 @@ mod view;
 
 pub use app::*;
 pub use arrange::*;
+pub use boolean::*;
 pub use canvas::*;
 pub use clipboard::*;
+pub use component::*;
 pub use create::*;
 pub use effect::*;
 pub use export::*;
@@ -59,8 +63,10 @@ pub(crate) fn register(registry: &mut Registry) {
     arrange::register(registry);
     properties::register(registry);
     paint::register(registry);
+    boolean::register(registry);
     effect::register(registry);
     layout::register(registry);
+    component::register(registry);
     text::register(registry);
     export::register(registry);
     clipboard::register(registry);

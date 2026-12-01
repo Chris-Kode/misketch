@@ -593,6 +593,25 @@ impl Change {
         self.ops.iter().any(|op| op.node_id().is_none())
     }
 
+    /// Shrinks the change without changing what it does or how it reverts:
+    /// each run of consecutive property patches (with the same origin)
+    /// becomes one patch per node, later values winning. A drag recorded as
+    /// hundreds of patches per layer keeps one per layer.
+    ///
+    /// Applying or reverting the compacted change leads to the same
+    /// document; only the order in which patches to different nodes of one
+    /// run are replayed changes, which settling makes irrelevant.
+    pub fn compact(&mut self) {
+        self.inverse_origins
+            .resize(self.inverse.len(), Origin::User);
+        let ops = std::mem::take(&mut self.ops);
+        let origins = vec![Origin::User; ops.len()];
+        self.ops = merge_patch_runs(ops, origins).0;
+        let inverse = std::mem::take(&mut self.inverse);
+        let origins = std::mem::take(&mut self.inverse_origins);
+        (self.inverse, self.inverse_origins) = merge_patch_runs(inverse, origins);
+    }
+
     /// Appends a change that happened right after this one, so both revert
     /// as a single step.
     pub fn extend(&mut self, mut later: Change) {
@@ -605,6 +624,43 @@ impl Change {
         self.inverse.splice(0..0, later.inverse);
         self.inverse_origins.splice(0..0, later.inverse_origins);
     }
+}
+
+/// Merges each run of consecutive [`Op::Patch`]es sharing an origin into
+/// one patch per node, in order of first appearance. `origins` has one entry
+/// per operation; the result keeps that pairing.
+fn merge_patch_runs(ops: Vec<Op>, origins: Vec<Origin>) -> (Vec<Op>, Vec<Origin>) {
+    let mut merged: Vec<Op> = Vec::with_capacity(ops.len());
+    let mut merged_origins: Vec<Origin> = Vec::with_capacity(ops.len());
+    // Where each node's patch sits in `merged`, for the run in progress.
+    let mut run: std::collections::HashMap<NodeId, usize> = std::collections::HashMap::new();
+    let mut run_origin = None;
+    for (op, origin) in ops.into_iter().zip(origins) {
+        let Op::Patch { id, patch } = op else {
+            run.clear();
+            run_origin = None;
+            merged.push(op);
+            merged_origins.push(origin);
+            continue;
+        };
+        if run_origin != Some(origin) {
+            run.clear();
+            run_origin = Some(origin);
+        }
+        match run.get(&id) {
+            Some(&index) => {
+                if let Op::Patch { patch: earlier, .. } = &mut merged[index] {
+                    earlier.merge(*patch);
+                }
+            }
+            None => {
+                run.insert(id, merged.len());
+                merged.push(Op::Patch { id, patch });
+                merged_origins.push(origin);
+            }
+        }
+    }
+    (merged, merged_origins)
 }
 
 /// A group of changes in progress, started by [`Document::edit`].

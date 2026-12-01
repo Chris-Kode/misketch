@@ -43,6 +43,10 @@ pub(crate) struct State {
     pub(crate) events: Events,
     pub(crate) assets: Assets,
     pub(crate) renderer: Renderer,
+    /// Each actor's last duplicate: the originals and their copies, for
+    /// repeating the copies' offset.
+    pub(crate) duplicates:
+        HashMap<ActorId, (Vec<misketch_core::NodeId>, Vec<misketch_core::NodeId>)>,
 }
 
 impl Default for Editor {
@@ -65,6 +69,7 @@ impl Editor {
                 clipboards: HashMap::new(),
                 events: Events::default(),
                 renderer: Renderer::new(assets.clone()),
+                duplicates: HashMap::new(),
                 assets,
             },
             you: ActorId(0),
@@ -211,7 +216,8 @@ impl Editor {
     /// changes join one history entry. No-op for unknown actors.
     pub fn begin_gesture(&mut self, actor: ActorId) {
         if self.state.actors.contains_key(&actor) {
-            self.state.history.begin_gesture(actor);
+            let origin = self.state.document.clone();
+            self.state.history.begin_gesture(actor, origin);
         }
     }
 
@@ -307,9 +313,21 @@ impl Editor {
                 .events
                 .push(Event::Document(outcome.change.clone()));
             if !outcome.history_handled {
-                self.state
-                    .history
-                    .record(actor, meta.id, meta.label, outcome.change.clone());
+                let selections = crate::history::Selections {
+                    before: before
+                        .iter()
+                        .find(|old| old.id == actor)
+                        .map(|old| old.selection.clone())
+                        .unwrap_or_default(),
+                    after: self.state.actors[&actor].selection.clone(),
+                };
+                self.state.history.record(
+                    actor,
+                    meta.id,
+                    meta.label,
+                    outcome.change.clone(),
+                    selections,
+                );
                 self.state.events.push(Event::History);
             }
         }
