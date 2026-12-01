@@ -181,7 +181,7 @@ fn wander(remote: crate::session::RemoteEditor) {
 fn frame(name: &str, x: i64, y: i64, width: i64, height: i64, children: Vec<Value>) -> Value {
     json!({
         "kind": "frame", "name": name, "x": x, "y": y, "width": width, "height": height,
-        "fills": ["#FFFFFF"], "children": children,
+        "fills": ["#FFFFFF"], "corner_radius": 16, "children": children,
     })
 }
 

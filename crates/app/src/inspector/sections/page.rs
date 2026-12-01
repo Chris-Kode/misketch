@@ -9,7 +9,7 @@ use misketch_editor::commands::PageSetBackground;
 use super::side_popover;
 use crate::{
     components::{
-        Field, FieldEvent, PanelSection, Swatch,
+        Button, ButtonKind, Field, FieldEvent, PanelSection, Swatch,
         color_picker::{ColorPicker, ColorPickerEvent},
         field::FieldChange,
     },
@@ -71,9 +71,10 @@ impl Section for PageSection {
         if background != self.background || !self.shown {
             self.background = background;
             self.shown = true;
-            // A page without a color of its own shows the canvas color of the
-            // interface theme.
-            let text = background.map_or_else(|| "Default".to_string(), color::hex);
+            // A page without a color of its own is painted with the theme's
+            // `--canvas`, so that is its value.
+            let canvas = color::from_hsla(Theme::of(cx).colors().canvas);
+            let text = color::hex(background.unwrap_or(canvas));
             self.hex.update(cx, |field, cx| field.set_text(text, cx));
             if let (Some(color), Some((picker, _))) = (background, &self.picker) {
                 picker.update(cx, |picker, cx| picker.set_color(color::to_hsva(color), cx));
@@ -90,7 +91,8 @@ impl PageSection {
             cx.notify();
             return;
         }
-        let start = color::to_hsva(self.background.unwrap_or(Color::WHITE));
+        let canvas = color::from_hsla(Theme::of(cx).colors().canvas);
+        let start = color::to_hsva(self.background.unwrap_or(canvas));
         let picker = cx.new(|cx| ColorPicker::new(start, window, cx));
         let edits = self.edits.clone();
         let events = cx.subscribe_in(
@@ -129,31 +131,39 @@ impl Render for PageSection {
                 window,
             )
         });
-        PanelSection::new("Page").first().child(
-            div()
-                .relative()
-                .flex()
-                .items_center()
-                .gap(metrics::SPACE_1)
-                .child(
-                    div()
-                        .id("page-background-swatch")
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .justify_center()
-                        .size(metrics::HIT_TARGET)
-                        .rounded(radius::R2)
-                        .cursor_pointer()
-                        .hover(|style| style.bg(colors.surface_hover))
-                        .when(self.picker.is_some(), |this| this.bg(colors.surface_active))
-                        .on_click(
-                            cx.listener(|section, _, window, cx| section.toggle_picker(window, cx)),
-                        )
-                        .child(Swatch::new(swatch)),
-                )
-                .child(div().flex_1().min_w_0().child(self.hex.clone()))
-                .children(popover),
-        )
+        PanelSection::new("Page")
+            .first()
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .gap(metrics::SPACE_1)
+                    .child(
+                        div()
+                            .id("page-background-swatch")
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_center()
+                            .size(metrics::HIT_TARGET)
+                            .rounded(radius::R2)
+                            .cursor_pointer()
+                            .hover(|style| style.bg(colors.surface_hover))
+                            .when(self.picker.is_some(), |this| this.bg(colors.surface_active))
+                            .on_click(cx.listener(|section, _, window, cx| {
+                                section.toggle_picker(window, cx)
+                            }))
+                            .child(Swatch::new(swatch)),
+                    )
+                    .child(div().flex_1().min_w_0().child(self.hex.clone()))
+                    .children(popover),
+            )
+            .child({
+                let edits = self.edits.clone();
+                Button::new("local-variables", "Local variables")
+                    .kind(ButtonKind::Default)
+                    .on_click(move |_, window, _| edits.show_variables_dialog(true, window))
+            })
     }
 }

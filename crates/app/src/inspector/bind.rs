@@ -15,8 +15,8 @@ use gpui::{
     AnyElement, App, Context, ElementId, Entity, IntoElement, SharedString, Subscription, Window,
     prelude::*,
 };
-use misketch_core::Node;
-use misketch_editor::Properties;
+use misketch_core::{BoundProperty, Node};
+use misketch_editor::{Properties, Targets, commands::VariableUnbind};
 
 use super::{
     Inspection,
@@ -40,6 +40,7 @@ pub struct Property<T> {
     fields: &'static [&'static str],
     read: Read<T>,
     write: Change<T>,
+    variable: Option<BoundProperty>,
 }
 
 impl<T> Clone for Property<T> {
@@ -48,7 +49,35 @@ impl<T> Clone for Property<T> {
             fields: self.fields,
             read: self.read.clone(),
             write: self.write.clone(),
+            variable: self.variable,
         }
+    }
+}
+
+impl<T> Property<T> {
+    /// Lets the property be bound to a variable as `property` (its field
+    /// offers the variable button and shows a bound variable by name).
+    pub fn bindable(mut self, property: BoundProperty) -> Self {
+        self.variable = Some(property);
+        self
+    }
+
+    /// What the property is bound as, if it can be bound.
+    pub fn variable(&self) -> Option<BoundProperty> {
+        self.variable
+    }
+
+    /// The name of the variable every selected layer binds the property to,
+    /// if they agree on one.
+    fn bound_name(&self, selection: &Selection) -> Option<SharedString> {
+        let key = self.variable?;
+        let bound = selection.common(|node| Some(node.bindings.get(&key).copied()))?;
+        let id = (*bound.same()?)?;
+        let variable = selection.document().library().variable(id)?;
+        // The last part of a grouped name fits a field; the picker shows
+        // the whole path.
+        let name = variable.name.rsplit('/').next().unwrap_or(&variable.name);
+        Some(name.trim().to_string().into())
     }
 }
 
@@ -69,6 +98,7 @@ impl<T: Clone + PartialEq + 'static> Property<T> {
             fields,
             read: Rc::new(read),
             write: Rc::new(write),
+            variable: None,
         }
     }
 
@@ -150,6 +180,9 @@ impl NumberControl {
             }
             FieldEvent::Commit(FieldChange::Number(edit)) => edits.commit(target.edit(*edit), cx),
             FieldEvent::Cancel => edits.cancel(cx),
+            FieldEvent::BindVariable | FieldEvent::UnbindVariable => {
+                on_binding(event, target.variable(), &edits, window, cx)
+            }
             FieldEvent::Preview(FieldChange::Text(_))
             | FieldEvent::Commit(FieldChange::Text(_)) => {}
         });
@@ -182,6 +215,7 @@ impl NumberControl {
             window,
             cx,
         );
+        show_variable(&self.field, &self.property, inspection, cx);
         applies
     }
 
@@ -193,6 +227,41 @@ impl NumberControl {
     /// Whether another actor is changing the property right now.
     pub fn is_held(&self) -> bool {
         self.shown.holder.is_some()
+    }
+}
+
+/// Opens the variable picker for, or unbinds, a bindable property.
+fn on_binding(
+    event: &FieldEvent,
+    property: Option<BoundProperty>,
+    edits: &Edits,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(property) = property else { return };
+    match event {
+        FieldEvent::BindVariable => edits.pick_variable(property, window, cx),
+        FieldEvent::UnbindVariable => edits.commit(
+            Write::command(VariableUnbind {
+                layers: Targets::selection(),
+                property,
+            }),
+            cx,
+        ),
+        _ => {}
+    }
+}
+
+/// Shows the bound variable's name in a bindable field.
+fn show_variable<T: Clone + PartialEq + 'static>(
+    field: &Entity<Field>,
+    property: &Property<T>,
+    inspection: &Inspection,
+    cx: &mut App,
+) {
+    if property.variable().is_some() {
+        let name = property.bound_name(&inspection.selection);
+        field.update(cx, |field, cx| field.set_variable(name, cx));
     }
 }
 
@@ -215,10 +284,14 @@ impl TextControl {
     ) -> Self {
         let edits = edits.clone();
         let target = property.clone();
-        let events = cx.subscribe_in(&field, window, move |_, _, event, _, cx| {
-            if let FieldEvent::Commit(FieldChange::Text(text)) = event {
+        let events = cx.subscribe_in(&field, window, move |_, _, event, window, cx| match event {
+            FieldEvent::Commit(FieldChange::Text(text)) => {
                 edits.commit(target.set(text.clone()), cx)
             }
+            FieldEvent::BindVariable | FieldEvent::UnbindVariable => {
+                on_binding(event, target.variable(), &edits, window, cx)
+            }
+            _ => {}
         });
         Self {
             field,
@@ -248,6 +321,7 @@ impl TextControl {
             window,
             cx,
         );
+        show_variable(&self.field, &self.property, inspection, cx);
         applies
     }
 

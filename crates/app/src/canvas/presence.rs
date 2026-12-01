@@ -1,8 +1,13 @@
 //! Other actors on the canvas (DESIGN.md §7): their cursors with name tags
 //! and status lines, gliding between updates, and their selections, solid
-//! while editing and dashed while reading.
+//! while editing and dashed while reading. The status rides on the cursor's
+//! tag; the selection's tag carries the name only (or the status too when
+//! the actor shows no cursor). When a run finishes, the outline clears
+//! after 600ms and the tag returns to the name after 4s (DESIGN.md §7.3);
+//! a stopped run's outline clears at once.
 
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use gpui::{AnyElement, App, IntoElement, Pixels, SharedString, point, px};
 use misketch_core::geometry::Point;
@@ -10,19 +15,25 @@ use misketch_editor::{ActorId, ActorKind, Editor, PresenceColor as EditorColor, 
 
 use super::viewport::Projection;
 use crate::actor::{Actor, ActorCursor, CursorGlide, SelectionMode, SelectionOutline};
-use crate::theme::PresenceColor;
+use crate::theme::{PresenceColor, motion};
 
 /// Everyone else on your page, with gliding cursors.
 #[derive(Default)]
 pub struct Presence {
     /// Cursor positions in page coordinates, gliding toward their targets.
     glides: HashMap<ActorId, CursorGlide>,
+    /// When each actor's run ended, for clearing its outline and status.
+    finished: HashMap<ActorId, (Status, Instant)>,
 }
 
 impl Presence {
     /// Follows the editor's actors: cursors that moved start gliding to
-    /// their new positions. Call when an actor changes.
-    pub fn update(&mut self, editor: &Editor, cx: &App) {
+    /// their new positions, and finished runs start their clearing timers.
+    /// Call when an actor changes. Returns how long until the next timed
+    /// change (an outline or status clearing), if one is pending: redraw
+    /// then.
+    pub fn update(&mut self, editor: &Editor, cx: &App) -> Option<Duration> {
+        self.track_finished(editor);
         let you = editor.you();
         let page = editor.actor(you).map(|actor| actor.page);
         let mut seen = Vec::new();
@@ -43,6 +54,52 @@ impl Presence {
                 .or_insert_with(|| CursorGlide::at(target));
         }
         self.glides.retain(|id, _| seen.contains(id));
+        self.next_change()
+    }
+
+    fn track_finished(&mut self, editor: &Editor) {
+        let mut ended = HashMap::new();
+        for actor in editor.actors() {
+            if matches!(actor.status, Status::Done { .. } | Status::Stopped) {
+                let since = match self.finished.get(&actor.id) {
+                    Some((status, since)) if *status == actor.status => *since,
+                    _ => Instant::now(),
+                };
+                ended.insert(actor.id, (actor.status.clone(), since));
+            }
+        }
+        self.finished = ended;
+    }
+
+    /// How long until a finished run's outline or status clears.
+    pub fn next_change(&self) -> Option<Duration> {
+        self.finished
+            .values()
+            .filter_map(|(status, since)| {
+                let elapsed = since.elapsed();
+                let deadline = match status {
+                    Status::Done { .. } if elapsed < motion::DONE_OUTLINE => motion::DONE_OUTLINE,
+                    Status::Done { .. } => motion::DONE_STATUS,
+                    _ => return None,
+                };
+                deadline.checked_sub(elapsed)
+            })
+            .min()
+    }
+
+    /// Whether `actor`'s selection outline shows, and its status line.
+    fn shown_state(&self, actor: ActorId, status: &Status) -> (bool, Option<SharedString>) {
+        let elapsed = self.finished.get(&actor).map(|(_, since)| since.elapsed());
+        match (status, elapsed) {
+            (Status::Done { .. }, Some(elapsed)) => (
+                elapsed < motion::DONE_OUTLINE,
+                (elapsed < motion::DONE_STATUS)
+                    .then(|| status_text(status))
+                    .flatten(),
+            ),
+            (Status::Stopped, _) => (false, status_text(status)),
+            _ => (true, status_text(status)),
+        }
     }
 
     /// Whether a cursor is still gliding (request another frame).
@@ -65,22 +122,24 @@ impl Presence {
                 continue;
             }
             let shown = shown_actor(actor.kind, &actor.name, actor.color);
-            let status = status_text(&actor.status);
+            let (outlined, status) = self.shown_state(actor.id, &actor.status);
             let (layers, mode) = match &actor.status {
                 Status::Reading { layers } => (layers.as_slice(), SelectionMode::Reading),
                 _ => (actor.selection.as_slice(), SelectionMode::Editing),
             };
-            if let Some(bounds) = document.bounds_of(layers.iter().copied()) {
+            let glide = self.glides.get(&actor.id);
+            if outlined && let Some(bounds) = document.bounds_of(layers.iter().copied()) {
                 let window = projection.rect_to_window(bounds);
                 let mut bounds = window;
                 bounds.origin -= region;
+                let tag_status = glide.is_none().then(|| status.clone()).flatten();
                 selections.push(
                     SelectionOutline::new(&shown, bounds, mode)
-                        .status(status.clone())
+                        .status(tag_status)
                         .into_any_element(),
                 );
             }
-            if let Some(glide) = self.glides.get(&actor.id) {
+            if let Some(glide) = glide {
                 let at = glide.position();
                 let position = to_region(Point::new(f64::from(at.x), f64::from(at.y)));
                 cursors.push(

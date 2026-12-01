@@ -5,7 +5,7 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{Context, IntoElement, Window, div, prelude::*};
-use misketch_core::{Node, NodeKind};
+use misketch_core::{BoundProperty, Node, NodeKind};
 use misketch_editor::{
     CornerRadius, Properties,
     commands::{LayerFlipHorizontal, LayerFlipVertical},
@@ -88,6 +88,7 @@ fn corner(index: usize) -> Property<f64> {
             })
         },
     )
+    .bindable(BoundProperty::CornerRadius(index))
 }
 
 impl Section for TransformSection {
@@ -129,7 +130,8 @@ impl Section for TransformSection {
                 &["size"],
                 |node| Some(node.size.width),
                 move |node, width| Some(resize(node, Some(*width), None, lock.get())),
-            ),
+            )
+            .bindable(BoundProperty::Width),
         );
         let lock = proportional.clone();
         let height = controls.number_in(
@@ -140,7 +142,8 @@ impl Section for TransformSection {
                 &["size"],
                 |node| (node.kind != NodeKind::Line).then_some(node.size.height),
                 move |node, height| Some(resize(node, None, Some(*height), lock.get())),
-            ),
+            )
+            .bindable(BoundProperty::Height),
         );
         let rotation = controls.number_in(
             Icon::Rotation,

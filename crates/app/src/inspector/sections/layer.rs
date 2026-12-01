@@ -1,7 +1,7 @@
 //! Layer: opacity, blend mode and visibility of whole layers.
 
 use gpui::{Context, IntoElement, Window, div, prelude::*};
-use misketch_core::BlendMode;
+use misketch_core::{BlendMode, BoundProperty};
 use misketch_editor::Properties;
 
 use super::{Controls, held_row};
@@ -61,7 +61,8 @@ impl Section for LayerSection {
                         ..Properties::default()
                     })
                 },
-            ),
+            )
+            .bindable(BoundProperty::Opacity),
         );
         let blend_mode = controls.select(
             BLEND_MODES

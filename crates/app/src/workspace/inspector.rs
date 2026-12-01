@@ -8,13 +8,16 @@
 //! while hidden, so fields keep focus and typing across updates.
 
 use gpui::{
-    App, Context, Entity, FocusHandle, Focusable, IntoElement, Subscription, Window, div,
-    prelude::*,
+    App, Context, Entity, FocusHandle, Focusable, IntoElement, Subscription, Window, anchored,
+    deferred, div, point, prelude::*, px,
 };
 
 use crate::{
     components::{EmptyState, ScrollArea},
-    inspector::{Edits, Holders, Inspection, SectionSlot, Selection, sections},
+    inspector::{
+        Edits, Holders, Inspection, SectionSlot, Selection, sections,
+        variables_dialog::{CloseVariables, VariablesDialog},
+    },
     session::{Session, SessionEvent},
 };
 
@@ -22,9 +25,11 @@ use crate::{
 pub struct InspectorPanel {
     focus_handle: FocusHandle,
     session: Entity<Session>,
+    edits: Edits,
     sections: Vec<SectionSlot>,
     nothing_selected: bool,
     refresh_requested: bool,
+    variables_dialog: Option<(Entity<VariablesDialog>, Subscription)>,
     _session_events: Subscription,
 }
 
@@ -54,9 +59,11 @@ impl InspectorPanel {
         let mut panel = Self {
             focus_handle: cx.focus_handle(),
             session,
+            edits,
             sections,
             nothing_selected: true,
             refresh_requested: false,
+            variables_dialog: None,
             _session_events: session_events,
         };
         panel.refresh(window, cx);
@@ -85,12 +92,51 @@ impl InspectorPanel {
             section.show(&inspection, window, cx);
         }
         self.nothing_selected = inspection.selection.is_empty();
+        if let Some((dialog, _)) = &self.variables_dialog {
+            let document = inspection.selection.document().clone();
+            dialog.update(cx, |dialog, cx| dialog.show(&document, window, cx));
+        }
         cx.notify();
+    }
+
+    /// Opens or drops the variables dialog as [`Edits`] asks.
+    fn sync_variables_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match (
+            self.edits.wants_variables_dialog(),
+            self.variables_dialog.is_some(),
+        ) {
+            (true, false) => {
+                let dialog = cx.new(|cx| VariablesDialog::new(&self.edits, cx));
+                let document = self.session.read(cx).editor().document().clone();
+                dialog.update(cx, |dialog, cx| dialog.show(&document, window, cx));
+                let focus = dialog.focus_handle(cx);
+                window.focus(&focus, cx);
+                let events = cx.subscribe_in(
+                    &dialog,
+                    window,
+                    |panel, _, _: &CloseVariables, window, _| {
+                        panel.edits.show_variables_dialog(false, window);
+                    },
+                );
+                self.variables_dialog = Some((dialog, events));
+            }
+            (false, true) => self.variables_dialog = None,
+            _ => {}
+        }
     }
 }
 
 impl Render for InspectorPanel {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_variables_dialog(window, cx);
+        let dialog = self.variables_dialog.as_ref().map(|(dialog, _)| {
+            deferred(
+                anchored()
+                    .position(point(px(0.), px(0.)))
+                    .child(dialog.clone()),
+            )
+            .priority(3)
+        });
         let views = self.sections.iter().filter_map(SectionSlot::view);
         div()
             .id("inspector")
@@ -107,5 +153,7 @@ impl Render for InspectorPanel {
                         }),
                 ),
             )
+            .children(self.edits.variable_picker(window))
+            .children(dialog)
     }
 }

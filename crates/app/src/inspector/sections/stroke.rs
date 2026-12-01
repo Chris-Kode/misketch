@@ -4,8 +4,8 @@
 
 use gpui::{Context, IntoElement, Window, div, prelude::*};
 use misketch_core::{
-    Node, NodeKind, SideWeights, StrokeAlign, StrokeCap, StrokeJoin, StrokeMarker, StrokeStyle,
-    StyleSlot,
+    BoundProperty, Node, NodeKind, SideWeights, StrokeAlign, StrokeCap, StrokeJoin, StrokeMarker,
+    StrokeStyle, StyleSlot,
 };
 use misketch_editor::{Properties, StrokeArgs};
 
@@ -131,7 +131,8 @@ impl Section for StrokeSection {
                     sides: Some(None),
                     ..StrokeArgs::default()
                 },
-            ),
+            )
+            .bindable(BoundProperty::StrokeWeight),
         );
         let align = controls.select(
             vec![

@@ -377,6 +377,11 @@ pub mod metrics {
     pub const COLOR_ALPHA_FIELD: Pixels = px(72.);
     /// Height of the export preview in the inspector. Not in DESIGN.md.
     pub const EXPORT_PREVIEW_HEIGHT: Pixels = px(96.);
+    /// Size of the variables dialog: room for collections and a few mode
+    /// columns. Not in DESIGN.md (dialogs there are 400px wide).
+    pub const VARIABLES_DIALOG_WIDTH: Pixels = px(800.);
+    /// Height of the variables dialog. Not in DESIGN.md.
+    pub const VARIABLES_DIALOG_HEIGHT: Pixels = px(520.);
 }
 
 /// Corner radii (DESIGN.md §5.2). `R0` documents the square default.

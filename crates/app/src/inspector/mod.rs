@@ -17,6 +17,8 @@ pub mod gallery;
 pub mod presence;
 pub mod sections;
 pub mod selection;
+pub mod variable_picker;
+pub mod variables_dialog;
 
 use gpui::{AnyView, App, AppContext, Context, Entity, Render, Window};
 

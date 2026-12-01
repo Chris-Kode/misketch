@@ -61,12 +61,23 @@ impl TileLayer {
     }
 }
 
-/// The tile's pixels as a GPU image: premultiplied BGRA, as GPUI's sprite
-/// atlas expects.
+/// The tile's pixels as a GPU image: straight-alpha BGRA, as GPUI's sprite
+/// shader blends them. The renderer's pixels are premultiplied, so partly
+/// covered pixels (anti-aliased edges over a transparent page) are divided
+/// back by their alpha; blending them premultiplied would darken every
+/// edge.
 fn upload(tile: &Tile) -> RenderImage {
     let mut bytes = tile.image.premultiplied_rgba().to_vec();
     for pixel in bytes.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
+        let alpha = pixel[3];
+        if alpha != 0 && alpha != u8::MAX {
+            for channel in &mut pixel[..3] {
+                let straight =
+                    (u32::from(*channel) * 255 + u32::from(alpha) / 2) / u32::from(alpha);
+                *channel = straight.min(255) as u8;
+            }
+        }
     }
     let buffer = ImageBuffer::from_raw(tile.image.width(), tile.image.height(), bytes)
         .unwrap_or_else(|| ImageBuffer::new(0, 0));
