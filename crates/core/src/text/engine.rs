@@ -225,14 +225,19 @@ impl<'a> Engine<'a> {
     fn resolve_format(&mut self, span: Option<usize>) -> RunFormat {
         let style = self.text.style_of(span);
         let family = fonts::resolve_family(&style.font_family);
-        let face = fonts::family(&family)
-            .map(|family| family.nearest(style.font_weight, style.italic))
-            .unwrap_or(fonts::FontFace {
-                weight: 400,
-                italic: false,
+        // An explicit weight axis wins over `font_weight`. The requested
+        // weight, not the nearest face's, goes to the font system: it picks
+        // that face for static families and sets the axis for variable ones.
+        let weight = style
+            .variations
+            .get(&AxisTag::WEIGHT)
+            .map_or(style.font_weight, |weight| {
+                weight.round().clamp(1.0, 1000.0) as u16
             });
+        let italic = fonts::family(&family)
+            .is_some_and(|family| family.nearest(weight, style.italic).italic);
         let font_size = style.font_size.max(0.0);
-        let extents = self.font_extents(&family, face.weight, face.italic, font_size);
+        let extents = self.font_extents(&family, weight, italic, font_size);
         let line_height = match style.line_height {
             LineHeight::Auto => extents.natural_height,
             LineHeight::Px(pixels) => pixels,
@@ -260,14 +265,15 @@ impl<'a> Engine<'a> {
         let mut variations: Vec<([u8; 4], f32)> = style
             .variations
             .iter()
+            .filter(|(tag, _)| **tag != AxisTag::WEIGHT)
             .map(|(AxisTag(tag), value)| (*tag, *value as f32))
             .collect();
         variations.sort_by_key(|(tag, _)| *tag);
         RunFormat {
             span,
             family,
-            weight: face.weight,
-            italic: face.italic,
+            weight,
+            italic,
             font_size: font_size as f32,
             letter_spacing_em: if font_size > 0.0 {
                 (letter_spacing_px / font_size) as f32
