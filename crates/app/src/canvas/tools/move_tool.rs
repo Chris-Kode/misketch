@@ -8,7 +8,7 @@ use misketch_core::geometry::{Affine, Point, Rect, Size, Vec2};
 use misketch_core::{Document, NodeId, NodeKind};
 use misketch_editor::commands::{
     LayerDuplicate, LayerMove, LayerMoveInto, LayerRotate, LayerSet, LayerSetBounds, SelectionAdd,
-    SelectionClear, SelectionRemove, SelectionSet,
+    SelectionClear, SelectionRemove, SelectionSet, VectorConvert,
 };
 use misketch_editor::snap::{self, Segment, Snap};
 use misketch_editor::{Properties, Targets};
@@ -324,18 +324,17 @@ impl MoveTool {
             cx.run(SelectionSet {
                 layers: vec![child],
             });
-            if is_text(cx.document(), child) {
-                cx.edit_text(child);
-            }
+            edit_in_place(child, cx);
             return;
         }
-        let picked = picker.click(pointer.page);
-        if let Some(text) = picked
+        if let Some(layer) = picker
+            .click(pointer.page)
             .or_else(|| picker.selected_at(pointer.page))
-            .filter(|layer| is_text(cx.document(), *layer))
         {
-            cx.run(SelectionSet { layers: vec![text] });
-            cx.edit_text(text);
+            cx.run(SelectionSet {
+                layers: vec![layer],
+            });
+            edit_in_place(layer, cx);
         }
     }
 }
@@ -367,10 +366,29 @@ fn selection_parent(document: &Document, selection: &[NodeId], page: NodeId) -> 
     (parent != page).then_some(parent)
 }
 
-fn is_text(document: &Document, layer: NodeId) -> bool {
-    document
-        .node(layer)
-        .is_some_and(|node| node.kind == NodeKind::Text)
+/// Double-click on a layer edits it in place: text gets a caret, vectors
+/// and shapes (converted first) show their points.
+fn edit_in_place(layer: NodeId, cx: &mut ToolContext) {
+    let Some(kind) = cx.document().node(layer).map(|node| node.kind) else {
+        return;
+    };
+    match kind {
+        NodeKind::Text => cx.edit_text(layer),
+        NodeKind::Vector => cx.edit_vector(layer),
+        NodeKind::Rectangle
+        | NodeKind::Ellipse
+        | NodeKind::Line
+        | NodeKind::Polygon
+        | NodeKind::Star => {
+            cx.begin_gesture();
+            cx.run(VectorConvert {
+                layers: Targets::layers([layer]),
+            });
+            cx.end_gesture();
+            cx.edit_vector(layer);
+        }
+        _ => {}
+    }
 }
 
 /// The four page corners of a layer's own box.

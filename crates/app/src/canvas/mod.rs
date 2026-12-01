@@ -15,6 +15,7 @@
 //! - [`titles`], [`grid`], [`measure`]: frame titles, the pixel grid and
 //!   alt distances.
 
+pub mod comments;
 #[cfg(debug_assertions)]
 pub mod demo;
 pub mod grid;

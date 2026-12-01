@@ -14,6 +14,7 @@
 //!   over `--duration-3`.
 
 use std::ops::Range;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -24,21 +25,26 @@ use gpui::{
     Subscription, UTF16Selection, Window, canvas, div, prelude::*,
 };
 use misketch_core::NodeId;
-use misketch_editor::Targets;
 use misketch_editor::commands::{
-    LayerRename, SelectionChildren, SelectionParent, SelectionSet, ViewFollow, ViewSet,
+    CommentCreate, CommentReply, CommentResolve, LayerRename, SelectionChildren, SelectionParent,
+    SelectionSet, ViewFollow, ViewSet,
 };
+use misketch_editor::{CommentId, Targets};
 
 use crate::{
     actor::Actor,
     canvas::{
+        comments::{self, CommentTarget, PopoverParts},
         grid::PixelGrid,
         overlay::Overlay,
         presence::Presence,
         selection_box::SelectionBox,
         tiles::TileLayer,
         titles::FrameTitles,
-        tools::{self, HandTool, Pointer, Requests, TextEditing, Tool, ToolContext, ToolView},
+        tools::{
+            self, HandTool, Pointer, Requests, TextEditing, Tool, ToolContext, ToolView,
+            VectorEditing,
+        },
         viewport::{Projection, View, ViewMotion},
     },
     components::text_input::{self, TextInput, TextInputEvent},
@@ -78,6 +84,8 @@ pub struct CanvasView {
     tool_kind: ToolKind,
     tool: Box<dyn Tool>,
     editing: Option<TextEditing>,
+    /// Vector edit mode on a layer's points.
+    vector: Option<VectorEditing>,
     /// The hand borrowed by space-drag or the middle button.
     hand: Option<HandTool>,
     space_held: bool,
@@ -90,6 +98,10 @@ pub struct CanvasView {
     presence: Presence,
     list_hover: Option<NodeId>,
     renaming: Option<Renaming>,
+    /// The open comment popover.
+    comment: Option<CommentPopover>,
+    /// A popover to open on the next render, where a window is at hand.
+    pending_comment: Option<CommentTarget>,
     stats: PaintStats,
     _subscriptions: Vec<Subscription>,
 }
@@ -144,6 +156,7 @@ impl CanvasView {
             tool_kind: ToolKind::Move,
             tool: tools::for_toolbar(ToolKind::Move),
             editing: None,
+            vector: None,
             hand: None,
             space_held: false,
             pointer: None,
@@ -155,6 +168,8 @@ impl CanvasView {
             presence: Presence::default(),
             list_hover: None,
             renaming: None,
+            comment: None,
+            pending_comment: None,
             stats: PaintStats::default(),
             _subscriptions: vec![subscription],
         };
@@ -174,6 +189,7 @@ impl CanvasView {
             if let Some(mut editing) = canvas.editing.take() {
                 editing.end(tcx);
             }
+            canvas.vector = None;
             canvas.tool.cancel(tcx);
         });
         self.tool_kind = tool;
@@ -315,8 +331,24 @@ impl CanvasView {
             hand
         } else if let Some(editing) = &mut self.editing {
             editing
+        } else if let Some(vector) = &mut self.vector {
+            vector
         } else {
             self.tool.as_mut()
+        }
+    }
+
+    /// The tool that draws its overlay and picks the cursor: the borrowed
+    /// hand, an editing mode, or the toolbar's tool.
+    fn current_tool(&self) -> &dyn Tool {
+        if let Some(hand) = &self.hand {
+            hand
+        } else if let Some(editing) = &self.editing {
+            editing
+        } else if let Some(vector) = &self.vector {
+            vector
+        } else {
+            self.tool.as_ref()
         }
     }
 
@@ -359,6 +391,23 @@ impl CanvasView {
                 });
             }
         }
+        if (requests.stop_editing || requests.edit_vector.is_some())
+            && let Some(vector) = self.vector.take()
+        {
+            let layer = vector.layer();
+            self.session.update(cx, |session, cx| {
+                let _ = session.run(
+                    SelectionSet {
+                        layers: vec![layer],
+                    },
+                    cx,
+                );
+            });
+        }
+        if let Some(layer) = requests.edit_vector {
+            self.vector = Some(VectorEditing::new(layer));
+            self.tool = tools::for_toolbar(self.tool_kind);
+        }
         if let Some(layer) = requests.edit_text {
             let document = self.session.read(cx).editor().document();
             self.editing = Some(TextEditing::new(layer, document));
@@ -370,6 +419,9 @@ impl CanvasView {
                 self.tool_kind = ToolKind::Move;
                 self.tool = tools::for_toolbar(ToolKind::Move);
             }
+        }
+        if let Some(target) = requests.comment {
+            self.pending_comment = Some(target);
         }
         if requests.finished {
             self.tool_kind = ToolKind::Move;
@@ -395,6 +447,9 @@ impl CanvasView {
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus_handle, cx);
+        if self.comment.take().is_some() {
+            cx.notify();
+        }
         let mut pointer = self.pointer_at(event.position, event.modifiers, event.click_count);
         self.pointer = Some(pointer);
         if event.button == MouseButton::Middle || (self.space_held && self.editing.is_none()) {
@@ -545,6 +600,27 @@ impl CanvasView {
                 self.with_tool(cx, |canvas, tcx| {
                     canvas.active_tool().key(&keystroke, tcx);
                 });
+                return;
+            }
+        }
+        // Keys bound to commands that mean something else to the tool in
+        // use (enter finishes a pen path, delete removes vector points).
+        let key = match id {
+            "selection.children" => Some("enter"),
+            "layer.delete" => Some("backspace"),
+            _ => None,
+        };
+        if let Some(key) = key {
+            let keystroke = Keystroke {
+                modifiers: Modifiers::default(),
+                key: key.into(),
+                key_char: None,
+            };
+            let mut handled = false;
+            self.with_tool(cx, |canvas, tcx| {
+                handled = canvas.active_tool().key(&keystroke, tcx);
+            });
+            if handled {
                 return;
             }
         }
@@ -754,10 +830,7 @@ impl CanvasView {
                 projection: &projection,
                 pointer: self.pointer,
             };
-            match &self.editing {
-                Some(editing) => editing.cursor(&view),
-                None => self.tool.cursor(&view),
-            }
+            self.current_tool().cursor(&view)
         };
         window.set_cursor_style(cursor, &hitbox);
         if self.editing.is_some() {
@@ -800,11 +873,7 @@ impl CanvasView {
         {
             overlay.hover.push(bounds.corners());
         }
-        match &self.editing {
-            Some(editing) => editing.overlay(&mut overlay, &view),
-            None if self.hand.is_none() => self.tool.overlay(&mut overlay, &view),
-            None => {}
-        }
+        self.current_tool().overlay(&mut overlay, &view);
         overlay
     }
 
@@ -864,22 +933,46 @@ impl CanvasView {
     }
 
     fn is_busy(&self) -> bool {
-        self.hand.is_some()
-            || self
-                .editing
-                .as_ref()
-                .is_some_and(|editing| editing.is_busy())
-            || self.tool.is_busy()
+        self.hand.is_some() || self.current_tool().is_busy()
     }
 }
 
 impl Render for CanvasView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(target) = self.pending_comment.take() {
+            self.open_comment(target, window, cx);
+        }
         let colors = *Theme::of(cx).colors();
         let entity = cx.entity();
         let projection = self.projection();
         let editor = self.session.read(cx).editor();
         let presence = self.presence.elements(editor, &projection);
+        let weak = cx.entity().downgrade();
+        let comment_pins = comments::pins(
+            editor,
+            &projection,
+            Rc::new(move |id, _, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    this.pending_comment = Some(CommentTarget::Thread(id));
+                    cx.notify();
+                });
+            }),
+        );
+        let weak = cx.entity().downgrade();
+        let comment_popover = self.comment.as_ref().and_then(|comment| {
+            comments::popover(
+                editor,
+                &projection,
+                PopoverParts {
+                    target: comment.target,
+                    input: comment.input.clone(),
+                    on_resolve: Rc::new(move |id, _, cx| {
+                        let _ = weak.update(cx, |this, cx| this.resolve_comment(id, cx));
+                    }),
+                },
+                cx,
+            )
+        });
         let following = editor.actor(editor.you()).and_then(|you| {
             let leader = editor.actor(you.following?)?;
             Some(crate::canvas::presence::shown_actor(
@@ -915,6 +1008,8 @@ impl Render for CanvasView {
             )
             .children(presence)
             .children(self.rename_field(cx))
+            .children(comment_pins)
+            .children(comment_popover)
             .when_some(following, |this, actor| {
                 this.child(
                     div()
@@ -1100,6 +1195,110 @@ fn range_to_utf16(text: &str, range: &Range<usize>) -> Range<usize> {
             .map_or(0, |prefix| prefix.encode_utf16().count())
     };
     units(range.start)..units(range.end)
+}
+
+/// The comment popover's state: what it shows and its field.
+struct CommentPopover {
+    target: CommentTarget,
+    input: Entity<TextInput>,
+    _subscription: Subscription,
+}
+
+impl CanvasView {
+    /// Opens the popover of a draft or a thread, with its field focused.
+    fn open_comment(&mut self, target: CommentTarget, window: &mut Window, cx: &mut Context<Self>) {
+        let input = cx.new(|cx| {
+            let mut input = TextInput::new(window, cx);
+            input.set_placeholder(match target {
+                CommentTarget::Draft { .. } => "Add a comment",
+                CommentTarget::Thread(_) => "Reply",
+            });
+            input
+        });
+        let subscription =
+            cx.subscribe_in(
+                &input,
+                window,
+                |this, input, event, window, cx| match event {
+                    TextInputEvent::Submitted => {
+                        let body = input.read(cx).text().trim().to_string();
+                        if !body.is_empty() {
+                            this.post_comment(body, cx);
+                            input.update(cx, |input, cx| input.set_text("", cx));
+                        }
+                    }
+                    TextInputEvent::Cancelled => {
+                        this.comment = None;
+                        window.focus(&this.focus_handle, cx);
+                        cx.notify();
+                    }
+                    TextInputEvent::Changed | TextInputEvent::Blurred => {}
+                },
+            );
+        let field = input.clone();
+        window.on_next_frame(move |window, cx| window.focus(&field.focus_handle(cx), cx));
+        self.comment = Some(CommentPopover {
+            target,
+            input,
+            _subscription: subscription,
+        });
+        cx.notify();
+    }
+
+    /// Posts `body` as a new comment (the draft becomes its thread) or as a
+    /// reply to the open thread.
+    fn post_comment(&mut self, body: String, cx: &mut Context<Self>) {
+        let Some(target) = self.comment.as_ref().map(|comment| comment.target) else {
+            return;
+        };
+        let thread = self.session.update(cx, |session, cx| match target {
+            CommentTarget::Draft { at, layer } => session
+                .run(
+                    CommentCreate {
+                        body,
+                        layer,
+                        x: Some(at.x),
+                        y: Some(at.y),
+                    },
+                    cx,
+                )
+                .ok()
+                .map(|created| created.comment),
+            CommentTarget::Thread(id) => session
+                .run(CommentReply { comment: id, body }, cx)
+                .ok()
+                .map(|_| id),
+        });
+        if let (Some(thread), Some(comment)) = (thread, &mut self.comment) {
+            comment.target = CommentTarget::Thread(thread);
+            comment
+                .input
+                .update(cx, |input, _| input.set_placeholder("Reply"));
+        }
+        cx.notify();
+    }
+
+    /// Resolves an open thread (or reopens a resolved one) and closes it.
+    fn resolve_comment(&mut self, id: CommentId, cx: &mut Context<Self>) {
+        let resolved = self
+            .session
+            .read(cx)
+            .editor()
+            .comments()
+            .get(id)
+            .is_some_and(|comment| comment.resolved);
+        self.session.update(cx, |session, cx| {
+            let _ = session.run(
+                CommentResolve {
+                    comment: id,
+                    resolved: Some(!resolved),
+                },
+                cx,
+            );
+        });
+        self.comment = None;
+        cx.notify();
+    }
 }
 
 /// A frame title being renamed in place.
