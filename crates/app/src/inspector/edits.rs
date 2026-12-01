@@ -55,13 +55,6 @@ impl Write {
             report(session.run(command.clone(), cx))
         }))
     }
-
-    /// Runs the command `id` with JSON `arguments`.
-    pub fn command_json(id: &'static str, arguments: serde_json::Value) -> Self {
-        Self(Rc::new(move |_, session, cx| {
-            report(session.run_json(id, arguments.clone(), cx))
-        }))
-    }
 }
 
 /// A failed inspector command changed nothing; the field shows the file's
@@ -96,6 +89,11 @@ impl Edits {
             session,
             state: Rc::default(),
         }
+    }
+
+    /// The session the edits go to.
+    pub fn session(&self) -> &Entity<Session> {
+        &self.session
     }
 
     /// Shows `write` while a scrub or drag is in progress. The first preview

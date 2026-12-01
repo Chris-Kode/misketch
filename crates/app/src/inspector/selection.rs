@@ -91,11 +91,6 @@ impl Selection {
         !self.nodes.is_empty() && self.nodes.iter().all(test)
     }
 
-    /// Whether any selected layer satisfies `test`.
-    pub fn any(&self, test: impl Fn(&Node) -> bool) -> bool {
-        self.nodes.iter().any(test)
-    }
-
     /// Whether every selected layer is of one of `kinds`.
     pub fn all_kinds(&self, kinds: &[NodeKind]) -> bool {
         self.all(|node| kinds.contains(&node.kind))

@@ -22,6 +22,7 @@ pub fn init(cx: &mut App) {
     Theme::init(cx);
     crate::settings::Settings::init(cx);
     TextInput::bind_keys(cx);
+    crate::components::TextArea::bind_keys(cx);
     field::bind_keys(cx);
     drag::bind_keys(cx);
     popover::bind_keys(cx);

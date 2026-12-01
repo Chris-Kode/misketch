@@ -373,6 +373,8 @@ pub mod metrics {
     pub const COLOR_SQUARE_HEIGHT: Pixels = px(160.);
     /// Width of the alpha field beside the color inputs. Not in DESIGN.md.
     pub const COLOR_ALPHA_FIELD: Pixels = px(72.);
+    /// Height of the export preview in the inspector. Not in DESIGN.md.
+    pub const EXPORT_PREVIEW_HEIGHT: Pixels = px(96.);
 }
 
 /// Corner radii (DESIGN.md §5.2). `R0` documents the square default.

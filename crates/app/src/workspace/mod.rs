@@ -42,7 +42,7 @@ use crate::{
     components::toast::{Toast, ToastKind},
     components::{ButtonKind, Dialog, Menu, MenuSlot, PanelSection, Splitter},
     keymap::{self, RunCommand},
-    menu_bar, placeholder,
+    menu_bar,
     seams::CommandInfo,
     session::{Session, SessionEvent},
     theme::{Theme, ThemeStyled, metrics, motion},
@@ -205,8 +205,11 @@ impl Workspace {
             &thread,
             window,
             |this, _, event: &ThreadEvent, window, cx| match event {
-                ThreadEvent::Send(text) => this.ask_agent(text, cx),
-                ThreadEvent::ViewChanges(_) => this.focus_region(Region::History, window, cx),
+                ThreadEvent::RevealRun(_) => this.focus_region(Region::History, window, cx),
+                ThreadEvent::OpenMcpSettings => {
+                    let dialog = crate::agent::mcp_settings_dialog(&this.session, window, cx);
+                    this.open_dialog(dialog, window, cx);
+                }
             },
         )
         .detach();
@@ -215,10 +218,6 @@ impl Workspace {
             CanvasEvent::ToolFinished => this.select_tool(Tool::Move, cx),
         })
         .detach();
-
-        thread.update(cx, |panel, cx| {
-            panel.set_messages(placeholder::thread(), cx)
-        });
 
         let session_events = cx.subscribe_in(&session, window, Self::on_session_event);
         cx.observe(&crate::updates::Updates::entity(cx), |_, _, cx| cx.notify())
@@ -378,15 +377,9 @@ impl Workspace {
         }
     }
 
-    /// Asking Claude from the command bar or the thread. The agent view
-    /// takes the request once it is wired in; until then the person hears
-    /// that it is not available.
-    fn ask_agent(&mut self, _request: &str, cx: &mut Context<Self>) {
-        self.show_toast(
-            ToastKind::Error,
-            "Claude is not connected in this build yet. Use the command bar to run commands.",
-            cx,
-        );
+    /// Asking Claude from the command bar: the request goes to the thread.
+    fn ask_agent(&mut self, request: &str, cx: &mut Context<Self>) {
+        self.thread.update(cx, |thread, cx| thread.ask(request, cx));
     }
 
     /// The catalog for this project, editor commands first.

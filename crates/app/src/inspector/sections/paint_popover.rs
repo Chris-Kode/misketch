@@ -82,6 +82,7 @@ impl PaintPopover {
         list: PaintList,
         index: usize,
         paint: Paint,
+        document_colors: Vec<Hsva>,
         edits: &Edits,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -89,7 +90,11 @@ impl PaintPopover {
         let kind = cx.new(|cx| Select::new(KINDS, Some(kind_index(&paint)), cx));
         let scale_mode = cx.new(|cx| Select::new(SCALE_MODES.map(|(_, name)| name), Some(0), cx));
         let start = swatch_color(&paint).map_or(Hsva::from_rgba8(0, 0, 0, 255), color::to_hsva);
-        let picker = cx.new(|cx| ColorPicker::new(start, window, cx));
+        let picker = cx.new(|cx| {
+            let mut picker = ColorPicker::new(start, window, cx);
+            picker.set_swatches(document_colors, cx);
+            picker
+        });
         let subscriptions = vec![
             cx.subscribe_in(&kind, window, |popover, _, event, _, cx| {
                 let SelectEvent::Changed(choice) = event;
@@ -120,12 +125,12 @@ impl PaintPopover {
             picker,
             _subscriptions: subscriptions,
         };
-        popover.show(paint, Vec::new(), cx);
+        popover.show(paint, cx);
         popover
     }
 
-    /// Shows the paint as the file has it now, and the document's colors.
-    pub fn show(&mut self, paint: Paint, document_colors: Vec<Hsva>, cx: &mut Context<Self>) {
+    /// Shows the paint as the file has it now.
+    pub fn show(&mut self, paint: Paint, cx: &mut Context<Self>) {
         let index = kind_index(&paint);
         self.kind
             .update(cx, |select, cx| select.set_selected(Some(index), cx));
@@ -140,10 +145,8 @@ impl PaintPopover {
         self.paint = paint;
         if let Some(color) = self.picked_color() {
             let color = color::to_hsva(color);
-            self.picker.update(cx, |picker, cx| {
-                picker.set_color(color, cx);
-                picker.set_swatches(document_colors, cx);
-            });
+            self.picker
+                .update(cx, |picker, cx| picker.set_color(color, cx));
         }
         cx.notify();
     }
