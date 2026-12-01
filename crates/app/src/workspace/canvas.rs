@@ -38,7 +38,10 @@ use crate::{
         selection_box::SelectionBox,
         tiles::TileLayer,
         titles::FrameTitles,
-        tools::{self, HandTool, Pointer, Requests, TextEditing, Tool, ToolContext, ToolView},
+        tools::{
+            self, HandTool, Pointer, Requests, TextEditing, Tool, ToolContext, ToolView,
+            VectorEditing,
+        },
         viewport::{Projection, View, ViewMotion},
     },
     components::text_input::{self, TextInput, TextInputEvent},
@@ -78,6 +81,8 @@ pub struct CanvasView {
     tool_kind: ToolKind,
     tool: Box<dyn Tool>,
     editing: Option<TextEditing>,
+    /// Vector edit mode on a layer's points.
+    vector: Option<VectorEditing>,
     /// The hand borrowed by space-drag or the middle button.
     hand: Option<HandTool>,
     space_held: bool,
@@ -144,6 +149,7 @@ impl CanvasView {
             tool_kind: ToolKind::Move,
             tool: tools::for_toolbar(ToolKind::Move),
             editing: None,
+            vector: None,
             hand: None,
             space_held: false,
             pointer: None,
@@ -174,6 +180,7 @@ impl CanvasView {
             if let Some(mut editing) = canvas.editing.take() {
                 editing.end(tcx);
             }
+            canvas.vector = None;
             canvas.tool.cancel(tcx);
         });
         self.tool_kind = tool;
@@ -315,8 +322,24 @@ impl CanvasView {
             hand
         } else if let Some(editing) = &mut self.editing {
             editing
+        } else if let Some(vector) = &mut self.vector {
+            vector
         } else {
             self.tool.as_mut()
+        }
+    }
+
+    /// The tool that draws its overlay and picks the cursor: the borrowed
+    /// hand, an editing mode, or the toolbar's tool.
+    fn current_tool(&self) -> &dyn Tool {
+        if let Some(hand) = &self.hand {
+            hand
+        } else if let Some(editing) = &self.editing {
+            editing
+        } else if let Some(vector) = &self.vector {
+            vector
+        } else {
+            self.tool.as_ref()
         }
     }
 
@@ -358,6 +381,23 @@ impl CanvasView {
                     );
                 });
             }
+        }
+        if (requests.stop_editing || requests.edit_vector.is_some())
+            && let Some(vector) = self.vector.take()
+        {
+            let layer = vector.layer();
+            self.session.update(cx, |session, cx| {
+                let _ = session.run(
+                    SelectionSet {
+                        layers: vec![layer],
+                    },
+                    cx,
+                );
+            });
+        }
+        if let Some(layer) = requests.edit_vector {
+            self.vector = Some(VectorEditing::new(layer));
+            self.tool = tools::for_toolbar(self.tool_kind);
         }
         if let Some(layer) = requests.edit_text {
             let document = self.session.read(cx).editor().document();
@@ -545,6 +585,27 @@ impl CanvasView {
                 self.with_tool(cx, |canvas, tcx| {
                     canvas.active_tool().key(&keystroke, tcx);
                 });
+                return;
+            }
+        }
+        // Keys bound to commands that mean something else to the tool in
+        // use (enter finishes a pen path, delete removes vector points).
+        let key = match id {
+            "selection.children" => Some("enter"),
+            "layer.delete" => Some("backspace"),
+            _ => None,
+        };
+        if let Some(key) = key {
+            let keystroke = Keystroke {
+                modifiers: Modifiers::default(),
+                key: key.into(),
+                key_char: None,
+            };
+            let mut handled = false;
+            self.with_tool(cx, |canvas, tcx| {
+                handled = canvas.active_tool().key(&keystroke, tcx);
+            });
+            if handled {
                 return;
             }
         }
@@ -754,10 +815,7 @@ impl CanvasView {
                 projection: &projection,
                 pointer: self.pointer,
             };
-            match &self.editing {
-                Some(editing) => editing.cursor(&view),
-                None => self.tool.cursor(&view),
-            }
+            self.current_tool().cursor(&view)
         };
         window.set_cursor_style(cursor, &hitbox);
         if self.editing.is_some() {
@@ -800,11 +858,7 @@ impl CanvasView {
         {
             overlay.hover.push(bounds.corners());
         }
-        match &self.editing {
-            Some(editing) => editing.overlay(&mut overlay, &view),
-            None if self.hand.is_none() => self.tool.overlay(&mut overlay, &view),
-            None => {}
-        }
+        self.current_tool().overlay(&mut overlay, &view);
         overlay
     }
 
@@ -864,12 +918,7 @@ impl CanvasView {
     }
 
     fn is_busy(&self) -> bool {
-        self.hand.is_some()
-            || self
-                .editing
-                .as_ref()
-                .is_some_and(|editing| editing.is_busy())
-            || self.tool.is_busy()
+        self.hand.is_some() || self.current_tool().is_busy()
     }
 }
 
