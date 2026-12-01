@@ -16,7 +16,9 @@ mod editing;
 mod engine;
 pub mod fonts;
 mod glyphs;
+mod typography;
 
+use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -29,6 +31,10 @@ use crate::{Paint, is_default};
 pub use caret::{Affinity, Caret, Movement};
 pub use editing::{Mixed, RangeStyle};
 pub use glyphs::{ColorGlyph, GlyphImage};
+pub use typography::{
+    AxisTag, FontAxis, FontFeature, InvalidAxisTag, LeadingTrim, ListKind, ListStyle,
+    MAX_LIST_LEVEL, Paragraph, UnknownFeature, set_feature,
+};
 
 /// Distance between baselines.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -70,16 +76,24 @@ pub enum TextDecoration {
     Strikethrough,
 }
 
-/// A letter-case transformation applied when text is displayed.
+/// A letter-case transformation applied when text is displayed. The stored
+/// characters never change.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-#[allow(missing_docs)]
 pub enum TextCase {
+    /// As typed.
     #[default]
     Original,
+    /// UPPER CASE.
     Upper,
+    /// lower case.
     Lower,
+    /// Title Case: the first letter of each word in upper case.
     Title,
+    /// Lowercase letters as small capitals (the font's `smcp` feature).
+    SmallCaps,
+    /// Every letter as a small capital (`smcp` and `c2sc`).
+    AllSmallCaps,
 }
 
 /// Horizontal alignment of lines inside the text box.
@@ -146,6 +160,23 @@ pub struct TextStyle {
     /// Letter-case transformation applied on display.
     #[serde(skip_serializing_if = "is_default")]
     pub case: TextCase,
+    /// OpenType features turned on (`true`) or off (`false`); features not
+    /// listed keep the font's default. See [`set_feature`].
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub features: BTreeMap<FontFeature, bool>,
+    /// Values of variable font axes, by tag. The weight axis follows
+    /// `font_weight` unless `wght` is set here; axes the font lacks are
+    /// ignored and values are clamped to each axis' range.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub variations: BTreeMap<AxisTag, f64>,
+    /// Indent of the first line of each paragraph, in pixels (list items
+    /// are indented by their level instead).
+    #[serde(skip_serializing_if = "is_default")]
+    pub paragraph_indent: f64,
+    /// Extra space between consecutive list items, in pixels, used instead
+    /// of `paragraph_spacing` between them.
+    #[serde(skip_serializing_if = "is_default")]
+    pub list_spacing: f64,
 }
 
 impl Default for TextStyle {
@@ -160,6 +191,10 @@ impl Default for TextStyle {
             paragraph_spacing: 0.0,
             decoration: TextDecoration::default(),
             case: TextCase::default(),
+            features: BTreeMap::new(),
+            variations: BTreeMap::new(),
+            paragraph_indent: 0.0,
+            list_spacing: 0.0,
         }
     }
 }
@@ -176,6 +211,14 @@ pub struct TextSpan {
     /// Fills for this range; `None` uses the layer's fills.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fills: Option<Vec<Paint>>,
+    /// The URL this range links to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
+    /// The list the paragraphs starting in this range belong to. A
+    /// paragraph takes the list of its first character (see
+    /// [`TextData::paragraphs`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub list: Option<ListStyle>,
 }
 
 /// The content and typography of a text layer.
@@ -204,6 +247,18 @@ pub struct TextData {
     /// With `truncate`, the most lines to show; `None` fits the box height.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_lines: Option<u32>,
+    /// Let punctuation that starts a line (quotes, dashes, brackets) hang
+    /// into the margin so the letters align.
+    #[serde(skip_serializing_if = "is_default")]
+    pub hanging_punctuation: bool,
+    /// Let list markers hang into the margin, so list text aligns with the
+    /// paragraphs around it.
+    #[serde(skip_serializing_if = "is_default")]
+    pub hanging_list: bool,
+    /// Measure the block from the first line's cap height to the last
+    /// line's baseline instead of by full line boxes.
+    #[serde(skip_serializing_if = "is_default")]
+    pub leading_trim: LeadingTrim,
 }
 
 /// One laid-out line of text, in the layer's local coordinates.

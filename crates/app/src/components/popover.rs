@@ -595,6 +595,7 @@ impl Menu {
 #[derive(Default)]
 pub struct MenuSlot {
     open: Option<OpenMenu>,
+    anchor: Option<Anchor>,
 }
 
 struct OpenMenu {
@@ -604,6 +605,17 @@ struct OpenMenu {
 }
 
 impl MenuSlot {
+    /// A slot whose menu puts `anchor`'s corner at its place, such as
+    /// [`Anchor::BottomRight`] for a menu that opens upward from a bar at
+    /// the bottom of a window. Menus open downward from their top-left
+    /// corner by default.
+    pub fn anchored(anchor: Anchor) -> Self {
+        Self {
+            open: None,
+            anchor: Some(anchor),
+        }
+    }
+
     /// Opens `menu` at `position` (window coordinates), or in place when
     /// `None`, replacing any menu already open. Focus returns to where it was
     /// before the menu was built when it closes. `slot` finds this slot in the
@@ -664,6 +676,9 @@ impl MenuSlot {
         let open = self.open.as_ref()?;
         let menu = open.menu.clone();
         let mut popover = Popover::new("menu-popover");
+        if let Some(anchor) = self.anchor {
+            popover = popover.anchor(anchor);
+        }
         if let Some(position) = open.position {
             popover = popover.at(position);
         }

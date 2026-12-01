@@ -392,6 +392,10 @@ pub mod metrics {
     pub const COLOR_SQUARE_HEIGHT: Pixels = px(160.);
     /// Width of the alpha field beside the color inputs. Not in DESIGN.md.
     pub const COLOR_ALPHA_FIELD: Pixels = px(72.);
+    /// Label column of the inspector's setting rows (a name at the left,
+    /// its control filling the rest): variable modes, scroll behavior,
+    /// prototype settings and interaction details.
+    pub const SETTING_LABEL: Pixels = px(72.);
     /// Height of the export preview in the inspector. Not in DESIGN.md.
     pub const EXPORT_PREVIEW_HEIGHT: Pixels = px(96.);
     /// Size of the variables dialog: room for collections and a few mode

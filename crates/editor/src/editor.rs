@@ -47,6 +47,8 @@ pub(crate) struct State {
     /// repeating the copies' offset.
     pub(crate) comments: crate::Comments,
     pub(crate) versions: misketch_core::Versions,
+    /// The prototype each actor is playing, with its clock in milliseconds.
+    pub(crate) players: std::collections::HashMap<ActorId, (crate::Player, f64)>,
     pub(crate) duplicates:
         HashMap<ActorId, (Vec<misketch_core::NodeId>, Vec<misketch_core::NodeId>)>,
 }
@@ -74,6 +76,7 @@ impl Editor {
                 duplicates: HashMap::new(),
                 comments: crate::Comments::default(),
                 versions: misketch_core::Versions::in_memory(),
+                players: std::collections::HashMap::new(),
                 assets,
             },
             you: ActorId(0),
@@ -96,6 +99,17 @@ impl Editor {
     pub fn with_versions(mut self, versions: misketch_core::Versions) -> Self {
         self.state.versions = versions;
         self
+    }
+
+    /// The prototype `actor` is playing (started with `prototype.play`), and
+    /// the time on its clock in milliseconds. A presentation window draws
+    /// `player.view(now)` and sends events through the `prototype.*`
+    /// commands with `at_ms`.
+    pub fn player(&self, actor: ActorId) -> Option<(&crate::Player, f64)> {
+        self.state
+            .players
+            .get(&actor)
+            .map(|(player, clock)| (player, *clock))
     }
 
     /// The file's comments. Store them with
@@ -226,6 +240,7 @@ impl Editor {
         }
         self.state.history.forget_actor(actor);
         self.state.clipboards.remove(&actor);
+        self.state.players.remove(&actor);
         for other in self.state.actors.values_mut() {
             if other.following == Some(actor) {
                 other.following = None;

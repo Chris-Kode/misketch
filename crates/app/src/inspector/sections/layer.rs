@@ -2,10 +2,10 @@
 //! boolean combines its children.
 
 use gpui::{Context, IntoElement, Window, prelude::*};
-use misketch_core::{BlendMode, BooleanOp, BoundProperty, NodeKind};
+use misketch_core::{BlendMode, BooleanOp, BoundProperty, NodeKind, PropertyTarget};
 use misketch_editor::{Properties, Targets, commands::BooleanSetOperation};
 
-use super::{Controls, cell, held_row, row};
+use super::{Controls, cell, held_row, property_binding::PropertyBinding, row};
 use crate::{
     components::PanelSection,
     icons::Icon,
@@ -53,6 +53,8 @@ pub struct LayerSection {
     boolean_op: Choice<BooleanOp>,
     /// Whether every selected layer is a boolean.
     booleans: bool,
+    /// Binds visibility to a boolean property of the component.
+    visibility_property: PropertyBinding<LayerSection>,
 }
 
 impl Section for LayerSection {
@@ -131,6 +133,9 @@ impl Section for LayerSection {
             visible,
             boolean_op,
             booleans: false,
+            visibility_property: PropertyBinding::new(PropertyTarget::Visible, edits, |section| {
+                &mut section.visibility_property
+            }),
         }
     }
 
@@ -143,6 +148,7 @@ impl Section for LayerSection {
         let applies = self.opacity.show(inspection, window, cx);
         self.blend_mode.show(inspection, cx);
         self.visible.show(inspection);
+        self.visibility_property.show(&inspection.selection);
         self.booleans = self.boolean_op.show(inspection, cx)
             && inspection
                 .selection
@@ -153,9 +159,14 @@ impl Section for LayerSection {
 }
 
 impl Render for LayerSection {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        PanelSection::new("Layer")
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut section = PanelSection::new("Layer");
+        if let Some(button) = self.visibility_property.button(cx) {
+            section = section.action(button);
+        }
+        section
             .action(self.visible.element("layer-visible"))
+            .children(self.visibility_property.bound(cx))
             .child(held_row(
                 row([
                     self.blend_mode.element("blend-mode"),

@@ -1,47 +1,39 @@
 //! Components. For instances: the main component's name with "Go to main
-//! component", a select per variant property, swap (a searchable list of
-//! the file's components), the overridden properties with reset (one or
-//! all) and detach. For main components and component sets: the
+//! component", a control per component property (see
+//! [`super::instance_properties`]), swap (a searchable list of the file's
+//! components), the overridden properties with reset (one or all) and
+//! detach; nested in a main component, the apply-property icon for
+//! instance swap. For main components and component sets: the
 //! description and, for variants, their properties.
 
 use gpui::{Context, Entity, IntoElement, SharedString, Subscription, Window, div, prelude::*};
-use misketch_core::{Document, Node, NodeId, NodeKind};
+use misketch_core::{Document, Node, NodeId, NodeKind, PropertyTarget};
 use misketch_editor::{
     Targets,
     commands::{
         ComponentGoToMain, ComponentSetDescription, InstanceDetach, InstanceResetOverrides,
-        InstanceSetVariant, InstanceSwap,
+        InstanceSwap,
     },
 };
 
-use super::{row, side_popover};
+use super::{
+    instance_properties::InstanceProperties, property_binding::PropertyBinding, row, side_popover,
+};
 use crate::{
     components::{
-        Button, ButtonKind, Field, FieldEvent, IconButton, PanelSection, Select,
+        Button, ButtonKind, Field, FieldEvent, IconButton, PanelSection,
         field::FieldChange,
         search_list::{SearchItem, SearchList, SearchListEvent},
-        select::SelectEvent,
     },
     icons::Icon,
     inspector::{Edits, Inspection, Section, Selection, Shared, Write},
     theme::{Theme, ThemeStyled, TypeStyle, metrics},
 };
 
-/// The variant properties of a component set: each property with the
-/// values its variants use, in first-seen order.
-fn set_properties(document: &Document, set: NodeId) -> Vec<(String, Vec<String>)> {
-    let mut properties: Vec<(String, Vec<String>)> = Vec::new();
-    for variant in document.children(set) {
-        for (property, value) in document.variant_properties(*variant) {
-            match properties.iter_mut().find(|(name, _)| *name == property) {
-                Some((_, values)) if !values.contains(&value) => values.push(value),
-                Some(_) => {}
-                None => properties.push((property, vec![value])),
-            }
-        }
-    }
-    properties
-}
+/// Fields that record component properties rather than design overrides:
+/// property values have their own reset, and bindings and exposure belong
+/// to the main component.
+const PROPERTY_FIELDS: [&str; 3] = ["property_values", "property_refs", "exposed"];
 
 /// The component set a component belongs to, if any.
 fn set_of(document: &Document, component: NodeId) -> Option<NodeId> {
@@ -76,18 +68,13 @@ enum Subject {
     },
 }
 
-struct VariantSelect {
-    property: String,
-    values: Vec<String>,
-    select: Entity<Select>,
-    _events: Subscription,
-}
-
 /// Instances, main components and component sets.
 pub struct ComponentsSection {
     edits: Edits,
     subject: Subject,
-    variants: Vec<VariantSelect>,
+    instance_properties: InstanceProperties,
+    /// Binds a nested instance's component to an instance swap property.
+    swap_property: PropertyBinding<ComponentsSection>,
     /// Main components' own variant properties, shown read-only.
     own_properties: Vec<(String, String)>,
     description: Entity<Field>,
@@ -116,7 +103,10 @@ impl Section for ComponentsSection {
         Self {
             edits: edits.clone(),
             subject: Subject::Nothing,
-            variants: Vec::new(),
+            instance_properties: InstanceProperties::default(),
+            swap_property: PropertyBinding::new(PropertyTarget::MainComponent, edits, |section| {
+                &mut section.swap_property
+            }),
             own_properties: Vec::new(),
             description,
             swap: None,
@@ -144,7 +134,15 @@ impl Section for ComponentsSection {
                     .map(|node| SharedString::from(node.name.clone())),
                 set: main.and_then(|main| set_of(document, main)),
                 overrides: selection
-                    .common(|node| Some(node.overrides.iter().cloned().collect::<Vec<_>>()))
+                    .common(|node| {
+                        Some(
+                            node.overrides
+                                .iter()
+                                .filter(|field| !PROPERTY_FIELDS.contains(&field.as_str()))
+                                .cloned()
+                                .collect::<Vec<_>>(),
+                        )
+                    })
                     .and_then(|overrides| overrides.same().cloned()),
             }
         } else if selection.all_kinds(&[NodeKind::Component, NodeKind::ComponentSet]) {
@@ -160,7 +158,18 @@ impl Section for ComponentsSection {
             self.swap = None;
             return false;
         }
-        self.show_variants(selection, window, cx);
+        self.own_properties = match self.subject {
+            Subject::Mains { set: Some(_), .. } => document
+                .variant_properties(selection.nodes()[0].id())
+                .into_iter()
+                .collect(),
+            _ => Vec::new(),
+        };
+        if matches!(self.subject, Subject::Instances { .. }) {
+            self.instance_properties
+                .show(&self.edits, selection, window, cx);
+        }
+        self.swap_property.show(selection);
         self.show_description(selection, cx);
         self.selection = Some(selection.clone());
         cx.notify();
@@ -169,87 +178,6 @@ impl Section for ComponentsSection {
 }
 
 impl ComponentsSection {
-    /// Instances of variants get a select per property of their set,
-    /// rebuilt only when the set's properties change.
-    fn show_variants(
-        &mut self,
-        selection: &Selection,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let document = selection.document();
-        self.own_properties.clear();
-        let properties = match &self.subject {
-            Subject::Instances { set: Some(set), .. } => set_properties(document, *set),
-            Subject::Mains { set: Some(_), .. } => {
-                let main = selection.nodes()[0].id();
-                self.own_properties = document.variant_properties(main).into_iter().collect();
-                Vec::new()
-            }
-            _ => Vec::new(),
-        };
-        let unchanged = properties.len() == self.variants.len()
-            && properties
-                .iter()
-                .zip(&self.variants)
-                .all(|((property, values), select)| {
-                    *property == select.property && *values == select.values
-                });
-        if !unchanged {
-            self.variants = properties
-                .into_iter()
-                .map(|(property, values)| self.variant_select(property, values, window, cx))
-                .collect();
-        }
-        for variant in &self.variants {
-            let current = selection.common(|node| {
-                let main = node.component?;
-                document
-                    .variant_properties(main)
-                    .get(&variant.property)
-                    .cloned()
-            });
-            let index = current.as_ref().and_then(Shared::same).and_then(|value| {
-                variant
-                    .values
-                    .iter()
-                    .position(|candidate| candidate == value)
-            });
-            variant
-                .select
-                .update(cx, |select, cx| select.set_selected(index, cx));
-        }
-    }
-
-    fn variant_select(
-        &self,
-        property: String,
-        values: Vec<String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> VariantSelect {
-        let select = cx.new(|cx| Select::new(values.clone(), None, cx));
-        let edits = self.edits.clone();
-        let (name, choices) = (property.clone(), values.clone());
-        let events = cx.subscribe_in(&select, window, move |_, _, event, _, cx| {
-            let SelectEvent::Changed(index) = event;
-            if let Some(value) = choices.get(*index) {
-                let write = Write::command(InstanceSetVariant {
-                    layers: Targets::selection(),
-                    property: name.clone(),
-                    value: value.clone(),
-                });
-                edits.commit(write, cx);
-            }
-        });
-        VariantSelect {
-            property,
-            values,
-            select,
-            _events: events,
-        }
-    }
-
     fn show_description(&mut self, selection: &Selection, cx: &mut Context<Self>) {
         if !matches!(self.subject, Subject::Mains { .. }) {
             return;
@@ -377,19 +305,8 @@ impl ComponentsSection {
                 ),
             )
             .children(popover);
-        let variants = self.variants.iter().map(|variant| {
-            div()
-                .flex()
-                .items_center()
-                .gap(metrics::SPACE_2)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(Self::label(variant.property.clone(), cx)),
-                )
-                .child(div().flex_1().min_w_0().child(variant.select.clone()))
-        });
+        let properties = (!self.instance_properties.is_empty())
+            .then(|| self.instance_properties.render(&self.edits, cx));
         let overrides = overrides.unwrap_or_default();
         let override_rows = overrides.iter().map(|field| {
             let edits = reset_edits.clone();
@@ -423,7 +340,7 @@ impl ComponentsSection {
             .flex_col()
             .gap(metrics::GROUP_GAP)
             .child(main_row)
-            .children(variants)
+            .children(properties)
             .when(has_overrides, |this| {
                 this.child(Self::label("Overrides", cx))
                     .children(override_rows)
@@ -483,9 +400,16 @@ impl Render for ComponentsSection {
                 main_name,
                 overrides,
                 ..
-            } => PanelSection::new("Instance")
-                .child(self.render_instance(main_name, overrides, window, cx))
-                .into_any_element(),
+            } => {
+                let mut section = PanelSection::new("Instance");
+                if let Some(apply) = self.swap_property.button(cx) {
+                    section = section.action(apply);
+                }
+                section
+                    .children(self.swap_property.bound(cx))
+                    .child(self.render_instance(main_name, overrides, window, cx))
+                    .into_any_element()
+            }
             Subject::Mains { is_set, .. } => {
                 PanelSection::new(if is_set { "Component set" } else { "Component" })
                     .child(self.render_main(cx))

@@ -166,6 +166,8 @@ icons! {
         r#"<path d="M2.75 2.75H13.25V13.25H2.75ZM6.25 2.75V13.25"/>"#;
     Play => "play", "Play.",
         r#"<path d="M4.75 3L12.75 8L4.75 13Z"/>"#;
+    Restart => "restart", "Restart the prototype.",
+        r#"<path d="M3.25 8A4.75 4.75 0 1 0 4.65 4.65M2.75 2.75V5.25H5.25"/>"#;
     Stop => "stop", "Stop an agent run.",
         r#"<path d="M3.75 3.75H12.25V12.25H3.75Z"/>"#;
     Follow => "follow", "Follow an actor's viewport.",

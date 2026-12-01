@@ -90,6 +90,9 @@ pub fn build(session: &Entity<Session>, cx: &mut App) {
         if what == "instance" || what == "main" {
             components(session, &what, cx);
         }
+        if let Some(subject) = what.strip_prefix("props-") {
+            component_properties(session, subject, cx);
+        }
         if what == "presence" {
             let remote = session.remote();
             let rectangle = key("rectangle");
@@ -154,6 +157,147 @@ fn components(session: &mut Session, what: &str, cx: &mut gpui::Context<Session>
         instance["id"].clone()
     };
     let _ = session.run_json("selection.set", json!({ "layers": [selected] }), cx);
+}
+
+/// A Card component with properties (a boolean bound to its badge, a text
+/// bound to its title, an instance swap bound to a nested icon) and an
+/// exposed nested Button instance; selects an instance of it (`instance`),
+/// the component (`main`), its title (`text`), its badge (`badge`) or its
+/// icon (`icon`).
+fn component_properties(session: &mut Session, subject: &str, cx: &mut gpui::Context<Session>) {
+    let run = |session: &mut Session, cx: &mut gpui::Context<Session>, name: &str, args: Value| {
+        report(session.run_json(name, args, cx)).unwrap_or(Value::Null)
+    };
+    let made = run(
+        session,
+        cx,
+        "layer.create",
+        json!({ "layers": [
+            { "kind": "frame", "key": "card", "name": "Card", "x": 0, "y": 600, "width": 240,
+              "height": 120, "fills": ["#FFFFFF"], "corner_radius": 12,
+              "children": [
+                { "kind": "text", "key": "title", "name": "Title", "x": 16, "y": 16,
+                  "characters": "Weekly report", "font_size": 16, "fills": ["#17140F"] },
+                { "kind": "rectangle", "key": "badge", "name": "Badge", "x": 200, "y": 16,
+                  "width": 24, "height": 24, "corner_radius": 12, "fills": ["#F2662B"] }
+              ] },
+            { "kind": "star", "key": "star", "name": "Icon/Star", "x": 300, "y": 600,
+              "width": 24, "height": 24, "fills": ["#17140F"] },
+            { "kind": "ellipse", "key": "dot", "name": "Icon/Dot", "x": 340, "y": 600,
+              "width": 24, "height": 24, "fills": ["#17140F"] }
+        ] }),
+    );
+    let key = |name: &str| made["keys"][name].clone();
+    let star = run(
+        session,
+        cx,
+        "component.create",
+        json!({ "layers": [key("star")] }),
+    )["id"]
+        .clone();
+    let dot = run(
+        session,
+        cx,
+        "component.create",
+        json!({ "layers": [key("dot")] }),
+    )["id"]
+        .clone();
+    let card = run(
+        session,
+        cx,
+        "component.create",
+        json!({ "layers": [key("card")] }),
+    )["id"]
+        .clone();
+    let icon = run(
+        session,
+        cx,
+        "instance.create",
+        json!({ "component": star, "parent": card, "x": 16, "y": 80 }),
+    )["id"]
+        .clone();
+    // A nested Button (the variant set from the `instance` demo), exposed.
+    components(session, "main", cx);
+    let small = session
+        .editor()
+        .document()
+        .descendants(session.editor().document().root())
+        .find(|id| {
+            session
+                .editor()
+                .document()
+                .node(*id)
+                .is_some_and(|node| node.name == "Size=Small")
+        });
+    if let Some(small) = small {
+        let button = run(
+            session,
+            cx,
+            "instance.create",
+            json!({ "component": small, "parent": card, "x": 120, "y": 76 }),
+        )["id"]
+            .clone();
+        run(
+            session,
+            cx,
+            "component_property.expose",
+            json!({ "layers": [button] }),
+        );
+    }
+    for (property, target, layer) in [
+        (
+            json!({ "name": "Show badge", "type": "boolean", "default": true }),
+            "visible",
+            key("badge"),
+        ),
+        (
+            json!({ "name": "Title", "type": "text", "default": "Weekly report" }),
+            "characters",
+            key("title"),
+        ),
+        (
+            json!({ "name": "Icon", "type": "instance_swap", "default": star, "preferred": [star, dot] }),
+            "main_component",
+            icon.clone(),
+        ),
+    ] {
+        let name = property["name"].clone();
+        let mut args = property;
+        args["component"] = card.clone();
+        run(session, cx, "component_property.set", args);
+        run(
+            session,
+            cx,
+            "component_property.bind",
+            json!({ "layers": [layer], "target": target, "property": name }),
+        );
+    }
+    let instance = run(
+        session,
+        cx,
+        "instance.create",
+        json!({ "component": card, "x": 0, "y": 760 }),
+    )["id"]
+        .clone();
+    run(
+        session,
+        cx,
+        "instance.set_property",
+        json!({ "layers": [instance], "name": "Title", "value": { "type": "text", "value": "Monthly report" } }),
+    );
+    let selected = match subject {
+        "main" => card,
+        "text" => key("title"),
+        "badge" => key("badge"),
+        "icon" => icon,
+        _ => instance,
+    };
+    run(
+        session,
+        cx,
+        "selection.set",
+        json!({ "layers": [selected] }),
+    );
 }
 
 /// Two color styles and a text style; returns their ids.
@@ -276,6 +420,53 @@ fn critic(
                 cx,
             ));
             made.map_or_else(|| key("rectangle"), |made| made["id"].clone())
+        }
+        "prototype" | "prototype-page" | "prototype-frame" => {
+            let made = report(session.run_json(
+                "layer.create",
+                json!({ "layers": [
+                    { "kind": "frame", "key": "home", "name": "Home", "x": 800, "y": 0,
+                      "width": 200, "height": 360, "fills": ["#FFFFFF"],
+                      "children": [
+                        { "kind": "rectangle", "key": "button", "name": "Sign in button",
+                          "x": 24, "y": 280, "width": 152, "height": 40, "corner_radius": 8,
+                          "fills": ["#1F5EFF"] }
+                      ] },
+                    { "kind": "frame", "key": "details", "name": "Details", "x": 1040, "y": 0,
+                      "width": 200, "height": 360, "fills": ["#ECEBE6"] },
+                    { "kind": "frame", "key": "sheet", "name": "Sheet", "x": 1280, "y": 0,
+                      "width": 200, "height": 160, "fills": ["#FFFFFF"] }
+                ] }),
+                cx,
+            ));
+            let Some(made) = made else { return };
+            let (home, button, details) = (
+                made["keys"]["home"].clone(),
+                made["keys"]["button"].clone(),
+                made["keys"]["details"].clone(),
+            );
+            report(session.run_json(
+                "interaction.add",
+                json!({ "layers": [button], "action": { "type": "navigate", "destination": details,
+                        "transition": { "kind": { "type": "smart_animate" }, "easing": { "type": "ease_out" }, "duration_ms": 300 } } }),
+                cx,
+            ));
+            report(session.run_json(
+                "interaction.add",
+                json!({ "layers": [button], "trigger": { "type": "after_delay", "delay_ms": 800 },
+                        "action": { "type": "open_overlay", "overlay": made["keys"]["sheet"].clone(), "background": "#00000066" } }),
+                cx,
+            ));
+            report(session.run_json("flow.add", json!({ "start": home, "name": "Sign in" }), cx));
+            report(session.run_json("prototype.set_device", json!({ "device": "iphone_16" }), cx));
+            match subject {
+                "prototype-page" => {
+                    report(session.run_json("selection.set", json!({ "layers": [] }), cx));
+                    return;
+                }
+                "prototype-frame" => home,
+                _ => button,
+            }
         }
         "image" => {
             let rectangle = key("rectangle");

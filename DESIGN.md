@@ -173,7 +173,7 @@ No blur, no translucency, no inner glows, no stacked shadows.
 - **Canvas** fills everything not taken by a panel. It is the only region with color. A 1px dot grid in `--rule` appears from 400% zoom; rulers are optional and off by default.
 - **Top bar** (40px): file name and page switcher at the left; at the right, the actor row (avatars of everyone in the file, the agent included), share, and the zoom level in mono.
 - **Left panel** (240px, resizable 200–400): *Layers* above, *History* below, split by a draggable hairline. The upper region has two modes, *Layers* and *Assets*: both names sit in its title row, the current one in `--text`, the other in `--text-2` (hover `--text`); click a name to switch. No tabs, no underline.
-- **Right panel** (264px, fixed): *Inspector* for the current selection above, *Thread* below.
+- **Right panel** (264px, fixed): *Inspector* for the current selection above, *Thread* below. The Inspector has two modes, *Design* (how the selection looks) and *Prototype* (what it does when the prototype is played), switched in its title row exactly as *Layers* and *Assets* are. The title row stays put while the sections scroll.
 - **Toolbar**: floating, bottom center, 40px tall, one row of tools. It is the only floating element present at rest.
 - **Command bar** (`⌘K`): floating, top center, 560px wide. Runs any command by name and takes a plain-language request for the agent in the same field.
 - Both side panels collapse with `⌘\`. With panels hidden, presence, toolbar and command bar still work, so the canvas alone is a complete interface.
@@ -245,7 +245,13 @@ Shown wherever an agent run is visible (tag menu, thread, history group): **Stop
 
 **Menu and popover.** Floating level. Rows as above; shortcut in mono `--text-3` at the right; groups divided by a hairline with 4px margin. Popovers close on Esc or a press outside.
 
-**Inspector popover.** A popover opened from an inspector row (color picker, effect settings, style, font, component and variable pickers): 240px wide (the inspector's content width), 12px padding, floating to the left of the panel level with its row and following the row as the panel scrolls.
+**Setting row.** A setting named in `--type-ui` `--text-2` in a 72px label column, its control (select, field, color row) filling the rest of the row. Used where controls need a name rather than a one-letter field label: variable modes, scroll behavior, prototype settings, interaction details and component properties.
+
+**Interaction row.** A settings icon button that opens the interaction popover, the summary "trigger → action" in `--type-ui` `--text` (truncated), and a remove button at the right.
+
+**Component property.** On a main component, each property is two rows: its name in a field labelled with the property type's icon (visible for boolean, text, instance, component for variant) with delete at the right, then a setting row for its default (or its values) with move up at the right. On an instance, each property is a setting row (checkbox, text field or select) with reset at the right while the instance sets its own value; an exposed nested instance's properties follow under its name in `--type-ui-strong`. A layer inside a main component gets the apply-property icon (component) in its section's title row; once bound, the section's first row shows the property's name in the token treatment (mono, `--surface-active`, as a bound variable) with detach at the right.
+
+**Inspector popover.** A popover opened from an inspector row (color picker, effect settings, interaction settings, style, font, component and variable pickers): 240px wide (the inspector's content width), 12px padding, floating to the left of the panel level with its row and following the row as the panel scrolls.
 
 **Color picker.** Saturation/brightness square 160px tall; hue and alpha sliders with a 12px track (`--radius-1`, hairline border) and an 8 × 16px square thumb with a 1px `--text` border; a segmented Hex / RGB / HSL / HSB switch; inputs with a 72px alpha field; document colors as 12px swatches. Translucent colors sit on a checkerboard of 4px cells in `--surface-raised` and `--surface-active`. Gradient stops are 8 × 16px markers on the same 12px track, the chosen one bordered in `--accent`.
 
@@ -258,6 +264,8 @@ Shown wherever an agent run is visible (tag menu, thread, history group): **Stop
 **Command bar.** One 40px field, then up to eight result rows. Each result shows the command label, its id in mono `--text-3`, and its shortcut. The last row is always `Ask Claude: "<what you typed>"`.
 
 **Find bar** (`⌘F`). Floating, at the top right of the canvas, 8px from its edges, 320px wide, 8px padding. A field row (the search field, the match count in mono `--type-label` `--text-3`, then previous, next, replace and close icon buttons), an optional replace row (field and a default *Replace all* button), then up to eight result rows (28px, layer icon and name, text matches with the matching line in `--text-2`). Esc closes it and returns focus to the canvas.
+
+**Presentation window** (Present, `⌥⌘↩`). A window of its own that plays the prototype. The presentation screen is centered on the prototype's background (document color, not chrome) and scaled to fit, or shown at 100%. The only chrome is a 40px bottom bar in `--surface` with a top hairline: the current screen's name in `--type-ui` `--text-2` at the left; at the right a quiet *Restart* icon button, a quiet *Flows* menu button and a Fit / 100% select. Over a hotspot the pointer is a pointing hand. A click that hits nothing interactive flashes a 1px `--accent` outline around every hotspot once, fading out over `--duration-2`. Esc or closing the window stops the player. Transitions inside the prototype are the document's own motion: they run at their specified duration and easing, and with Reduce Motion they cut to the destination.
 
 **Toolbar.** Tools in one row with hairline dividers between groups: move, frame, shape, pen, text, comment, hand. No labels; tooltips only.
 
