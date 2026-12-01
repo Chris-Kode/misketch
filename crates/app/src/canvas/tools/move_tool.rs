@@ -7,13 +7,13 @@ use gpui::CursorStyle;
 use misketch_core::geometry::{Affine, Point, Rect, Size, Vec2};
 use misketch_core::{Document, NodeId, NodeKind};
 use misketch_editor::commands::{
-    LayerDuplicate, LayerMove, LayerMoveInto, LayerRotate, LayerSet, SelectionAdd, SelectionClear,
-    SelectionRemove, SelectionSet,
+    LayerDuplicate, LayerMove, LayerMoveInto, LayerRotate, LayerSet, LayerSetBounds, SelectionAdd,
+    SelectionClear, SelectionRemove, SelectionSet,
 };
 use misketch_editor::snap::{self, Segment, Snap};
 use misketch_editor::{Properties, Targets};
 
-use super::{Pointer, Tool, ToolContext, ToolView};
+use super::{Pointer, Snapping, Tool, ToolContext, ToolView};
 use crate::canvas::measure;
 use crate::canvas::overlay::{Badge, Overlay};
 use crate::canvas::picking::Picker;
@@ -407,6 +407,7 @@ struct MoveDrag {
     start: Point,
     start_bounds: Rect,
     candidates: Vec<Rect>,
+    snapping: Snapping,
     applied: Vec2,
     snap: Snap,
     /// The parent of the dragged layers when they all share one.
@@ -424,7 +425,8 @@ impl MoveDrag {
         let first = parents.next();
         let parent = first.filter(|first| parents.all(|other| other == *first));
         Some(Self {
-            candidates: snap::candidates(document, &layers),
+            candidates: layer_candidates(cx, &layers),
+            snapping: cx.snapping(),
             layers,
             start: start.page,
             start_bounds,
@@ -452,7 +454,11 @@ impl MoveDrag {
             projection.page_length(gpui::px(SNAP_DISTANCE)),
         );
         delta += self.snap.offset;
-        let to_pixels = snap::snap_to_pixels(self.start_bounds + delta);
+        let to_pixels = if self.snapping.pixels {
+            snap::snap_to_pixels(self.start_bounds + delta)
+        } else {
+            Vec2::ZERO
+        };
         if self.snap.offset.x == 0.0 {
             delta.x += to_pixels.x;
         }
@@ -531,6 +537,16 @@ impl MoveDrag {
     }
 }
 
+/// What dragged layers can snap to: their siblings and parent, unless
+/// snapping to layers is off in preferences.
+fn layer_candidates(cx: &ToolContext, layers: &[NodeId]) -> Vec<Rect> {
+    if cx.snapping().layers {
+        snap::candidates(cx.document(), layers)
+    } else {
+        Vec::new()
+    }
+}
+
 /// Whether a container lays its children out (auto layout).
 fn flows(document: &Document, container: NodeId) -> bool {
     document.node(container).is_some_and(|node| {
@@ -545,12 +561,9 @@ fn flows(document: &Document, container: NodeId) -> bool {
 /// One layer's state when a resize began.
 struct ResizeStart {
     layer: NodeId,
-    parent: NodeId,
     /// Local to parent.
     transform: Affine,
     size: Size,
-    /// Page-aligned bounds.
-    bounds: Rect,
 }
 
 /// Dragging a resize handle.
@@ -559,6 +572,7 @@ struct ResizeDrag {
     start_box: SelectionBox,
     layers: Vec<ResizeStart>,
     candidates: Vec<Rect>,
+    snapping: Snapping,
     guides: Vec<Segment>,
 }
 
@@ -573,17 +587,16 @@ impl ResizeDrag {
                 let node = document.node(*layer)?;
                 Some(ResizeStart {
                     layer: *layer,
-                    parent: document.parent(*layer)?,
                     transform: node.transform,
                     size: node.size,
-                    bounds: document.world_bounds(*layer),
                 })
             })
             .collect();
         Some(Self {
             handle,
             start_box,
-            candidates: snap::candidates(document, &selection),
+            candidates: layer_candidates(cx, &selection),
+            snapping: cx.snapping(),
             layers,
             guides: Vec::new(),
         })
@@ -592,74 +605,76 @@ impl ResizeDrag {
     fn update(&mut self, pointer: &Pointer, cx: &mut ToolContext) {
         let projection = *cx.projection();
         let local = self.start_box.transform.inverse() * pointer.page;
-        let mut rect = self.resized(local, pointer);
+        let rect = self.resized(local, pointer);
         self.guides.clear();
-        if is_axis_aligned(self.start_box.transform) && !pointer.modifiers.shift {
-            rect = self.snap_edges(rect, pointer, &projection);
+        if is_page_aligned(self.start_box.transform) {
+            let mut page = Rect::new(0.0, 0.0, 0.0, 0.0);
+            let from = self.start_box.transform * Point::new(rect.x0, rect.y0);
+            let to = self.start_box.transform * Point::new(rect.x1, rect.y1);
+            (page.x0, page.y0, page.x1, page.y1) = (from.x, from.y, to.x, to.y);
+            if !pointer.modifiers.shift {
+                page = self.snap_edges(page, &projection);
+            }
+            cx.run(LayerSetBounds {
+                layers: Targets::layers(self.layers.iter().map(|layer| layer.layer)),
+                x: page.x0,
+                y: page.y0,
+                width: page.x1 - page.x0,
+                height: page.y1 - page.y0,
+            });
+        } else {
+            self.apply_rotated(rect, cx);
         }
-        self.apply(rect, cx);
     }
 
     /// The box with the dragged sides at `local` (box coordinates), honoring
-    /// shift (keep proportions) and alt (from the center). Sides never cross:
-    /// a box squeezed past its opposite side stays a hairline wide.
+    /// shift (keep proportions) and alt (from the center). A side dragged
+    /// past the opposite one leaves the box inverted (negative width or
+    /// height), which mirrors the layers, as in Figma.
     fn resized(&self, local: Point, pointer: &Pointer) -> Rect {
         let start = self.start_box.rect;
         let center = start.center();
         let (mut x0, mut y0, mut x1, mut y1) = (start.x0, start.y0, start.x1, start.y1);
         let alt = pointer.modifiers.alt;
         match self.handle.x {
-            1 => {
-                x1 = local.x.max(x0);
-                if alt {
-                    x1 = local.x.max(center.x);
-                    x0 = 2.0 * center.x - x1;
-                }
-            }
-            -1 => {
-                x0 = local.x.min(x1);
-                if alt {
-                    x0 = local.x.min(center.x);
-                    x1 = 2.0 * center.x - x0;
-                }
-            }
+            1 => x1 = local.x,
+            -1 => x0 = local.x,
             _ => {}
         }
         match self.handle.y {
-            1 => {
-                y1 = local.y.max(y0);
-                if alt {
-                    y1 = local.y.max(center.y);
-                    y0 = 2.0 * center.y - y1;
-                }
-            }
-            -1 => {
-                y0 = local.y.min(y1);
-                if alt {
-                    y0 = local.y.min(center.y);
-                    y1 = 2.0 * center.y - y0;
-                }
-            }
+            1 => y1 = local.y,
+            -1 => y0 = local.y,
             _ => {}
         }
-        let mut rect = Rect::new(x0, y0, x1, y1);
-        if pointer.modifiers.shift && start.width() > 0.0 && start.height() > 0.0 {
-            rect = keep_proportions(start, rect, self.handle, alt);
+        if alt {
+            match self.handle.x {
+                1 => x0 = 2.0 * center.x - x1,
+                -1 => x1 = 2.0 * center.x - x0,
+                _ => {}
+            }
+            match self.handle.y {
+                1 => y0 = 2.0 * center.y - y1,
+                -1 => y1 = 2.0 * center.y - y0,
+                _ => {}
+            }
         }
-        rect
+        let rect = Rect::new(x0, y0, x1, y1);
+        if pointer.modifiers.shift && start.width() > 0.0 && start.height() > 0.0 {
+            keep_proportions(start, rect, self.handle, alt)
+        } else {
+            rect
+        }
     }
 
-    /// Snaps the dragged sides of `rect` to sibling edges and centers, then
-    /// to whole pixels.
-    fn snap_edges(&mut self, rect: Rect, pointer: &Pointer, projection: &Projection) -> Rect {
+    /// Snaps the dragged sides of `page` (page coordinates, possibly
+    /// inverted) to sibling edges and centers, then to whole pixels.
+    fn snap_edges(&mut self, mut page: Rect, projection: &Projection) -> Rect {
         let threshold = projection.page_length(gpui::px(SNAP_DISTANCE));
-        let page = self.start_box.transform.transform_rect_bbox(rect);
-        let mut snapped = page;
-        let _ = pointer;
+        let (low_y, high_y) = (page.y0.min(page.y1), page.y0.max(page.y1));
+        let (low_x, high_x) = (page.x0.min(page.x1), page.x0.max(page.x1));
         if self.handle.x != 0 {
             let x = if self.handle.x > 0 { page.x1 } else { page.x0 };
-            let edge = Rect::new(x, page.y0, x, page.y1);
-            let snap = snap::snap(edge, &self.candidates, threshold);
+            let snap = snap::snap(Rect::new(x, low_y, x, high_y), &self.candidates, threshold);
             let moved = if snap.offset.x != 0.0 {
                 self.guides.extend(
                     snap.guides
@@ -667,19 +682,20 @@ impl ResizeDrag {
                         .filter(|guide| guide.from.x == guide.to.x),
                 );
                 x + snap.offset.x
-            } else {
+            } else if self.snapping.pixels {
                 x.round()
+            } else {
+                x
             };
             if self.handle.x > 0 {
-                snapped.x1 = moved.max(snapped.x0);
+                page.x1 = moved;
             } else {
-                snapped.x0 = moved.min(snapped.x1);
+                page.x0 = moved;
             }
         }
         if self.handle.y != 0 {
             let y = if self.handle.y > 0 { page.y1 } else { page.y0 };
-            let edge = Rect::new(page.x0, y, page.x1, y);
-            let snap = snap::snap(edge, &self.candidates, threshold);
+            let snap = snap::snap(Rect::new(low_x, y, high_x, y), &self.candidates, threshold);
             let moved = if snap.offset.y != 0.0 {
                 self.guides.extend(
                     snap.guides
@@ -687,73 +703,56 @@ impl ResizeDrag {
                         .filter(|guide| guide.from.y == guide.to.y),
                 );
                 y + snap.offset.y
-            } else {
+            } else if self.snapping.pixels {
                 y.round()
+            } else {
+                y
             };
             if self.handle.y > 0 {
-                snapped.y1 = moved.max(snapped.y0);
+                page.y1 = moved;
             } else {
-                snapped.y0 = moved.min(snapped.y1);
+                page.y0 = moved;
             }
         }
-        self.start_box
-            .transform
-            .inverse()
-            .transform_rect_bbox(snapped)
+        page
     }
 
-    /// Sets every layer to its share of `rect` (box coordinates).
-    fn apply(&self, rect: Rect, cx: &mut ToolContext) {
-        let start = self.start_box.rect;
-        let scale_x = rect.width() / start.width().max(f64::EPSILON);
-        let scale_y = rect.height() / start.height().max(f64::EPSILON);
-        for layer in &self.layers {
-            let (origin, size) = if self.layers.len() == 1 {
-                (layer.transform * Point::new(rect.x0, rect.y0), rect.size())
-            } else {
-                // Several layers: each keeps its place within the selection
-                // box, scaled with it.
-                let map = |point: Point| {
-                    Point::new(
-                        rect.x0 + (point.x - start.x0) * scale_x,
-                        rect.y0 + (point.y - start.y0) * scale_y,
-                    )
-                };
-                let page_origin = map(layer.bounds.origin());
-                let parent_from_page = cx.document().page_to_local(layer.parent, page_origin);
-                let offset = layer.transform * Point::ZERO
-                    - cx.document()
-                        .page_to_local(layer.parent, layer.bounds.origin());
-                (
-                    parent_from_page + offset,
-                    Size::new(layer.size.width * scale_x, layer.size.height * scale_y),
-                )
-            };
-            cx.run(LayerSet {
-                layers: Targets::layers([layer.layer]),
-                properties: Properties {
-                    x: Some(origin.x),
-                    y: Some(origin.y),
-                    width: Some(size.width.max(f64::EPSILON)),
-                    height: (layer.size.height > 0.0).then_some(size.height.max(f64::EPSILON)),
-                    ..Properties::default()
-                },
-            });
-        }
+    /// Resizes one rotated layer along its own axes to `rect` (its box
+    /// coordinates). Page-space bounds cannot express this, so the layer's
+    /// origin and size are set directly; sides do not cross here.
+    fn apply_rotated(&self, rect: Rect, cx: &mut ToolContext) {
+        let Some(layer) = self.layers.first() else {
+            return;
+        };
+        let x0 = rect.x0.min(rect.x1);
+        let y0 = rect.y0.min(rect.y1);
+        let origin = layer.transform * Point::new(x0, y0);
+        cx.run(LayerSet {
+            layers: Targets::layers([layer.layer]),
+            properties: Properties {
+                x: Some(origin.x),
+                y: Some(origin.y),
+                width: Some(rect.width().abs().max(f64::EPSILON)),
+                height: (layer.size.height > 0.0).then_some(rect.height().abs().max(f64::EPSILON)),
+                ..Properties::default()
+            },
+        });
     }
 }
 
 /// `rect` grown so that it keeps `start`'s proportions, the way shift does
 /// with a resize handle.
 fn keep_proportions(start: Rect, rect: Rect, handle: Handle, from_center: bool) -> Rect {
-    let ratio = start.width() / start.height();
+    let scale_x = rect.width() / start.width();
+    let scale_y = rect.height() / start.height();
     let scale = match (handle.x, handle.y) {
-        (0, _) => rect.height() / start.height(),
-        (_, 0) => rect.width() / start.width(),
-        _ => (rect.width() / start.width()).max(rect.height() / start.height()),
+        (0, _) => scale_y.abs(),
+        (_, 0) => scale_x.abs(),
+        _ => scale_x.abs().max(scale_y.abs()),
     };
-    let width = start.height() * scale * ratio;
-    let height = start.height() * scale;
+    // Keep the direction each side was dragged in, so crossing still flips.
+    let width = start.width() * scale * if scale_x < 0.0 { -1.0 } else { 1.0 };
+    let height = start.height() * scale * if scale_y < 0.0 { -1.0 } else { 1.0 };
     let center = start.center();
     let x0 = match handle.x {
         _ if from_center => center.x - width / 2.0,
@@ -770,10 +769,12 @@ fn keep_proportions(start: Rect, rect: Rect, handle: Handle, from_center: bool) 
     Rect::new(x0, y0, x0 + width, y0 + height)
 }
 
-/// Whether a transform keeps page axes (no rotation or skew).
-fn is_axis_aligned(transform: Affine) -> bool {
-    let [_, b, c, _, _, _] = transform.as_coeffs();
-    b.abs() < 1e-9 && c.abs() < 1e-9
+/// Whether a transform keeps page axes and their directions (no rotation,
+/// skew or mirroring), so box coordinates map to page coordinates edge for
+/// edge.
+fn is_page_aligned(transform: Affine) -> bool {
+    let [a, b, c, d, _, _] = transform.as_coeffs();
+    b.abs() < 1e-9 && c.abs() < 1e-9 && a > 0.0 && d > 0.0
 }
 
 /// Dragging a rotation zone.

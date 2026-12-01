@@ -38,10 +38,10 @@ impl Command for BooleanCreate {
     const KIND: CommandKind = CommandKind::Edit;
     const NEEDS_SELECTION: bool = true;
     const SHORTCUTS: &'static [Shortcut] = &[
-        Shortcut::with("cmd-alt-u", r#"{"operation":"union"}"#),
-        Shortcut::with("cmd-alt-s", r#"{"operation":"subtract"}"#),
-        Shortcut::with("cmd-alt-i", r#"{"operation":"intersect"}"#),
-        Shortcut::with("cmd-alt-x", r#"{"operation":"exclude"}"#),
+        Shortcut::with("alt-shift-u", r#"{"operation":"union"}"#),
+        Shortcut::with("alt-shift-s", r#"{"operation":"subtract"}"#),
+        Shortcut::with("alt-shift-i", r#"{"operation":"intersect"}"#),
+        Shortcut::with("alt-shift-e", r#"{"operation":"exclude"}"#),
     ];
 
     fn run(self, context: &mut Context) -> Result<CreatedLayer, CommandError> {

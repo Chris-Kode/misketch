@@ -38,6 +38,8 @@ struct Drawing {
     layer: Option<NodeId>,
     /// The shape's page box (or, for lines, from start to end).
     shape: Rect,
+    /// Whether to keep the shape on whole pixels (preferences).
+    pixels: bool,
 }
 
 impl ShapeTool {
@@ -54,7 +56,7 @@ impl ShapeTool {
     }
 
     /// The box (or line) from the press to `pointer`, with shift and alt.
-    fn shape(&self, start: Point, pointer: &Pointer) -> Rect {
+    fn shape(&self, start: Point, pointer: &Pointer, pixels: bool) -> Rect {
         let mut end = pointer.page;
         let mut delta = end - start;
         if pointer.modifiers.shift {
@@ -78,6 +80,9 @@ impl ShapeTool {
             return Rect::new(begin.x, begin.y, end.x, end.y);
         }
         let rect = Rect::from_points(begin, end);
+        if !pixels {
+            return rect;
+        }
         // Whole pixels, as Figma draws with the pixel grid on.
         Rect::new(
             rect.x0.round(),
@@ -176,7 +181,8 @@ impl Tool for ShapeTool {
     fn press(&mut self, pointer: &Pointer, cx: &mut ToolContext) {
         let page = cx.projection().page();
         let mut start = *pointer;
-        if !self.is_line() {
+        let pixels = cx.snapping().pixels;
+        if !self.is_line() && pixels {
             start.page = Point::new(start.page.x.round(), start.page.y.round());
         }
         let parent = Picker::new(cx.document(), page, &[], 0.0).drop_target(start.page, &[]);
@@ -185,6 +191,7 @@ impl Tool for ShapeTool {
             parent,
             layer: None,
             shape: Rect::from_origin_size(start.page, (0.0, 0.0)),
+            pixels,
         });
     }
 
@@ -196,7 +203,7 @@ impl Tool for ShapeTool {
         if drawing.layer.is_none() && travelled < DRAG_THRESHOLD {
             return;
         }
-        let shape = self.shape(drawing.start.page, pointer);
+        let shape = self.shape(drawing.start.page, pointer, drawing.pixels);
         let (parent, layer) = (drawing.parent, drawing.layer);
         let layer = match layer {
             Some(layer) => {

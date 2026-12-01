@@ -155,10 +155,28 @@ impl<'a> ToolContext<'a> {
         self.requests.view = Some(view);
     }
 
+    /// Which snapping the person has turned on in preferences.
+    pub fn snapping(&self) -> Snapping {
+        let settings = crate::settings::Settings::get(self.cx);
+        Snapping {
+            layers: settings.snap_to_layers,
+            pixels: settings.snap_to_pixels,
+        }
+    }
+
     /// The app, for clipboard access and the like.
     pub fn app(&mut self) -> &mut App {
         self.cx
     }
+}
+
+/// The snapping preferences tools honor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Snapping {
+    /// Snap to other layers' edges, centers and spacing (smart guides).
+    pub layers: bool,
+    /// Snap positions and sizes to whole pixels.
+    pub pixels: bool,
 }
 
 /// What a tool shows and reads, without changing anything.

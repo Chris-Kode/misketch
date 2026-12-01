@@ -7,8 +7,6 @@
 
 use gpui::SharedString;
 
-use crate::actor::Actor;
-
 /// One command entry as the command bar, menus and keymap list it: a
 /// command id with the arguments to run it with (DESIGN.md §2: every change
 /// is a named command).
@@ -34,20 +32,6 @@ impl CommandInfo {
             arguments: self.arguments.clone(),
         }
     }
-}
-
-/// One message in the file thread (DESIGN.md §7.4): a left-aligned row
-/// starting with the avatar and name, never a bubble.
-#[derive(Clone, Debug)]
-pub struct ThreadMessage {
-    /// Who wrote it.
-    pub author: Actor,
-    /// Time, preformatted (`12:04`).
-    pub time: SharedString,
-    /// The message text.
-    pub text: SharedString,
-    /// For messages that changed the file: the number of changes.
-    pub changes: Option<usize>,
 }
 
 /// A project the start screen lists.

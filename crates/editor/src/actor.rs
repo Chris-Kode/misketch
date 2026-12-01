@@ -193,6 +193,48 @@ pub struct Actor {
     pub following: Option<ActorId>,
     /// What the actor's canvas shows besides the content.
     pub view: ViewOptions,
+    /// What the actor is changing right now (during a drag or scrub, or the
+    /// latest edit of an agent's run), so the inspector can outline those
+    /// fields in the actor's color and keep them read-only for others.
+    pub editing: Option<Editing>,
+}
+
+/// Layers and properties an actor is in the middle of changing.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Editing {
+    /// The layers being changed.
+    pub layers: Vec<NodeId>,
+    /// The properties being changed, by name (`transform`, `size`, `fills`,
+    /// `text`, …), as in layer.get.
+    pub properties: Vec<String>,
+}
+
+impl Editing {
+    /// What `change` patched or created.
+    pub(crate) fn of(change: &misketch_core::Change) -> Self {
+        let mut editing = Self::default();
+        editing.add(change);
+        editing
+    }
+
+    /// Adds what `change` patched or created.
+    pub(crate) fn add(&mut self, change: &misketch_core::Change) {
+        for op in change.ops() {
+            let (layer, fields) = match op {
+                misketch_core::Op::Patch { id, patch } => (*id, patch.fields()),
+                misketch_core::Op::Insert { node, .. } => (node.id(), Vec::new()),
+                _ => continue,
+            };
+            if !self.layers.contains(&layer) {
+                self.layers.push(layer);
+            }
+            for field in fields {
+                if !self.properties.iter().any(|known| known == field) {
+                    self.properties.push(field.to_owned());
+                }
+            }
+        }
+    }
 }
 
 /// Canvas aids each actor turns on or off for their own view.

@@ -3173,10 +3173,12 @@ dependencies = [
  "gpui-pre-platform",
  "image",
  "imagesize 0.13.0",
+ "misketch-agent",
  "misketch-core",
  "misketch-editor",
  "misketch-render",
  "misketch-update",
+ "serde",
  "serde_json",
  "unicode-segmentation",
 ]

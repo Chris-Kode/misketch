@@ -465,7 +465,7 @@ impl Command for LayerBringToFront {
         "Moves layers above all their siblings, keeping their order. Returns nothing.";
     const CATEGORY: Category = Category::Layer;
     const KIND: CommandKind = CommandKind::Edit;
-    const SHORTCUTS: &'static [Shortcut] = &[Shortcut::new("]")];
+    const SHORTCUTS: &'static [Shortcut] = &[Shortcut::new("cmd-alt-]")];
 
     const NEEDS_SELECTION: bool = true;
 
@@ -490,7 +490,7 @@ impl Command for LayerSendToBack {
         "Moves layers below all their siblings, keeping their order. Returns nothing.";
     const CATEGORY: Category = Category::Layer;
     const KIND: CommandKind = CommandKind::Edit;
-    const SHORTCUTS: &'static [Shortcut] = &[Shortcut::new("[")];
+    const SHORTCUTS: &'static [Shortcut] = &[Shortcut::new("cmd-alt-[")];
 
     const NEEDS_SELECTION: bool = true;
 
@@ -614,7 +614,7 @@ impl Command for LayerSetMask {
     const DESCRIPTION: &'static str = "Makes layers masks for the siblings above them (alpha, vector or luminance), or plain layers again with `none`; without `mask` it toggles an alpha mask. Returns nothing.";
     const CATEGORY: Category = Category::Layer;
     const KIND: CommandKind = CommandKind::Edit;
-    const SHORTCUTS: &'static [Shortcut] = &[Shortcut::new("cmd-alt-m")];
+    const SHORTCUTS: &'static [Shortcut] = &[Shortcut::new("cmd-ctrl-m")];
 
     const NEEDS_SELECTION: bool = true;
 
