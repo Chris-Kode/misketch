@@ -29,8 +29,8 @@ use misketch_core::{NodeId, NodeKind, geometry, prototype::Trigger};
 use misketch_editor::{
     Editor, Player,
     commands::{
-        PlayerStatus, PointerEvent, PrototypeKey, PrototypePlay, PrototypePointer, PrototypeScroll,
-        PrototypeStop, PrototypeWait,
+        PlayerStatus, PointerEvent, PrototypeBack, PrototypeKey, PrototypePlay, PrototypePointer,
+        PrototypeRestart, PrototypeScroll, PrototypeStop, PrototypeWait,
     },
 };
 
@@ -229,6 +229,19 @@ impl Presentation {
         }
     }
 
+    /// Runs a player command at this moment and shows the result.
+    fn drive<C>(&mut self, command: C, window: &mut Window, cx: &mut Context<Self>)
+    where
+        C: misketch_editor::Command<Output = PlayerStatus>,
+    {
+        if let Ok(status) = self
+            .session
+            .update(cx, |session, cx| session.run(command, cx))
+        {
+            self.settle(status, window, cx);
+        }
+    }
+
     /// After the player moved: open its links, cut transitions short under
     /// Reduce Motion, wake for its next timer and draw.
     fn settle(&mut self, status: PlayerStatus, window: &mut Window, cx: &mut Context<Self>) {
@@ -374,12 +387,7 @@ impl Presentation {
             y: at.y,
             at_ms: Some(self.now()),
         };
-        if let Ok(status) = self
-            .session
-            .update(cx, |session, cx| session.run(command, cx))
-        {
-            self.settle(status, window, cx);
-        }
+        self.drive(command, window, cx);
     }
 
     fn scroll(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -397,12 +405,7 @@ impl Presentation {
             dy: -f64::from(delta.y / scale),
             at_ms: Some(self.now()),
         };
-        if let Ok(status) = self
-            .session
-            .update(cx, |session, cx| session.run(command, cx))
-        {
-            self.settle(status, window, cx);
-        }
+        self.drive(command, window, cx);
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -417,12 +420,7 @@ impl Presentation {
             key: event.keystroke.key.clone(),
             at_ms: Some(self.now()),
         };
-        if let Ok(status) = self
-            .session
-            .update(cx, |session, cx| session.run(command, cx))
-        {
-            self.settle(status, window, cx);
-        }
+        self.drive(command, window, cx);
     }
 
     /// Whether a layer with a pointer interaction is under `point`.
@@ -540,6 +538,7 @@ impl Presentation {
 
     fn render_bottom_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let colors = *Theme::of(cx).colors();
+        let can_go_back = self.player(cx).is_some_and(Player::can_go_back);
         let name: SharedString = self
             .player(cx)
             .and_then(|player| player.document().node(player.screen()))
@@ -563,8 +562,26 @@ impl Presentation {
                     .items_center()
                     .gap(metrics::SPACE_2)
                     .child(
-                        IconButton::new("restart", Icon::Restart, "Restart")
-                            .on_click(cx.listener(|this, _, window, cx| this.restart(window, cx))),
+                        IconButton::new("back", Icon::ChevronLeft, "Back")
+                            .disabled(!can_go_back)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                let back = PrototypeBack {
+                                    at_ms: Some(this.now()),
+                                };
+                                this.drive(back, window, cx)
+                            })),
+                    )
+                    .child(
+                        // Starts over from the file as it is now, so edits
+                        // made in the main window show.
+                        IconButton::new("restart", Icon::Restart, "Restart").on_click(cx.listener(
+                            |this, _, window, cx| {
+                                let restart = PrototypeRestart {
+                                    at_ms: Some(this.now()),
+                                };
+                                this.drive(restart, window, cx)
+                            },
+                        )),
                     )
                     .child(
                         div()

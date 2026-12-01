@@ -28,9 +28,18 @@ fn compact_object(object: &Map<String, Value>) -> Value {
                 other => return other,
             };
             for (key, value) in object {
-                if key != "anyOf" && !is_dropped_key(key) {
-                    merged.insert(key.clone(), compact(value));
+                if key == "anyOf" || is_dropped_key(key) {
+                    continue;
                 }
+                // The field's description says what it is for; the type's own
+                // description may say how to write it. Keep both.
+                let value = match (key.as_str(), merged.get(key), compact(value)) {
+                    ("description", Some(Value::String(inner)), Value::String(outer)) => {
+                        Value::String(format!("{outer} {inner}"))
+                    }
+                    (_, _, value) => value,
+                };
+                merged.insert(key.clone(), value);
             }
             return Value::Object(merged);
         }

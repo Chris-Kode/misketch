@@ -215,11 +215,9 @@ impl Document {
                 ComponentPropertyKind::Variant { .. } => {
                     PropertyValue::Variant(variant.get(&property.name).cloned().unwrap_or_default())
                 }
-                kind => node
-                    .property_values
-                    .get(&property.name)
+                kind => self
+                    .set_value(instance, &property.name)
                     .filter(|value| kind.accepts(value))
-                    .cloned()
                     .unwrap_or_else(|| kind.default_value()),
             };
             found.push(InstanceProperty {
@@ -237,6 +235,59 @@ impl Document {
                 self.collect_instance_properties(nested, found);
             }
         }
+    }
+
+    /// The value set for property `name` on `instance`: its own, or else
+    /// the one its main component's nested instance sets, and so on down
+    /// a chain of nested instances. `None` means the default.
+    pub(super) fn set_value(&self, instance: NodeId, name: &str) -> Option<PropertyValue> {
+        let mut current = self.node(instance);
+        while let Some(node) = current {
+            if let Some(value) = node.property_values.get(name) {
+                return Some(value.clone());
+            }
+            current = node
+                .source
+                .and_then(|source| self.node(source))
+                .filter(|source| source.kind == NodeKind::Instance);
+        }
+        None
+    }
+
+    /// Every value set on `instance` or inherited along its chain (see
+    /// [`Document::set_value`]), its own winning.
+    pub(super) fn inherited_values(&self, instance: NodeId) -> BTreeMap<String, PropertyValue> {
+        let mut values = BTreeMap::new();
+        let mut current = self.node(instance);
+        while let Some(node) = current {
+            for (name, value) in &node.property_values {
+                values.entry(name.clone()).or_insert_with(|| value.clone());
+            }
+            current = node
+                .source
+                .and_then(|source| self.node(source))
+                .filter(|source| source.kind == NodeKind::Instance);
+        }
+        values
+    }
+
+    /// Instances whose values fall back on `instance`'s: the copies of it
+    /// in instances of its main component, and theirs in turn.
+    pub(super) fn inheriting_instances(&self, instance: NodeId) -> Vec<NodeId> {
+        let mut found = Vec::new();
+        let mut pending = vec![instance];
+        while let Some(id) = pending.pop() {
+            for mirror in self.mirrors_of(id) {
+                if self
+                    .node(mirror)
+                    .is_some_and(|node| node.kind == NodeKind::Instance)
+                {
+                    found.push(mirror);
+                    pending.push(mirror);
+                }
+            }
+        }
+        found
     }
 
     /// The node holding the property definitions for `id` (a component, a
@@ -770,18 +821,18 @@ impl Edit<'_> {
         if !matches!(node.kind, NodeKind::Component | NodeKind::Instance) {
             return;
         }
-        let values = node.property_values.clone();
         let properties = self.component_properties(owner);
-        let value_of = |name: &str| -> Option<PropertyValue> {
-            let property = properties.iter().find(|property| property.name == name)?;
-            Some(
-                values
-                    .get(name)
+        let values: BTreeMap<String, PropertyValue> = properties
+            .iter()
+            .map(|property| {
+                let value = self
+                    .set_value(owner, &property.name)
                     .filter(|value| property.kind.accepts(value))
-                    .cloned()
-                    .unwrap_or_else(|| property.kind.default_value()),
-            )
-        };
+                    .unwrap_or_else(|| property.kind.default_value());
+                (property.name.clone(), value)
+            })
+            .collect();
+        let value_of = |name: &str| values.get(name).cloned();
         for layer in self.owned_layers(owner) {
             let Some(node) = self.node(layer) else {
                 continue;

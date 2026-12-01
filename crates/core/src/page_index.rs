@@ -633,14 +633,22 @@ fn in_parent(child: &Placed, bounds: Option<Rect>) -> Option<Rect> {
 }
 
 /// `content` (local coordinates) grown by the node's visible drop shadows
-/// and layer blurs.
+/// and layer blurs, and edges moved out by textures.
 ///
 /// Blur radii follow Figma and CSS: the radius is twice the Gaussian's
 /// standard deviation, and bounds extend three deviations, past which less
 /// than 0.3% of the color remains.
 fn with_effects(node: &Node, content: Option<Rect>) -> Option<Rect> {
-    let content = content?;
+    let mut content = content?;
     let extent = |radius: f64| radius.max(0.0) * 1.5;
+    // A texture moves edges outward by up to its radius.
+    for effect in node.effects.iter().filter(|effect| effect.is_visible()) {
+        if let Effect::Texture(texture) = effect
+            && !texture.clip_to_shape
+        {
+            content = content.inflate(texture.radius.max(0.0), texture.radius.max(0.0));
+        }
+    }
     let mut bounds = content;
     for effect in node.effects.iter().filter(|effect| effect.is_visible()) {
         if let Effect::DropShadow(shadow) = effect {
@@ -651,7 +659,8 @@ fn with_effects(node: &Node, content: Option<Rect>) -> Option<Rect> {
     }
     for effect in node.effects.iter().filter(|effect| effect.is_visible()) {
         if let Effect::LayerBlur(blur) = effect {
-            bounds = bounds.inflate(extent(blur.radius), extent(blur.radius));
+            let radius = blur.largest_radius();
+            bounds = bounds.inflate(extent(radius), extent(radius));
         }
     }
     Some(bounds)

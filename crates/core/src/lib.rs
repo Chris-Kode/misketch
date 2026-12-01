@@ -38,7 +38,7 @@ pub use component::{
     ComponentProperty, ComponentPropertyKind, InstanceProperty, PropertyTarget, PropertyValue,
 };
 pub use document::{Change, Document, DocumentError, Edit, Op};
-pub use effect::{Blur, Effect, Shadow};
+pub use effect::{Blur, BlurRamp, Effect, Glass, Noise, NoiseMode, Shadow, Texture};
 pub use hit::{Hit, HitPart, RectHit};
 pub use layout::{
     AlignContent, AutoLayout, Constraint, Constraints, CrossAlign, GridCell, GridLayout,

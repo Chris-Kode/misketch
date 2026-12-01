@@ -343,6 +343,8 @@ impl Writer<'_> {
                         format!("blur({})", px(blur.radius / 2.0)),
                     );
                 }
+                // CSS has no declaration for these; they export as images.
+                Effect::Noise(_) | Effect::Texture(_) | Effect::Glass(_) => {}
             }
         }
         if !shadows.is_empty() {
