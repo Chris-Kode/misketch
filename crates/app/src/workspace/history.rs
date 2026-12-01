@@ -97,6 +97,31 @@ impl HistoryPanel {
         cx.notify();
     }
 
+    /// Expands `run` and scrolls its group into view, as "view in history"
+    /// from the thread does. Does nothing for a run the history no longer
+    /// holds.
+    #[allow(
+        dead_code,
+        reason = "called by the thread's \"view in history\" once the agent is wired in"
+    )]
+    pub fn reveal_run(&mut self, run: RunId, cx: &mut Context<Self>) {
+        self.expanded.insert(run);
+        self.rows = flatten(self.session.read(cx).editor(), &self.expanded);
+        let header = self
+            .rows
+            .iter()
+            .position(|row| matches!(row, FlatEntry::Run { id, .. } if *id == run));
+        if let Some(header) = header {
+            let last = self.rows[header + 1..]
+                .iter()
+                .take_while(|row| matches!(row, FlatEntry::Entry { in_run: true, .. }))
+                .count();
+            VirtualList::reveal(&self.scroll, header + last);
+            VirtualList::reveal(&self.scroll, header);
+        }
+        cx.notify();
+    }
+
     fn toggle(&mut self, run: RunId, cx: &mut Context<Self>) {
         if !self.expanded.remove(&run) {
             self.expanded.insert(run);

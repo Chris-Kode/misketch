@@ -169,6 +169,15 @@ impl Session {
         &self.folder
     }
 
+    /// The project's `.misketch/` folder, for local state that is not shared
+    /// or versioned (the agent's thread, view state).
+    pub fn state_folder(&self) -> PathBuf {
+        self.project
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .state_folder()
+    }
+
     /// The renderer for this project's images, for exports and thumbnails.
     pub fn renderer(&self) -> &Renderer {
         &self.renderer
