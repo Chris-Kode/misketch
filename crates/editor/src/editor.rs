@@ -45,6 +45,7 @@ pub(crate) struct State {
     pub(crate) renderer: Renderer,
     /// Each actor's last duplicate: the originals and their copies, for
     /// repeating the copies' offset.
+    pub(crate) comments: crate::Comments,
     pub(crate) duplicates:
         HashMap<ActorId, (Vec<misketch_core::NodeId>, Vec<misketch_core::NodeId>)>,
 }
@@ -70,6 +71,7 @@ impl Editor {
                 events: Events::default(),
                 renderer: Renderer::new(assets.clone()),
                 duplicates: HashMap::new(),
+                comments: crate::Comments::default(),
                 assets,
             },
             you: ActorId(0),
@@ -78,6 +80,18 @@ impl Editor {
         };
         editor.you = editor.join(ActorKind::Human, "You");
         editor
+    }
+
+    /// The same editor with the project's stored comments.
+    pub fn with_comments(mut self, comments: crate::Comments) -> Self {
+        self.state.comments = comments;
+        self
+    }
+
+    /// The file's comments. Store them with
+    /// `misketch_core::Project::save_comments` after an [`Event::Comments`].
+    pub fn comments(&self) -> &crate::Comments {
+        &self.state.comments
     }
 
     /// The document as it is now.
@@ -118,8 +132,7 @@ impl Editor {
         let (Some(actor), Some(command)) = (self.actor(actor), registry::find(id)) else {
             return false;
         };
-        (command.meta.kind != CommandKind::Edit || actor.role.can_edit())
-            && (command.is_enabled)(self, actor)
+        allowed(command.meta.kind, actor.role) && (command.is_enabled)(self, actor)
     }
 
     /// Runs a command as `actor` and returns its typed result.
@@ -183,6 +196,7 @@ impl Editor {
             viewport: Viewport::default(),
             status: Status::Idle,
             following: None,
+            view: crate::ViewOptions::default(),
         };
         if let Some(page) = page {
             actor.viewport = framed_page(&self.state.document, page, actor.viewport);
@@ -288,7 +302,7 @@ impl Editor {
         let Some(acting) = self.state.actors.get(&actor) else {
             return Err(CommandError::UnknownActor(actor));
         };
-        if meta.kind == CommandKind::Edit && !acting.role.can_edit() {
+        if !allowed(meta.kind, acting.role) {
             return Err(CommandError::NotAllowed {
                 name: acting.name.clone(),
                 role: acting.role,
@@ -434,6 +448,15 @@ impl Editor {
             acting.status = status;
             self.state.events.push(Event::Actor(actor));
         }
+    }
+}
+
+/// Whether `role` may run commands of `kind`.
+fn allowed(kind: CommandKind, role: Role) -> bool {
+    match kind {
+        CommandKind::Edit => role.can_edit(),
+        CommandKind::Comment => role.can_comment(),
+        CommandKind::Query | CommandKind::View | CommandKind::Host => true,
     }
 }
 

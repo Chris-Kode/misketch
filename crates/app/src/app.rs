@@ -20,6 +20,7 @@ actions!(misketch, [FocusNext, FocusPrevious]);
 pub fn init(cx: &mut App) {
     Assets::load_fonts(cx);
     Theme::init(cx);
+    crate::settings::Settings::init(cx);
     TextInput::bind_keys(cx);
     crate::components::TextArea::bind_keys(cx);
     field::bind_keys(cx);

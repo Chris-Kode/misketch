@@ -28,20 +28,19 @@ use gpui::{
 
 use self::{
     canvas::{CanvasEvent, CanvasView},
-    history::{HistoryEvent, HistoryPanel},
+    history::HistoryPanel,
     inspector::InspectorPanel,
     layers::LayersPanel,
     thread::{ThreadEvent, ThreadPanel},
 };
 use crate::{
-    actor::Actor,
     app::{self, FocusNext, FocusPrevious},
     command_bar::{CommandBar, CommandBarEvent},
     commands,
     components::toast::{Toast, ToastKind},
     components::{ButtonKind, Dialog, Menu, MenuSlot, PanelSection, Splitter},
     keymap::{self, RunCommand},
-    menu_bar, placeholder,
+    menu_bar,
     seams::CommandInfo,
     session::{Session, SessionEvent},
     theme::{Theme, ThemeStyled, metrics, motion},
@@ -158,8 +157,6 @@ pub struct Workspace {
     session: Entity<Session>,
     focus_handle: FocusHandle,
     project: SharedString,
-    pages: Vec<SharedString>,
-    page: usize,
     tool: Tool,
     remembered_tools: Vec<Tool>,
     panels_visible: bool,
@@ -181,7 +178,6 @@ pub struct Workspace {
     toast_timer: Option<gpui::Task<()>>,
     _session_events: gpui::Subscription,
     keyboard_region: Option<Region>,
-    actors: Vec<Actor>,
 }
 
 impl Focusable for Workspace {
@@ -197,19 +193,6 @@ impl Workspace {
         crate::recent_projects::record(session.read(cx).folder());
         let layers = cx.new(|cx| LayersPanel::new(session.clone(), window, cx));
         let history = cx.new(|cx| HistoryPanel::new(session.clone(), window, cx));
-        cx.subscribe_in(
-            &history,
-            window,
-            |this, _, event: &HistoryEvent, window, cx| {
-                let HistoryEvent::RevertRun(run) = event;
-                let revert = RunCommand {
-                    id: "history.revert_run".into(),
-                    arguments: serde_json::json!({ "run": run }).to_string().into(),
-                };
-                this.run(&revert, window, cx)
-            },
-        )
-        .detach();
         let inspector = cx.new(|cx| InspectorPanel::new(session.clone(), window, cx));
         let thread = cx.new(|cx| ThreadPanel::new(session.clone(), window, cx));
         cx.subscribe_in(
@@ -230,8 +213,6 @@ impl Workspace {
         })
         .detach();
 
-        history.update(cx, |panel, cx| panel.set_items(placeholder::history(), cx));
-
         let session_events = cx.subscribe_in(&session, window, Self::on_session_event);
         cx.observe(&crate::updates::Updates::entity(cx), |_, _, cx| cx.notify())
             .detach();
@@ -244,8 +225,6 @@ impl Workspace {
             session,
             focus_handle,
             project,
-            pages: placeholder::pages(),
-            page: 0,
             tool: Tool::Move,
             remembered_tools: Vec::new(),
             panels_visible: true,
@@ -267,7 +246,6 @@ impl Workspace {
             toast_timer: None,
             _session_events: session_events,
             keyboard_region: None,
-            actors: placeholder::actors(),
         }
     }
 
@@ -304,7 +282,20 @@ impl Workspace {
             "view.share" => self.open_share_dialog(window, cx),
             // Esc first stops following, then clears the selection.
             "selection.clear" if self.canvas.read(cx).is_following() => {
-                self.canvas.update(cx, |canvas, cx| canvas.follow(None, cx))
+                self.run_editor_command("view.follow", serde_json::json!({}), cx)
+            }
+            // Arrow keys nudge by the preferred amounts: the registry's
+            // shortcuts give a distance only for the Shift variant.
+            "layer.nudge" => {
+                let settings = crate::settings::Settings::get(cx);
+                let mut arguments = command.arguments();
+                arguments["distance"] = if arguments.get("distance").is_some() {
+                    settings.big_nudge
+                } else {
+                    settings.nudge
+                }
+                .into();
+                self.run_editor_command(id, arguments, cx)
             }
             // ⌘R without a name renames in place in the layer list.
             "layer.rename" if command.arguments().get("name").is_none() => {
@@ -361,7 +352,11 @@ impl Workspace {
                 cx.notify();
             }
             SessionEvent::Actor(_) | SessionEvent::Saved => cx.notify(),
-            SessionEvent::Document | SessionEvent::Pixels | SessionEvent::Hovered => {}
+            SessionEvent::Document
+            | SessionEvent::Pixels
+            | SessionEvent::Hovered
+            | SessionEvent::Comments
+            | SessionEvent::Mentioned { .. } => {}
         }
     }
 
@@ -531,7 +526,7 @@ impl Workspace {
     }
 
     fn open_share_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let people = cx.new(|cx| top_bar::ShareList::new(self.actors.clone(), cx));
+        let people = cx.new(|cx| top_bar::ShareList::new(self.session.clone(), window, cx));
         let dialog = cx.new(|cx| {
             Dialog::new(format!("Share {}", self.project), cx)
                 .body("Everyone in this file, the agent included, has a role.")
@@ -580,11 +575,15 @@ impl Workspace {
     fn render_left_panel(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = *Theme::of(cx).colors();
         let share = self.layers_share;
+        let editor = self.session.read(cx).editor();
+        let can_undo = editor.history().can_undo(editor.you());
+        let can_redo = editor.history().can_redo(editor.you());
         div()
             .flex()
             .flex_col()
             .w(self.left_width)
             .h_full()
+            .key_context(keymap::PANEL_CONTEXT)
             .child(
                 div()
                     .flex()
@@ -622,6 +621,7 @@ impl Workspace {
                                     "Undo",
                                 )
                                 .shortcut("cmd-z")
+                                .disabled(!can_undo)
                                 .on_click(cx.listener(
                                     |this, _, window, cx| {
                                         this.run_command("history.undo", window, cx)
@@ -635,6 +635,7 @@ impl Workspace {
                                     "Redo",
                                 )
                                 .shortcut("cmd-shift-z")
+                                .disabled(!can_redo)
                                 .on_click(cx.listener(
                                     |this, _, window, cx| {
                                         this.run_command("history.redo", window, cx)
@@ -655,6 +656,7 @@ impl Workspace {
             .flex_col()
             .w(metrics::RIGHT_PANEL_WIDTH)
             .h_full()
+            .key_context(keymap::PANEL_CONTEXT)
             .bg(colors.surface)
             .child(
                 div()

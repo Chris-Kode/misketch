@@ -39,9 +39,6 @@ use crate::session::{RemoteEditor, Session};
 /// Two presses of Escape within this time stop every run (DESIGN.md §7.5).
 const DOUBLE_ESCAPE: Duration = Duration::from_millis(500);
 
-/// The local folder name a project keeps its private state in.
-pub(crate) const STATE_FOLDER: &str = ".misketch";
-
 /// Claude in one project window. See the module documentation.
 pub struct Agent {
     session: WeakEntity<Session>,
@@ -231,11 +228,14 @@ impl Agent {
     }
 
     fn new(session: &Entity<Session>, cx: &mut Context<Self>) -> Self {
-        let (remote, project_folder) = {
+        let (remote, project_folder, state_folder) = {
             let session = session.read(cx);
-            (session.remote(), session.folder().to_owned())
+            (
+                session.remote(),
+                session.folder().to_owned(),
+                session.state_folder(),
+            )
         };
-        let state_folder = project_folder.join(STATE_FOLDER);
         let tools = Arc::new(EditorTools::new(remote.clone()));
         let server = match ToolServer::start(tools.clone()) {
             Ok(mut server) => {

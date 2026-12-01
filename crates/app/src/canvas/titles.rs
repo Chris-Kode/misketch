@@ -131,6 +131,14 @@ impl FrameTitles {
         }
     }
 
+    /// Where the title of `frame` was painted in the last frame.
+    pub fn bounds(&self, frame: NodeId) -> Option<Bounds<Pixels>> {
+        self.painted
+            .iter()
+            .find(|(id, _)| *id == frame)
+            .map(|(_, bounds)| *bounds)
+    }
+
     /// The frame whose title is under `position`, if any.
     pub fn at(&self, position: ScreenPoint<Pixels>) -> Option<NodeId> {
         self.painted

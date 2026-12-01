@@ -84,6 +84,21 @@ const SHELL: &[(&str, &str, &str, Option<&str>)] = &[
 /// Registry commands that need a pointer or a target, not a menu entry.
 const NOT_LISTED: &[&str] = &["layer.nudge", "layer.move_into", "view.follow"];
 
+/// The entry of `catalog` that runs `id` with `arguments`, if listed.
+pub fn find<'a>(
+    catalog: &'a [CommandInfo],
+    id: &str,
+    arguments: &serde_json::Value,
+) -> Option<&'a CommandInfo> {
+    catalog.iter().find(|command| {
+        command.id == id
+            && serde_json::from_str::<serde_json::Value>(&command.arguments)
+                .ok()
+                .as_ref()
+                == Some(arguments)
+    })
+}
+
 /// Every command for the person, in a stable order: the editor's registry
 /// first, then the shell's. Commands that need arguments appear once per
 /// default shortcut that supplies them ("Align left", "Align right"), and

@@ -13,17 +13,20 @@
 //!   fit, follow, zoom to selection) arrive as actor changes and animate
 //!   over `--duration-3`.
 
+use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Bounds, Context, DispatchPhase, Entity, EventEmitter, FocusHandle, Focusable, Hitbox,
-    HitboxBehavior, IntoElement, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers,
-    ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent,
-    Pixels, Point as ScreenPoint, ScrollEvent, Subscription, Window, canvas, div, prelude::*,
+    App, Bounds, Context, DispatchPhase, ElementInputHandler, Entity, EntityInputHandler,
+    EventEmitter, FocusHandle, Focusable, Hitbox, HitboxBehavior, IntoElement, KeyDownEvent,
+    KeyUpEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, PinchEvent, Pixels, Point as ScreenPoint, ScrollEvent,
+    Subscription, UTF16Selection, Window, canvas, div, prelude::*,
 };
 use misketch_core::NodeId;
+use misketch_editor::Targets;
 use misketch_editor::commands::{
-    SelectionChildren, SelectionParent, SelectionSet, ViewFollow, ViewSet,
+    LayerRename, SelectionChildren, SelectionParent, SelectionSet, ViewFollow, ViewSet,
 };
 
 use crate::{
@@ -38,10 +41,10 @@ use crate::{
         tools::{self, HandTool, Pointer, Requests, TextEditing, Tool, ToolContext, ToolView},
         viewport::{Projection, View, ViewMotion},
     },
-    components::text_input,
+    components::text_input::{self, TextInput, TextInputEvent},
     keymap::RunCommand,
     session::{Session, SessionEvent},
-    theme::{Theme, metrics},
+    theme::{Theme, ThemeStyled, TypeStyle, metrics},
     toolbar::Tool as ToolKind,
 };
 
@@ -86,6 +89,7 @@ pub struct CanvasView {
     titles: FrameTitles,
     presence: Presence,
     list_hover: Option<NodeId>,
+    renaming: Option<Renaming>,
     stats: PaintStats,
     _subscriptions: Vec<Subscription>,
 }
@@ -111,7 +115,9 @@ impl CanvasView {
                 SessionEvent::Pixels
                 | SessionEvent::Document
                 | SessionEvent::Selection(_)
-                | SessionEvent::History => {}
+                | SessionEvent::History
+                | SessionEvent::Comments
+                | SessionEvent::Mentioned { .. } => {}
                 SessionEvent::Host(_) | SessionEvent::Saved => return,
             }
             cx.notify();
@@ -148,6 +154,7 @@ impl CanvasView {
             titles: FrameTitles::default(),
             presence: Presence::default(),
             list_hover: None,
+            renaming: None,
             stats: PaintStats::default(),
             _subscriptions: vec![subscription],
         };
@@ -356,6 +363,9 @@ impl CanvasView {
         if let Some(layer) = requests.edit_text {
             let document = self.session.read(cx).editor().document();
             self.editing = Some(TextEditing::new(layer, document));
+            // The press that started editing never reaches the tool's
+            // release (editing takes the pointer), so start it afresh.
+            self.tool = tools::for_toolbar(self.tool_kind);
             if self.tool_kind != ToolKind::Move {
                 cx.emit(CanvasEvent::ToolFinished);
                 self.tool_kind = ToolKind::Move;
@@ -614,17 +624,59 @@ impl CanvasView {
         nested
     }
 
-    /// Renames a frame from its title. In-place title editing is not built
-    /// yet; the command bar's rename (`layer.rename`) covers it meanwhile.
-    fn rename_frame(&mut self, frame: NodeId, _: &mut Window, cx: &mut Context<Self>) {
-        self.session.update(cx, |session, cx| {
-            let _ = session.run(
-                SelectionSet {
-                    layers: vec![frame],
-                },
-                cx,
-            );
+    /// Renames a frame in place: a field replaces its title until enter
+    /// or a click elsewhere commits (`layer.rename`) or esc cancels.
+    fn rename_frame(&mut self, frame: NodeId, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self
+            .session
+            .read(cx)
+            .editor()
+            .document()
+            .node(frame)
+            .map(|node| node.name.clone())
+            .unwrap_or_default();
+        let input = cx.new(|cx| {
+            let mut input = TextInput::new(window, cx);
+            input.set_text(name, cx);
+            input.select_all_on_focus();
+            input
         });
+        let subscription = cx.subscribe_in(&input, window, |this, input, event, window, cx| {
+            let commit = match event {
+                TextInputEvent::Submitted | TextInputEvent::Blurred => true,
+                TextInputEvent::Cancelled => false,
+                TextInputEvent::Changed => return,
+            };
+            let Some(renaming) = this.renaming.take() else {
+                return;
+            };
+            let name = input.read(cx).text().trim().to_string();
+            if commit && !name.is_empty() {
+                this.session.update(cx, |session, cx| {
+                    let _ = session.run(
+                        LayerRename {
+                            layers: Targets::layers([renaming.frame]),
+                            name,
+                        },
+                        cx,
+                    );
+                });
+            }
+            window.focus(&this.focus_handle, cx);
+            cx.notify();
+        });
+        // The field exists once it is drawn; focus it then.
+        let field = input.clone();
+        window.on_next_frame(move |window, cx| {
+            window.focus(&field.focus_handle(cx), cx);
+            field.update(cx, |field, cx| field.select_all_text(cx));
+        });
+        self.renaming = Some(Renaming {
+            frame,
+            input,
+            _subscription: subscription,
+        });
+        cx.notify();
     }
 
     /// Paints pixels, grid, titles and overlay, and registers input
@@ -676,7 +728,9 @@ impl CanvasView {
             let editor = session.editor();
             let document = editor.document().clone();
             let overlay = self.overlay(&projection, cx);
-            self.titles.paint(&document, &projection, None, window, cx);
+            let renamed = self.renaming.as_ref().map(|renaming| renaming.frame);
+            self.titles
+                .paint(&document, &projection, renamed, window, cx);
             overlay.paint(&projection, window, cx);
         });
 
@@ -699,6 +753,13 @@ impl CanvasView {
             }
         };
         window.set_cursor_style(cursor, &hitbox);
+        if self.editing.is_some() {
+            window.handle_input(
+                &self.focus_handle,
+                ElementInputHandler::new(bounds, cx.entity()),
+                cx,
+            );
+        }
         self.listen(hitbox, window, cx);
         self.stats.record(started.elapsed(), self.tiles.len());
     }
@@ -846,6 +907,7 @@ impl Render for CanvasView {
                 .size_full(),
             )
             .children(presence)
+            .children(self.rename_field(cx))
             .when_some(following, |this, actor| {
                 this.child(
                     div()
@@ -861,6 +923,206 @@ impl Render for CanvasView {
                         ),
                 )
             })
+    }
+}
+
+/// In-place text editing takes typed text through the platform's input
+/// handler, so input methods (accents, CJK) compose into the layer. Offsets
+/// cross this boundary in UTF-16, as platforms count them.
+impl EntityInputHandler for CanvasView {
+    fn text_for_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        actual: &mut Option<Range<usize>>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let text = self.editing_text(cx)?;
+        let range = range_from_utf16(&text, &range_utf16);
+        actual.replace(range_to_utf16(&text, &range));
+        text.get(range).map(str::to_string)
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _: bool,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        let text = self.editing_text(cx)?;
+        let editing = self.editing.as_ref()?;
+        Some(UTF16Selection {
+            range: range_to_utf16(&text, &editing.selection()),
+            reversed: editing.is_reversed(),
+        })
+    }
+
+    fn set_selected_text_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(text) = self.editing_text(cx)
+            && let Some(editing) = &mut self.editing
+        {
+            editing.select(range_from_utf16(&text, &range_utf16));
+            cx.notify();
+        }
+    }
+
+    fn marked_text_range(&self, _: &mut Window, cx: &mut Context<Self>) -> Option<Range<usize>> {
+        let text = self.editing_text(cx)?;
+        let marked = self.editing.as_ref()?.marked()?;
+        Some(range_to_utf16(&text, &marked))
+    }
+
+    fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(editing) = &mut self.editing {
+            editing.unmark();
+            cx.notify();
+        }
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        range_utf16: Option<Range<usize>>,
+        text: &str,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(current) = self.editing_text(cx) else {
+            return;
+        };
+        let range = range_utf16.map(|range| range_from_utf16(&current, &range));
+        let Some(mut editing) = self.editing.take() else {
+            return;
+        };
+        self.with_tool(cx, |_, tcx| editing.commit_text(range, text, tcx));
+        self.editing.get_or_insert(editing);
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        range_utf16: Option<Range<usize>>,
+        text: &str,
+        selected_utf16: Option<Range<usize>>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(current) = self.editing_text(cx) else {
+            return;
+        };
+        let range = range_utf16.map(|range| range_from_utf16(&current, &range));
+        let selected = selected_utf16.map(|range| range_from_utf16(text, &range));
+        let Some(mut editing) = self.editing.take() else {
+            return;
+        };
+        self.with_tool(cx, |_, tcx| {
+            editing.compose_text(range, text, selected, tcx)
+        });
+        self.editing.get_or_insert(editing);
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        _: Bounds<Pixels>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        let text = self.editing_text(cx)?;
+        let range = range_from_utf16(&text, &range_utf16);
+        let corners = self
+            .editing
+            .as_ref()?
+            .range_corners(self.session.read(cx).editor().document(), range)?;
+        let projection = self.projection();
+        let points = corners.map(|corner| projection.to_window(corner));
+        let origin = points.iter().fold(points[0], |low, at| {
+            gpui::point(low.x.min(at.x), low.y.min(at.y))
+        });
+        let far = points.iter().fold(points[0], |high, at| {
+            gpui::point(high.x.max(at.x), high.y.max(at.y))
+        });
+        Some(Bounds::from_corners(origin, far))
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        point: ScreenPoint<Pixels>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        let text = self.editing_text(cx)?;
+        let page = self.projection().to_page(point);
+        let offset = self
+            .editing
+            .as_ref()?
+            .offset_at(self.session.read(cx).editor().document(), page)?;
+        Some(range_to_utf16(&text, &(offset..offset)).start)
+    }
+}
+
+impl CanvasView {
+    fn editing_text(&self, cx: &App) -> Option<String> {
+        let editing = self.editing.as_ref()?;
+        Some(editing.characters(self.session.read(cx).editor().document()))
+    }
+}
+
+/// A UTF-16 range of `text` as byte offsets.
+fn range_from_utf16(text: &str, range: &Range<usize>) -> Range<usize> {
+    let offset = |target: usize| {
+        let mut units = 0;
+        for (index, character) in text.char_indices() {
+            if units >= target {
+                return index;
+            }
+            units += character.len_utf16();
+        }
+        text.len()
+    };
+    offset(range.start)..offset(range.end)
+}
+
+/// A byte range of `text` in UTF-16 units.
+fn range_to_utf16(text: &str, range: &Range<usize>) -> Range<usize> {
+    let units = |end: usize| {
+        text.get(..end.min(text.len()))
+            .map_or(0, |prefix| prefix.encode_utf16().count())
+    };
+    units(range.start)..units(range.end)
+}
+
+/// A frame title being renamed in place.
+struct Renaming {
+    frame: NodeId,
+    input: Entity<TextInput>,
+    _subscription: Subscription,
+}
+
+impl CanvasView {
+    /// The field over a title being renamed, placed where the title was.
+    fn rename_field(&self, cx: &App) -> Option<impl IntoElement> {
+        let renaming = self.renaming.as_ref()?;
+        let bounds = self.titles.bounds(renaming.frame)?;
+        let colors = Theme::of(cx).colors();
+        let origin = bounds.origin - self.region.origin;
+        Some(
+            div()
+                .absolute()
+                .left(origin.x - metrics::HAIRLINE)
+                .top(origin.y - metrics::HAIRLINE)
+                .min_w(metrics::SPACE_7 * 2.)
+                .w(bounds.size.width)
+                .bg(colors.surface_raised)
+                .border(metrics::HAIRLINE)
+                .border_color(colors.accent)
+                .text_color(colors.text)
+                .type_style(TypeStyle::Ui)
+                .child(renaming.input.clone()),
+        )
     }
 }
 

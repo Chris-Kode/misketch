@@ -242,6 +242,22 @@ impl Menu {
         self
     }
 
+    /// Adds an item that runs `command` from the catalog, with its label and
+    /// shortcut, disabled while it cannot run. The command is dispatched
+    /// from the focused element, so the window's handler runs it.
+    pub fn command(self, command: &crate::seams::CommandInfo) -> Self {
+        let action = command.action();
+        let menu = self
+            .item(command.label.clone(), move |window, cx| {
+                window.dispatch_action(Box::new(action.clone()), cx)
+            })
+            .disabled(!command.enabled);
+        match command.shortcut.clone() {
+            Some(keys) => menu.shortcut(keys),
+            None => menu,
+        }
+    }
+
     /// Sets the shortcut (neutral notation) of the last item.
     pub fn shortcut(mut self, keys: impl Into<SharedString>) -> Self {
         if let Some(MenuEntry::Item { shortcut, .. }) = self.entries.last_mut() {

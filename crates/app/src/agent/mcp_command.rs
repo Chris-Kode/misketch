@@ -6,7 +6,7 @@
 //! Otherwise the project is opened here, without a window, and every edit
 //! is saved as soon as it is made.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -14,18 +14,18 @@ use misketch_agent::{EditorAccess, EditorTools, HttpEndpoint, proxy_stdio, serve
 use misketch_core::{Project, text};
 use misketch_editor::{Editor, Event};
 
-use super::STATE_FOLDER;
-
 /// Serves the project in `folder` (the working directory if `None`) until
 /// the client closes stdin. Messages go to stderr; stdout carries only MCP.
 pub fn run(folder: Option<PathBuf>) -> ExitCode {
     let folder = folder.unwrap_or_else(|| PathBuf::from("."));
-    let result = match HttpEndpoint::advertised_in(&folder.join(STATE_FOLDER)) {
-        Some(endpoint) => proxy_stdio(&endpoint).map_err(|error| {
-            format!("The misketch window stopped answering: {error}. Start the MCP server again.")
-        }),
-        None => serve_headless(&folder),
-    };
+    let result = Project::open(&folder)
+        .map_err(|error| error.to_string())
+        .and_then(|project| match HttpEndpoint::advertised_in(&project.state_folder()) {
+            Some(endpoint) => proxy_stdio(&endpoint).map_err(|error| {
+                format!("The misketch window stopped answering: {error}. Start the MCP server again.")
+            }),
+            None => serve_headless(project),
+        });
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
@@ -35,8 +35,7 @@ pub fn run(folder: Option<PathBuf>) -> ExitCode {
     }
 }
 
-fn serve_headless(folder: &Path) -> Result<(), String> {
-    let project = Project::open(folder).map_err(|error| error.to_string())?;
+fn serve_headless(project: Project) -> Result<(), String> {
     text::fonts::register_folder(&project.fonts_folder());
     let editor = Editor::new(project.document().clone(), project.assets().clone());
     let access = Headless(Arc::new(Mutex::new((editor, project))));
