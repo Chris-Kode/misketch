@@ -9,7 +9,7 @@ use gpui::{
 use crate::{
     assets::Assets,
     commands,
-    components::{dialog, field, popover, text_input::TextInput},
+    components::{dialog, drag, field, popover, text_input::TextInput},
     menu_bar,
     theme::{Theme, metrics},
 };
@@ -23,6 +23,7 @@ pub fn init(cx: &mut App) {
     Theme::init(cx);
     TextInput::bind_keys(cx);
     field::bind_keys(cx);
+    drag::bind_keys(cx);
     popover::bind_keys(cx);
     dialog::bind_keys(cx);
     cx.bind_keys([
