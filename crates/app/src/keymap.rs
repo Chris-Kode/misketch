@@ -38,6 +38,14 @@ impl RunCommand {
         }
     }
 
+    /// Runs `id` with `arguments`, a JSON object.
+    pub fn with_arguments(id: impl Into<SharedString>, arguments: serde_json::Value) -> Self {
+        Self {
+            id: id.into(),
+            arguments: arguments.to_string().into(),
+        }
+    }
+
     /// The arguments parsed as JSON; malformed text reads as no arguments.
     pub fn arguments(&self) -> serde_json::Value {
         serde_json::from_str(&self.arguments).unwrap_or_else(|_| serde_json::json!({}))

@@ -2,9 +2,7 @@
 //! editor, renderer and agent are wired in. Nothing here is part of the
 //! product; replace each function's caller with the real source.
 
-use gpui::{
-    App, Bounds, IntoElement, ParentElement, SharedString, Styled, Window, point, px, size,
-};
+use gpui::{App, Bounds, IntoElement, ParentElement, Styled, Window, point, px, size};
 
 use crate::{
     actor::{Actor, SelectionMode},
@@ -24,11 +22,6 @@ pub fn claude() -> Actor {
 /// The person using the app, as other views would show them.
 pub fn you() -> Actor {
     Actor::human("Ana", 0)
-}
-
-/// Everyone in the placeholder file, for the top bar's actor row.
-pub fn actors() -> Vec<Actor> {
-    vec![you(), Actor::human("Ben", 1), claude()]
 }
 
 fn entry(actor: &Actor, label: &str, time: &str) -> HistoryEntry {
@@ -181,11 +174,6 @@ pub fn presence() -> Vec<Presence> {
             idle: true,
         },
     ]
-}
-
-/// The page names of the placeholder file.
-pub fn pages() -> Vec<SharedString> {
-    vec!["Landing page".into(), "Components".into(), "Archive".into()]
 }
 
 /// Fake document pixels and your own selection overlay, standing in for the

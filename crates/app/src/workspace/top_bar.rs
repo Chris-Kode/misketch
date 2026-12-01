@@ -1,15 +1,26 @@
 //! The top bar (DESIGN.md §6): 40px; file name and page switcher at the
 //! left; the actor row, share and the zoom level in mono at the right.
 
-use gpui::{App, Context, Entity, IntoElement, SharedString, Window, div, prelude::*, relative};
+use gpui::{
+    App, Context, DismissEvent, Entity, Focusable, IntoElement, SharedString, Subscription, Window,
+    div, prelude::*, relative,
+};
+use misketch_core::NodeId;
+use misketch_editor::{ActorId, Editor, Role};
+use serde_json::json;
 
 use super::Workspace;
 use crate::{
     actor::{Actor, Avatar},
-    app,
-    components::{Button, Menu, Select},
+    app, commands,
+    components::{
+        Button, ButtonKind, Dialog, Menu, Select, TextInput, TextInputEvent, select::SelectEvent,
+        tooltip::Tooltip,
+    },
     icons::Icon,
-    theme::{Theme, ThemeStyled, TypeStyle, metrics, radius},
+    keymap::RunCommand,
+    session::{Session, SessionEvent},
+    theme::{Theme, ThemeStyled, TypeStyle, metrics, motion, radius},
 };
 
 impl Workspace {
@@ -19,7 +30,16 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let colors = *Theme::of(cx).colors();
-        let page = self.pages[self.page].clone();
+        let editor = self.session.read(cx).editor();
+        let you = editor.you();
+        let page = current_page(editor)
+            .map(|page| page_name(editor, page))
+            .unwrap_or_default();
+        let others: Vec<(ActorId, Actor)> = editor
+            .actors()
+            .filter(|actor| actor.id != you)
+            .map(|actor| (actor.id, Actor::from_editor(actor)))
+            .collect();
         let zoom = self.zoom_label(cx);
 
         let page_switcher = div()
@@ -61,20 +81,15 @@ impl Workspace {
                 .flex()
                 .items_center()
                 .gap(metrics::SPACE_1)
-                .children(self.actors.iter().map(|actor| {
-                    let followed = actor.clone();
-                    let canvas = self.canvas.clone();
+                .children(others.into_iter().map(|(id, actor)| {
+                    let follow = RunCommand::with_arguments("view.follow", json!({ "actor": id }));
                     div()
-                        .id(SharedString::from(format!("actor-{}", actor.name)))
-                        .child(Avatar::new(actor).on_click(move |_, _, cx| {
-                            let followed = followed.clone();
-                            canvas.update(cx, |canvas, cx| canvas.follow(Some(followed), cx))
+                        .id(SharedString::from(format!("actor-{id}")))
+                        .child(Avatar::new(&actor).on_click(move |_, window, cx| {
+                            window.dispatch_action(Box::new(follow.clone()), cx)
                         }))
-                        .tooltip(crate::components::tooltip::Tooltip::builder(
-                            format!("Follow {}", actor.name),
-                            None,
-                        ))
-                        .tooltip_show_delay(crate::theme::motion::TOOLTIP_DELAY)
+                        .tooltip(Tooltip::builder(format!("Follow {}", actor.name), None))
+                        .tooltip_show_delay(motion::TOOLTIP_DELAY)
                 }));
 
         let zoom_control = div()
@@ -191,37 +206,77 @@ impl Workspace {
                 .items_center()
                 .text_color(colors.warning)
                 .child(Icon::Warning.element())
-                .tooltip(crate::components::tooltip::Tooltip::builder(
-                    format!("Not saved. {message}"),
-                    None,
-                ))
-                .tooltip_show_delay(crate::theme::motion::TOOLTIP_DELAY)
+                .tooltip(Tooltip::builder(format!("Not saved. {message}"), None))
+                .tooltip_show_delay(motion::TOOLTIP_DELAY)
                 .into_any_element(),
         )
     }
 
+    /// The page switcher's menu: every page (the current one checked), then
+    /// the page commands for the current page.
     fn open_page_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let editor = self.session.read(cx).editor();
+        let pages: Vec<(NodeId, SharedString)> = editor
+            .document()
+            .pages()
+            .iter()
+            .map(|&page| (page, page_name(editor, page)))
+            .collect();
+        let current = current_page(editor);
+        let position = pages.iter().position(|(page, _)| Some(*page) == current);
+        let catalog = commands::catalog(editor);
         let entity = cx.entity();
-        let pages = self.pages.clone();
-        let current = self.page;
         let menu = Menu::build(window, cx, move |mut menu| {
-            for (index, page) in pages.iter().enumerate() {
-                let entity = entity.clone();
+            for (page, name) in &pages {
+                let switch = RunCommand::with_arguments("page.switch", json!({ "page": page }));
                 menu = menu
-                    .item(page.clone(), move |_, cx| {
-                        entity.update(cx, |workspace, cx| {
-                            workspace.page = index;
-                            cx.notify();
-                        })
-                    })
-                    .checked(index == current);
+                    .item(name.clone(), dispatch(switch))
+                    .checked(Some(*page) == current);
+            }
+            menu = menu.separator();
+            if let Some(create) = commands::find(&catalog, "page.create", &json!({})) {
+                menu = menu.command(create);
             }
             let entity = entity.clone();
-            menu.separator().item("Create page", move |window, cx| {
-                entity.update(cx, |workspace, cx| {
-                    workspace.run_command("page.create", window, cx)
+            // Deferred so the menu restores focus first and the dialog's
+            // field keeps it.
+            menu = menu.item("Rename page…", move |window, cx| {
+                let entity = entity.clone();
+                window.defer(cx, move |window, cx| {
+                    entity.update(cx, |workspace, cx| workspace.open_rename_page(window, cx))
                 })
-            })
+            });
+            if let Some(duplicate) = commands::find(&catalog, "page.duplicate", &json!({})) {
+                menu = menu.command(duplicate);
+            }
+            let last = pages.len().saturating_sub(1);
+            for (label, target) in [
+                (
+                    "Move page up",
+                    position.and_then(|index| index.checked_sub(1)),
+                ),
+                (
+                    "Move page down",
+                    position
+                        .filter(|&index| index < last)
+                        .map(|index| index + 1),
+                ),
+            ] {
+                let index = target.unwrap_or_default();
+                let move_page = RunCommand::with_arguments("page.move", json!({ "index": index }));
+                menu = menu
+                    .item(label, dispatch(move_page))
+                    .disabled(target.is_none());
+            }
+            if let Some(delete) = commands::find(&catalog, "page.delete", &json!({})) {
+                // A file keeps at least one page.
+                let only_page = pages.len() < 2;
+                menu = menu
+                    .separator()
+                    .command(delete)
+                    .disabled(only_page || !delete.enabled);
+            }
+            menu
         });
         self.page_menu
             .open(menu, None, window, cx, |workspace: &mut Workspace| {
@@ -229,37 +284,92 @@ impl Workspace {
             });
     }
 
-    fn open_zoom_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let entity = cx.entity();
-        let run = move |id: &'static str| {
-            let entity = entity.clone();
+    /// Asks for a new name for the current page and renames it on Enter or
+    /// "Rename".
+    fn open_rename_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let editor = self.session.read(cx).editor();
+        let Some(page) = current_page(editor) else {
+            return;
+        };
+        let name = page_name(editor, page);
+        let input = cx.new(|cx| {
+            let mut input = TextInput::new(window, cx);
+            input.set_text(name.to_string(), cx);
+            input.select_all_on_focus();
+            input
+        });
+        let rename = {
+            let input = input.clone();
             move |window: &mut Window, cx: &mut App| {
-                entity.update(cx, |workspace, cx| workspace.run_command(id, window, cx))
+                let name = input.read(cx).text().trim().to_string();
+                if !name.is_empty() {
+                    let rename = RunCommand::with_arguments(
+                        "page.rename",
+                        json!({ "page": page, "name": name }),
+                    );
+                    window.dispatch_action(Box::new(rename), cx);
+                }
             }
         };
+        let field = cx.new(|_| NameField {
+            input: input.clone(),
+        });
+        let dialog = cx.new(|cx| {
+            Dialog::new("Rename page", cx)
+                .content(field)
+                .action("Cancel", ButtonKind::Default, |_, _| {}, cx)
+                .action("Rename", ButtonKind::Primary, rename.clone(), cx)
+        });
+        cx.subscribe_in(&input, window, {
+            let dialog = dialog.downgrade();
+            move |_, _, event: &TextInputEvent, window, cx| {
+                if matches!(event, TextInputEvent::Submitted) {
+                    rename(window, cx);
+                }
+                if matches!(event, TextInputEvent::Submitted | TextInputEvent::Cancelled) {
+                    dialog.update(cx, |_, cx| cx.emit(DismissEvent)).ok();
+                }
+            }
+        })
+        .detach();
+        self.open_dialog(dialog, window, cx);
+        window.focus(&input.focus_handle(cx), cx);
+        input.update(cx, |input, cx| input.select_all_text(cx));
+    }
+
+    /// The zoom level's menu: the view commands with their shortcuts.
+    fn open_zoom_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let catalog = commands::catalog(self.session.read(cx).editor());
         let menu = Menu::build(window, cx, move |menu| {
-            menu.item("Zoom in", run("view.zoom_in"))
-                .shortcut("cmd-=")
-                .item("Zoom out", run("view.zoom_out"))
-                .shortcut("cmd--")
-                .separator()
-                .item("Zoom to 100%", run("view.zoom_reset"))
-                .shortcut("shift-0")
-                .item("Zoom to fit", run("view.zoom_fit"))
-                .shortcut("shift-1")
-                .item("Zoom to selection", run("view.zoom_selection"))
-                .shortcut("shift-2")
-                .separator()
-                .submenu("Appearance", {
-                    let run = run.clone();
-                    move |menu| {
-                        menu.item("System", run("view.theme_system"))
-                            .item("Light", run("view.theme_light"))
-                            .item("Dark", run("view.theme_dark"))
-                    }
+            let entry = |menu: Menu, id: &str, arguments: serde_json::Value| match commands::find(
+                &catalog, id, &arguments,
+            ) {
+                Some(command) => menu.command(command),
+                None => menu,
+            };
+            let mut menu = entry(menu, "view.zoom_in", json!({}));
+            menu = entry(menu, "view.zoom_out", json!({})).separator();
+            for id in [
+                "view.zoom_to_100",
+                "view.zoom_to_fit",
+                "view.zoom_to_selection",
+            ] {
+                menu = entry(menu, id, json!({}));
+            }
+            let themes: Vec<_> = ["system", "light", "dark"]
+                .into_iter()
+                .filter_map(|theme| {
+                    commands::find(&catalog, "theme.set", &json!({ "theme": theme }))
                 })
-                .item("Show or hide panels", run("view.toggle_panels"))
-                .shortcut("cmd-\\")
+                .cloned()
+                .collect();
+            menu = menu.separator().submenu("Appearance", move |mut menu| {
+                for theme in &themes {
+                    menu = menu.command(theme);
+                }
+                menu
+            });
+            entry(menu, "panels.toggle", json!({}))
         });
         self.zoom_menu
             .open(menu, None, window, cx, |workspace: &mut Workspace| {
@@ -268,24 +378,142 @@ impl Workspace {
     }
 }
 
-/// The share dialog's list: every actor in the file with their role. The
-/// agent has a role like any collaborator (DESIGN.md §2.4).
-pub(super) struct ShareList {
-    actors: Vec<(Actor, Entity<Select>)>,
+/// The page you are looking at.
+fn current_page(editor: &Editor) -> Option<NodeId> {
+    editor.actor(editor.you()).map(|you| you.page)
 }
 
+fn page_name(editor: &Editor, page: NodeId) -> SharedString {
+    editor
+        .document()
+        .node(page)
+        .map(|node| SharedString::from(node.name.clone()))
+        .unwrap_or_default()
+}
+
+/// A menu handler that runs `command` through the window's handler.
+fn dispatch(command: RunCommand) -> impl Fn(&mut Window, &mut App) + 'static {
+    move |window, cx| window.dispatch_action(Box::new(command.clone()), cx)
+}
+
+/// A single text field in a dialog.
+struct NameField {
+    input: Entity<TextInput>,
+}
+
+impl Render for NameField {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::of(cx);
+        let colors = *theme.colors();
+        let focused = self.input.read(cx).is_focused(window);
+        div()
+            .flex()
+            .items_center()
+            .h(metrics::CONTROL_HEIGHT)
+            .px(metrics::SPACE_2)
+            .rounded(radius::R2)
+            .bg(colors.surface_raised)
+            .border_1()
+            .border_color(colors.rule)
+            .when(focused, |this| this.focus_ring(theme))
+            .type_style(TypeStyle::Ui)
+            .text_color(colors.text)
+            .child(self.input.clone())
+    }
+}
+
+/// The share dialog's list: everyone in the file with their role, which
+/// changes through `actor.set_role`. The agent has a role like any
+/// collaborator (DESIGN.md §2.4); your own role shows as text.
+pub(super) struct ShareList {
+    session: Entity<Session>,
+    rows: Vec<ShareRow>,
+    _session_events: Subscription,
+}
+
+struct ShareRow {
+    id: ActorId,
+    actor: Actor,
+    role: Role,
+    is_you: bool,
+    select: Entity<Select>,
+    _changes: Subscription,
+}
+
+/// The roles in the order the select lists them.
+const ROLES: [(Role, &str, &str); 3] = [
+    (Role::Editor, "Editor", "editor"),
+    (Role::Commenter, "Commenter", "commenter"),
+    (Role::Viewer, "Viewer", "viewer"),
+];
+
 impl ShareList {
-    pub(super) fn new(actors: Vec<Actor>, cx: &mut Context<Self>) -> Self {
-        Self {
-            actors: actors
-                .into_iter()
-                .map(|actor| {
-                    let role =
-                        cx.new(|cx| Select::new(["Editor", "Commenter", "Viewer"], Some(0), cx));
-                    (actor, role)
-                })
-                .collect(),
-        }
+    pub(super) fn new(
+        session: Entity<Session>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let session_events = cx.subscribe_in(&session, window, |this, _, event, window, cx| {
+            if matches!(event, SessionEvent::Actor(_)) && this.roles_changed(cx) {
+                this.rebuild(window, cx);
+            }
+        });
+        let mut list = Self {
+            session,
+            rows: Vec::new(),
+            _session_events: session_events,
+        };
+        list.rebuild(window, cx);
+        list
+    }
+
+    fn roles_changed(&self, cx: &App) -> bool {
+        let editor = self.session.read(cx).editor();
+        let current: Vec<(ActorId, Role)> = editor
+            .actors()
+            .map(|actor| (actor.id, actor.role))
+            .collect();
+        current
+            != self
+                .rows
+                .iter()
+                .map(|row| (row.id, row.role))
+                .collect::<Vec<_>>()
+    }
+
+    fn rebuild(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let editor = self.session.read(cx).editor();
+        let you = editor.you();
+        let actors: Vec<_> = editor
+            .actors()
+            .map(|actor| (actor.id, Actor::from_editor(actor), actor.role))
+            .collect();
+        self.rows = actors
+            .into_iter()
+            .map(|(id, actor, role)| {
+                let index = ROLES.iter().position(|(candidate, ..)| *candidate == role);
+                let select =
+                    cx.new(|cx| Select::new(ROLES.iter().map(|(_, label, _)| *label), index, cx));
+                let changes = cx.subscribe_in(&select, window, move |_, _, event, window, cx| {
+                    let SelectEvent::Changed(index) = event;
+                    let role = ROLES[*index].2;
+                    let set_role = RunCommand::with_arguments(
+                        "actor.set_role",
+                        json!({ "actor": id, "role": role }),
+                    );
+                    window.dispatch_action(Box::new(set_role), cx);
+                });
+                ShareRow {
+                    id,
+                    actor,
+                    role,
+                    is_you: id == you,
+                    select,
+                    _changes: changes,
+                }
+            })
+            .collect();
+        cx.notify();
     }
 }
 
@@ -295,21 +523,25 @@ impl Render for ShareList {
         div()
             .flex()
             .flex_col()
-            .children(self.actors.iter().map(|(actor, role)| {
+            .children(self.rows.iter().map(|row| {
+                let role_label = ROLES
+                    .iter()
+                    .find(|(role, ..)| *role == row.role)
+                    .map_or("", |(_, label, _)| *label);
                 div()
                     .flex()
                     .items_center()
                     .gap(metrics::SPACE_2)
                     .h(metrics::ROW_HEIGHT)
-                    .child(Avatar::new(actor))
+                    .child(Avatar::new(&row.actor))
                     .child(
                         div()
                             .flex_1()
                             .type_style(TypeStyle::Ui)
                             .text_color(colors.text)
-                            .child(actor.name.clone()),
+                            .child(row.actor.name.clone()),
                     )
-                    .when(actor.is_agent(), |this| {
+                    .when(row.actor.is_agent(), |this| {
                         this.child(
                             div()
                                 .type_style(TypeStyle::Label)
@@ -317,7 +549,16 @@ impl Render for ShareList {
                                 .child("agent"),
                         )
                     })
-                    .child(div().w(metrics::SPACE_7 * 2.).child(role.clone()))
+                    .child(div().w(metrics::SPACE_7 * 2.).map(|this| {
+                        if row.is_you {
+                            this.px(metrics::SPACE_2)
+                                .type_style(TypeStyle::Ui)
+                                .text_color(colors.text_2)
+                                .child(role_label)
+                        } else {
+                            this.child(row.select.clone())
+                        }
+                    }))
             }))
     }
 }

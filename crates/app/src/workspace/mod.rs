@@ -158,8 +158,6 @@ pub struct Workspace {
     session: Entity<Session>,
     focus_handle: FocusHandle,
     project: SharedString,
-    pages: Vec<SharedString>,
-    page: usize,
     tool: Tool,
     remembered_tools: Vec<Tool>,
     panels_visible: bool,
@@ -181,7 +179,6 @@ pub struct Workspace {
     toast_timer: Option<gpui::Task<()>>,
     _session_events: gpui::Subscription,
     keyboard_region: Option<Region>,
-    actors: Vec<Actor>,
 }
 
 impl Focusable for Workspace {
@@ -259,8 +256,6 @@ impl Workspace {
             session,
             focus_handle,
             project,
-            pages: placeholder::pages(),
-            page: 0,
             tool: Tool::Move,
             remembered_tools: Vec::new(),
             panels_visible: true,
@@ -282,7 +277,6 @@ impl Workspace {
             toast_timer: None,
             _session_events: session_events,
             keyboard_region: None,
-            actors: placeholder::actors(),
         }
     }
 
@@ -319,7 +313,7 @@ impl Workspace {
             "view.share" => self.open_share_dialog(window, cx),
             // Esc first stops following, then clears the selection.
             "selection.clear" if self.canvas.read(cx).is_following() => {
-                self.canvas.update(cx, |canvas, cx| canvas.follow(None, cx))
+                self.run_editor_command("view.follow", serde_json::json!({}), cx)
             }
             // ⌘R without a name renames in place in the layer list.
             "layer.rename" if command.arguments().get("name").is_none() => {
@@ -375,9 +369,28 @@ impl Workspace {
                 menu_bar::install(&commands::catalog(self.session.read(cx).editor()), cx);
                 cx.notify();
             }
-            SessionEvent::Actor(_) | SessionEvent::Saved => cx.notify(),
+            SessionEvent::Actor(actor) => {
+                if *actor == self.session.read(cx).editor().you() {
+                    self.show_followed_actor(cx);
+                }
+                cx.notify();
+            }
+            SessionEvent::Saved => cx.notify(),
             SessionEvent::Document | SessionEvent::Pixels | SessionEvent::Hovered => {}
         }
+    }
+
+    /// Mirrors who you follow onto the canvas, which frames the view in
+    /// their color.
+    fn show_followed_actor(&mut self, cx: &mut Context<Self>) {
+        let editor = self.session.read(cx).editor();
+        let followed = editor
+            .actor(editor.you())
+            .and_then(|you| you.following)
+            .and_then(|id| editor.actor(id))
+            .map(Actor::from_editor);
+        self.canvas
+            .update(cx, |canvas, cx| canvas.follow(followed, cx));
     }
 
     /// Asking Claude from the command bar or the thread. The agent view
@@ -550,7 +563,7 @@ impl Workspace {
     }
 
     fn open_share_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let people = cx.new(|cx| top_bar::ShareList::new(self.actors.clone(), cx));
+        let people = cx.new(|cx| top_bar::ShareList::new(self.session.clone(), window, cx));
         let dialog = cx.new(|cx| {
             Dialog::new(format!("Share {}", self.project), cx)
                 .body("Everyone in this file, the agent included, has a role.")
