@@ -164,9 +164,11 @@ pub struct TextStyle {
     /// listed keep the font's default. See [`set_feature`].
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub features: BTreeMap<FontFeature, bool>,
-    /// Values of variable font axes, by tag. The weight axis follows
-    /// `font_weight` unless `wght` is set here; axes the font lacks are
-    /// ignored and values are clamped to each axis' range.
+    /// Values of variable font axes, by tag; axes the font lacks are ignored
+    /// and values are clamped to each axis' range. A `wght` value here wins
+    /// over `font_weight` (rounded to 1–1000): it sets the axis of a variable
+    /// face and, in a family of static faces, picks the nearest one, exactly
+    /// as `font_weight` would.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub variations: BTreeMap<AxisTag, f64>,
     /// Indent of the first line of each paragraph, in pixels (list items
