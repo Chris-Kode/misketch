@@ -8,6 +8,10 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::layout::{self, Touch};
+use crate::library::resolve::{self, Pending};
+use crate::library::{
+    CollectionId, Library, Style, StyleId, Variable, VariableCollection, VariableId,
+};
 use crate::{Node, NodeId, NodeKind, NodePatch};
 
 /// Why a set of nodes could not be assembled into a [`Document`].
@@ -38,6 +42,7 @@ pub struct Document {
     nodes: HashMap<NodeId, Arc<Node>>,
     root: NodeId,
     next_id: u64,
+    pub(crate) library: Library,
 }
 
 impl Default for Document {
@@ -54,6 +59,7 @@ impl Document {
             nodes: HashMap::new(),
             root,
             next_id: 1,
+            library: Library::default(),
         };
         let mut root_node = Node::new(NodeKind::Document);
         root_node.id = root;
@@ -119,15 +125,30 @@ impl Document {
             }
         }
 
-        let nodes = reachable
+        let nodes: HashMap<NodeId, Arc<Node>> = reachable
             .into_iter()
             .filter_map(|id| Some((id, Arc::new(loaded.remove(&id)?))))
             .collect();
+        let mut library = Library::default();
+        for node in nodes.values() {
+            library.reindex(None, Some(node));
+        }
         Ok(Self {
             nodes,
             root,
             next_id,
+            library,
         })
+    }
+
+    /// Replaces the styles and variables wholesale, as when a project is
+    /// opened; not recorded in any change.
+    pub(crate) fn set_library(&mut self, mut library: Library) {
+        for node in self.nodes.values() {
+            library.reindex(None, Some(node));
+        }
+        self.next_id = self.next_id.max(library.max_id() + 1);
+        self.library = library;
     }
 
     /// The id of the document root.
@@ -233,6 +254,7 @@ impl Document {
             ops: Vec::new(),
             inverse: Vec::new(),
             touches: Vec::new(),
+            pending: Pending::default(),
         }
     }
 
@@ -244,7 +266,14 @@ impl Document {
     pub fn apply(&mut self, ops: &[Op]) -> Change {
         let mut edit = self.edit();
         for op in ops {
-            edit.record(op.clone());
+            match op {
+                // Values derived from the library are recomputed against
+                // the library as it is now, not copied (see `Op::Resolve`).
+                Op::Resolve { id, .. } => edit.pending.rederive(*id),
+                _ => {
+                    edit.record(op.clone());
+                }
+            }
         }
         edit.finish()
     }
@@ -281,6 +310,7 @@ impl Document {
                 node.parent = Some(*parent);
                 node.children.clear();
                 self.next_id = self.next_id.max(id.0 + 1);
+                self.library.reindex(None, Some(&node));
                 self.nodes.insert(id, Arc::new((*node).clone()));
                 inverse.push(Op::Remove { id });
                 Some(Op::Insert {
@@ -303,6 +333,7 @@ impl Document {
                     };
                     let mut node = Arc::unwrap_or_clone(node);
                     node.children.clear();
+                    self.library.reindex(Some(&node), None);
                     let Some(parent) = node.parent else { continue };
                     let Some(siblings) = self.node_mut(parent).map(|parent| &mut parent.children)
                     else {
@@ -348,25 +379,58 @@ impl Document {
                 Some(Op::Move { id, parent, index })
             }
             Op::Patch { id, patch } => {
-                let before = self.node(*id)?;
-                let mut after = before.clone();
-                after.apply(patch);
-                let forward = before.diff(&after);
-                if forward.is_empty() {
-                    return None;
-                }
-                let backward = after.diff(before);
-                self.nodes.insert(*id, Arc::new(after));
+                let (forward, backward) = self.patch_node(*id, patch)?;
                 inverse.push(Op::Patch {
                     id: *id,
-                    patch: Box::new(backward),
+                    patch: backward,
                 });
                 Some(Op::Patch {
                     id: *id,
-                    patch: Box::new(forward),
+                    patch: forward,
                 })
             }
+            Op::Resolve { id, patch } => {
+                let (forward, backward) = self.patch_node(*id, patch)?;
+                inverse.push(Op::Resolve {
+                    id: *id,
+                    patch: backward,
+                });
+                Some(Op::Resolve {
+                    id: *id,
+                    patch: forward,
+                })
+            }
+            Op::Style { .. }
+            | Op::StyleOrder { .. }
+            | Op::Collection { .. }
+            | Op::CollectionOrder { .. }
+            | Op::Variable { .. } => {
+                let applied = self.library.apply(op, inverse)?;
+                self.next_id = self.next_id.max(self.library.max_id() + 1);
+                Some(applied)
+            }
         }
+    }
+
+    /// Assigns `patch` to a node and returns the forward and backward
+    /// patches of what actually changed.
+    fn patch_node(
+        &mut self,
+        id: NodeId,
+        patch: &NodePatch,
+    ) -> Option<(Box<NodePatch>, Box<NodePatch>)> {
+        let before = self.node(id)?;
+        let mut after = before.clone();
+        after.apply(patch);
+        let forward = before.diff(&after);
+        if forward.is_empty() {
+            return None;
+        }
+        let backward = after.diff(before);
+        let before = before.clone();
+        self.library.reindex(Some(&before), Some(&after));
+        self.nodes.insert(id, Arc::new(after));
+        Some((Box::new(forward), Box::new(backward)))
     }
 }
 
@@ -406,14 +470,65 @@ pub enum Op {
         /// The values to assign.
         patch: Box<NodePatch>,
     },
+    /// Assigns the values a node gets from the styles and variables it
+    /// uses, after one of them changed. Recorded like a patch, but replaying
+    /// it (undo, redo) recomputes the values from the library as it is then
+    /// instead of copying them, so undoing a style change does not overwrite
+    /// a node that was detached from the style in the meantime.
+    Resolve {
+        /// The node to change.
+        id: NodeId,
+        /// The values to assign.
+        patch: Box<NodePatch>,
+    },
+    /// Creates, replaces or (with `None`) deletes a style.
+    Style {
+        /// The style.
+        id: StyleId,
+        /// Its new value.
+        style: Option<Box<Style>>,
+    },
+    /// Sets the order styles are listed in.
+    StyleOrder {
+        /// Style ids, first listed first.
+        order: Vec<StyleId>,
+    },
+    /// Creates, replaces or (with `None`) deletes a variable collection.
+    Collection {
+        /// The collection.
+        id: CollectionId,
+        /// Its new value.
+        collection: Option<Box<VariableCollection>>,
+    },
+    /// Sets the order variable collections are listed in.
+    CollectionOrder {
+        /// Collection ids, first listed first.
+        order: Vec<CollectionId>,
+    },
+    /// Creates, replaces or (with `None`) deletes a variable.
+    Variable {
+        /// The variable.
+        id: VariableId,
+        /// Its new value.
+        variable: Option<Box<Variable>>,
+    },
 }
 
 impl Op {
-    /// The node this operation acts on.
-    pub fn node_id(&self) -> NodeId {
+    /// The node this operation acts on; `None` for operations on styles and
+    /// variables.
+    pub fn node_id(&self) -> Option<NodeId> {
         match self {
-            Op::Insert { node, .. } => node.id,
-            Op::Remove { id } | Op::Move { id, .. } | Op::Patch { id, .. } => *id,
+            Op::Insert { node, .. } => Some(node.id),
+            Op::Remove { id }
+            | Op::Move { id, .. }
+            | Op::Patch { id, .. }
+            | Op::Resolve { id, .. } => Some(*id),
+            Op::Style { .. }
+            | Op::StyleOrder { .. }
+            | Op::Collection { .. }
+            | Op::CollectionOrder { .. }
+            | Op::Variable { .. } => None,
         }
     }
 }
@@ -439,7 +554,13 @@ impl Change {
     /// The ids of every node the change created, removed, moved or patched.
     /// Nodes below a removed node are not listed.
     pub fn touched(&self) -> BTreeSet<NodeId> {
-        self.ops.iter().map(Op::node_id).collect()
+        self.ops.iter().filter_map(Op::node_id).collect()
+    }
+
+    /// Whether the change created, changed, reordered or deleted styles or
+    /// variables (nodes that use them are listed by [`Change::touched`]).
+    pub fn touches_library(&self) -> bool {
+        self.ops.iter().any(|op| op.node_id().is_none())
     }
 
     /// Appends a change that happened right after this one, so both revert
@@ -461,6 +582,9 @@ pub struct Edit<'a> {
     inverse: Vec<Op>,
     /// What the recorded operations touched, for settling derived layout.
     touches: Vec<Touch>,
+    /// What the recorded operations changed, for re-resolving styles and
+    /// variables.
+    pending: Pending,
 }
 
 impl Deref for Edit<'_> {
@@ -556,6 +680,11 @@ impl Edit<'_> {
         // replay meets a document that others have changed since does settling
         // add operations, and those are recorded in the replayed change, so
         // reverting *that* stays exact as well.
+        // Styles and variables resolve first: their values can change sizes,
+        // gaps and text, which layout then settles.
+        let pending = std::mem::take(&mut self.pending);
+        resolve::resolve(&mut self, pending);
+        self.pending = Pending::default();
         let touches = std::mem::take(&mut self.touches);
         layout::settle(&mut self, touches);
         self.inverse.reverse();
@@ -565,11 +694,28 @@ impl Edit<'_> {
         }
     }
 
-    fn record(&mut self, op: Op) -> bool {
-        let old_parent = self.document.parent(op.node_id());
+    /// Assigns values a node derives from the library (see
+    /// [`Op::Resolve`]).
+    pub(crate) fn record_resolved(&mut self, id: NodeId, patch: NodePatch) {
+        self.record(Op::Resolve {
+            id,
+            patch: Box::new(patch),
+        });
+    }
+
+    /// A fresh id for a node, style, collection, mode or variable.
+    pub(crate) fn fresh_id(&mut self) -> u64 {
+        let id = self.document.next_id;
+        self.document.next_id += 1;
+        id
+    }
+
+    pub(crate) fn record(&mut self, op: Op) -> bool {
+        let old_parent = op.node_id().and_then(|id| self.document.parent(id));
         match self.document.apply_op(&op, &mut self.inverse) {
             Some(applied) => {
                 self.touches.push(Touch::new(&applied, old_parent));
+                self.pending.note(&applied);
                 self.ops.push(applied);
                 true
             }

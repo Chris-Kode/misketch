@@ -13,6 +13,7 @@ mod color;
 mod document;
 mod effect;
 mod layout;
+pub mod library;
 mod node;
 mod paint;
 mod project;
@@ -28,6 +29,10 @@ pub use effect::{Blur, Effect, Shadow};
 pub use layout::{
     AutoLayout, Constraint, Constraints, CrossAlign, Guide, GuideAxis, LayoutGrid, LayoutItem,
     LayoutMode, Padding, PrimaryAlign, Sizing,
+};
+pub use library::{
+    BoundProperty, CollectionId, Library, Mode, ModeId, Style, StyleId, StyleKind, StyleSlot,
+    StyleValue, Variable, VariableCollection, VariableId, VariableKind, VariableValue,
 };
 pub use node::{
     ArcData, BooleanOp, ExportConstraint, ExportFormat, ExportSetting, MaskKind, Node, NodeId,

@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::LazyLock;
 
@@ -7,6 +7,7 @@ use schemars::JsonSchema;
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Serialize, Serializer};
 
+use crate::library::{BoundProperty, CollectionId, ModeId, StyleId, VariableId};
 use crate::{
     AutoLayout, BlendMode, Constraints, Effect, Guide, LayoutGrid, LayoutItem, Paint, StrokeStyle,
     TextData, VectorData,
@@ -368,6 +369,22 @@ node_fields! {
 
     /// Saved export presets.
     export_settings: Vec<crate::ExportSetting> = Vec::new(),
+
+    /// The paint style `fills` follows.
+    fill_style: Option<StyleId> = None,
+    /// The paint style `strokes` follows.
+    stroke_style: Option<StyleId> = None,
+    /// The text style every character of `text` follows.
+    text_style: Option<StyleId> = None,
+    /// The effect style `effects` follows.
+    effect_style: Option<StyleId> = None,
+    /// The grid style `layout_grids` follows.
+    grid_style: Option<StyleId> = None,
+    /// Properties that take their value from a variable.
+    bindings: BTreeMap<BoundProperty, VariableId> = BTreeMap::new(),
+    /// The mode this node (and everything below it, unless overridden) uses
+    /// for each variable collection.
+    variable_modes: BTreeMap<CollectionId, ModeId> = BTreeMap::new(),
 }
 
 impl Node {

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::library::{Library, StylesFile, VariablesFile};
 use crate::{Assets, Document, Node, NodeId};
 
 /// Why a project could not be created, opened or saved. Every message says
@@ -44,6 +45,8 @@ pub enum ProjectError {
 /// ```text
 /// <project>/
 ///   misketch.json        manifest: format version, name, document root and page order
+///   styles.json          styles, in list order
+///   variables.json       variable collections with their modes and variables
 ///   pages/<id>.json      one file per page: the page and every layer on it
 ///   assets/<hash>.<ext>  images, addressed by content hash
 ///   fonts/               fonts that travel with the project
@@ -65,6 +68,8 @@ pub struct Project {
 /// The on-disk format version this client writes and the newest it can read.
 const FORMAT: u32 = 1;
 const MANIFEST: &str = "misketch.json";
+const STYLES: &str = "styles.json";
+const VARIABLES: &str = "variables.json";
 const PAGES: &str = "pages";
 
 #[derive(Serialize, Deserialize)]
@@ -149,10 +154,23 @@ impl Project {
             }
         }
         nodes.push(manifest.document);
-        let document = Document::from_nodes(nodes).map_err(|error| ProjectError::Damaged {
+        let mut document = Document::from_nodes(nodes).map_err(|error| ProjectError::Damaged {
             path: manifest_path,
             reason: error.to_string(),
         })?;
+        let styles_path = folder.join(STYLES);
+        let styles: StylesFile = if styles_path.is_file() {
+            read_json(&styles_path, &mut written)?
+        } else {
+            StylesFile::default()
+        };
+        let variables_path = folder.join(VARIABLES);
+        let variables: VariablesFile = if variables_path.is_file() {
+            read_json(&variables_path, &mut written)?
+        } else {
+            VariablesFile::default()
+        };
+        document.set_library(Library::from_files(styles, variables));
 
         Ok(Self {
             assets: Assets::in_folder(folder.join("assets")),
@@ -230,6 +248,9 @@ impl Project {
             };
             self.write_json(self.folder.join(MANIFEST), &manifest)?;
         }
+        let (styles, variables) = document.library().to_files();
+        self.write_json(self.folder.join(STYLES), &styles)?;
+        self.write_json(self.folder.join(VARIABLES), &variables)?;
         self.remove_deleted_pages(document);
         self.document = document.clone();
         Ok(())

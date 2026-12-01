@@ -39,7 +39,14 @@ impl Touch {
                 old_parent,
             },
             Op::Remove { .. } => Touch::Removed { parent: old_parent },
-            Op::Patch { id, patch } => {
+            // Library operations change no node; their consequences arrive
+            // as `Resolve` operations.
+            Op::Style { .. }
+            | Op::StyleOrder { .. }
+            | Op::Collection { .. }
+            | Op::CollectionOrder { .. }
+            | Op::Variable { .. } => Touch::Removed { parent: None },
+            Op::Patch { id, patch } | Op::Resolve { id, patch } => {
                 let mut fields = Fields::default();
                 for field in patch.fields() {
                     match field {
