@@ -191,6 +191,15 @@ impl Field {
         self
     }
 
+    /// Shows `text` while the field is empty, instead of "Mixed" (for text
+    /// that may be blank, such as a description).
+    pub fn placeholder(self, text: impl Into<SharedString>, cx: &mut Context<Self>) -> Self {
+        let text = text.into();
+        self.input
+            .update(cx, |input, _| input.set_placeholder(text));
+        self
+    }
+
     /// Clamps typed, stepped and scrubbed numbers to `min..=max`.
     pub fn range(mut self, min: f64, max: f64) -> Self {
         self.range = (min, max);

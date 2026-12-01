@@ -20,7 +20,7 @@ use super::{Controls, cell, held_row, row, side_popover};
 use crate::{
     components::{
         PanelSection, Select,
-        font_picker::{FontPicker, FontPickerEvent},
+        search_list::{SearchItem, SearchList, SearchListEvent},
         select::SelectEvent,
     },
     icons::Icon,
@@ -117,7 +117,7 @@ struct FaceSelect {
 pub struct TextSection {
     edits: Edits,
     family: Option<Shared<String>>,
-    picker: Option<(Entity<FontPicker>, Subscription)>,
+    picker: Option<(Entity<SearchList>, Subscription)>,
     face: Option<FaceSelect>,
     size: NumberControl,
     line_height_unit: Choice<Unit>,
@@ -473,11 +473,21 @@ impl TextSection {
             .as_ref()
             .and_then(Shared::same)
             .map(|family| SharedString::from(family.clone()));
-        let picker = cx.new(|cx| FontPicker::new(families, current, window, cx));
+        let items = families
+            .iter()
+            .map(|family| SearchItem {
+                font: Some(family.clone()),
+                checked: current.as_ref() == Some(family),
+                ..SearchItem::new(family.clone())
+            })
+            .collect();
+        let picker = cx.new(|cx| SearchList::new("Search fonts", items, window, cx));
         let edits = self.edits.clone();
         let events = cx.subscribe(&picker, move |section, _, event, cx| {
-            let FontPickerEvent::Chosen(family) = event;
-            let family = family.to_string();
+            let SearchListEvent::Chosen(index) = event;
+            let Some(family) = families.get(*index).map(ToString::to_string) else {
+                return;
+            };
             let write: Write = style(
                 |style| style.font_family.clone(),
                 |_, family: &String| TextStyleArgs {

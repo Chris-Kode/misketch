@@ -4,7 +4,8 @@
 //! select anything. `<what>` is `rectangle`, `mixed`, `frame`, `child`,
 //! `text`, `line`, `gradient` or `none`; `presence` selects the rectangle
 //! and has a Claude actor change its position, so its fields show
-//! Claude's tag.
+//! Claude's tag; `instance` and `main` build a component set with two
+//! variants and select an instance of it, or a variant.
 
 use gpui::{App, Entity};
 use serde_json::{Value, json};
@@ -69,6 +70,9 @@ pub fn build(session: &Entity<Session>, cx: &mut App) {
             _ => Vec::new(),
         };
         let _ = session.run_json("selection.set", json!({ "layers": selection }), cx);
+        if what == "instance" || what == "main" {
+            components(session, &what, cx);
+        }
         if what == "presence" {
             let remote = session.remote();
             let rectangle = key("rectangle");
@@ -83,4 +87,52 @@ pub fn build(session: &Entity<Session>, cx: &mut App) {
             });
         }
     });
+}
+
+/// Two button variants combined into a set, and an instance of the first.
+fn components(session: &mut Session, what: &str, cx: &mut gpui::Context<Session>) {
+    let mut variant = |name: &str, x: f64, width: f64| {
+        let created = session
+            .run_json(
+                "layer.create",
+                json!({ "layers": [{ "kind": "frame", "name": name, "x": x, "y": 400,
+                    "width": width, "height": 32, "corner_radius": 6, "fills": ["#1F5EFF"] }] }),
+                cx,
+            )
+            .ok()?;
+        let id = created["ids"][0].clone();
+        let component = session
+            .run_json("component.create", json!({ "layers": [id] }), cx)
+            .ok()?;
+        Some(component["id"].clone())
+    };
+    let (Some(small), Some(large)) = (
+        variant("Size=Small", 0., 80.),
+        variant("Size=Large", 120., 140.),
+    ) else {
+        return;
+    };
+    let _ = session.run_json(
+        "component.combine_variants",
+        json!({ "layers": [small, large] }),
+        cx,
+    );
+    let selected = if what == "main" {
+        small
+    } else {
+        let Ok(instance) = session.run_json(
+            "instance.create",
+            json!({ "component": small, "x": 0, "y": 480 }),
+            cx,
+        ) else {
+            return;
+        };
+        let _ = session.run_json(
+            "layer.set",
+            json!({ "layers": [instance["id"]], "opacity": 0.5 }),
+            cx,
+        );
+        instance["id"].clone()
+    };
+    let _ = session.run_json("selection.set", json!({ "layers": [selected] }), cx);
 }

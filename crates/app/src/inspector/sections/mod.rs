@@ -3,6 +3,7 @@
 
 mod alignment;
 mod auto_layout;
+mod components;
 mod constraints;
 mod effects;
 mod export;
@@ -34,6 +35,7 @@ pub fn all(edits: &Edits, window: &mut Window, cx: &mut App) -> Vec<SectionSlot>
     vec![
         SectionSlot::new::<page::PageSection>(edits, window, cx),
         SectionSlot::new::<alignment::AlignmentSection>(edits, window, cx),
+        SectionSlot::new::<components::ComponentsSection>(edits, window, cx),
         SectionSlot::new::<transform::TransformSection>(edits, window, cx),
         SectionSlot::new::<constraints::ConstraintsSection>(edits, window, cx),
         SectionSlot::new::<auto_layout::AutoLayoutSection>(edits, window, cx),
