@@ -14,8 +14,8 @@ use crate::{
     actor::{Actor, Avatar},
     app, commands,
     components::{
-        Button, ButtonKind, Dialog, Menu, Select, TextInput, TextInputEvent, select::SelectEvent,
-        tooltip::Tooltip,
+        Button, ButtonKind, Dialog, IconButton, Menu, Select, TextInput, TextInputEvent,
+        select::SelectEvent, tooltip::Tooltip,
     },
     icons::Icon,
     keymap::RunCommand,
@@ -35,11 +35,13 @@ impl Workspace {
         let page = current_page(editor)
             .map(|page| page_name(editor, page))
             .unwrap_or_default();
-        let others: Vec<(ActorId, Actor)> = editor
+        // Everyone in the file, you first (DESIGN.md §6); the others can be
+        // followed.
+        let mut everyone: Vec<(ActorId, Actor)> = editor
             .actors()
-            .filter(|actor| actor.id != you)
             .map(|actor| (actor.id, Actor::from_editor(actor)))
             .collect();
+        everyone.sort_by_key(|(id, _)| *id != you);
         let zoom = self.zoom_label(cx);
 
         let page_switcher = div()
@@ -81,14 +83,20 @@ impl Workspace {
                 .flex()
                 .items_center()
                 .gap(metrics::SPACE_1)
-                .children(others.into_iter().map(|(id, actor)| {
+                .children(everyone.into_iter().map(|(id, actor)| {
                     let follow = RunCommand::with_arguments("view.follow", json!({ "actor": id }));
+                    let (avatar, tooltip) = if id == you {
+                        (Avatar::new(&actor), format!("{} (you)", actor.name))
+                    } else {
+                        let avatar = Avatar::new(&actor).on_click(move |_, window, cx| {
+                            window.dispatch_action(Box::new(follow.clone()), cx)
+                        });
+                        (avatar, format!("Follow {}", actor.name))
+                    };
                     div()
                         .id(SharedString::from(format!("actor-{id}")))
-                        .child(Avatar::new(&actor).on_click(move |_, window, cx| {
-                            window.dispatch_action(Box::new(follow.clone()), cx)
-                        }))
-                        .tooltip(Tooltip::builder(format!("Follow {}", actor.name), None))
+                        .child(avatar)
+                        .tooltip(Tooltip::builder(tooltip, None))
                         .tooltip_show_delay(motion::TOOLTIP_DELAY)
                 }));
 
@@ -160,6 +168,25 @@ impl Workspace {
                     .gap(metrics::SPACE_3)
                     .children(self.render_update(cx))
                     .child(actors)
+                    .child(
+                        div()
+                            .relative()
+                            .child(
+                                IconButton::new("comments", Icon::Comment, "Comments")
+                                    .active(self.comments.is_some())
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.run_command("comments.list", window, cx)
+                                    })),
+                            )
+                            .children(self.comments.as_ref().map(|(list, _)| {
+                                div()
+                                    .absolute()
+                                    .right_0()
+                                    .top(relative(1.))
+                                    .mt(metrics::SPACE_1)
+                                    .child(gpui::deferred(list.clone()).with_priority(1))
+                            })),
+                    )
                     .child(Button::new("share", "Share").on_click(cx.listener(
                         |this, _, window, cx| this.run_command("view.share", window, cx),
                     )))

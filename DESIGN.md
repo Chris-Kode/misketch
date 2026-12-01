@@ -247,6 +247,8 @@ Shown wherever an agent run is visible (tag menu, thread, history group): **Stop
 
 **Command bar.** One 40px field, then up to eight result rows. Each result shows the command label, its id in mono `--text-3`, and its shortcut. The last row is always `Ask Claude: "<what you typed>"`.
 
+**Find bar** (`⌘F`). Floating, at the top right of the canvas, 8px from its edges, 320px wide, 8px padding. A field row (the search field, the match count in mono `--type-label` `--text-3`, then previous, next, replace and close icon buttons), an optional replace row (field and a default *Replace all* button), then up to eight result rows (28px, layer icon and name, text matches with the matching line in `--text-2`). Esc closes it and returns focus to the canvas.
+
 **Toolbar.** Tools in one row with hairline dividers between groups: move, frame, shape, pen, text, comment, hand. No labels; tooltips only.
 
 **Dialog.** Modal level, 400px wide, 16px padding, title in `--type-title`, actions right-aligned with the primary action last.

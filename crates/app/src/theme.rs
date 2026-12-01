@@ -297,6 +297,8 @@ pub mod metrics {
     pub const TOOLBAR_HEIGHT: Pixels = px(40.);
     /// Command bar width.
     pub const COMMAND_BAR_WIDTH: Pixels = px(560.);
+    /// The find bar's width.
+    pub const FIND_BAR_WIDTH: Pixels = px(320.);
     /// Command bar field height.
     pub const COMMAND_FIELD_HEIGHT: Pixels = px(40.);
     /// Command bar result rows shown at most.

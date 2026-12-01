@@ -10,7 +10,9 @@
 
 mod assets;
 mod canvas;
+mod comments;
 mod dialogs;
+mod find;
 mod history;
 mod host;
 mod inspector;
@@ -31,6 +33,8 @@ use gpui::{
 use self::{
     assets::{AssetsPanel, DraggedComponent},
     canvas::{CanvasEvent, CanvasView},
+    comments::{CommentsEvent, CommentsList},
+    find::{FindBar, FindEvent},
     history::HistoryPanel,
     inspector::InspectorPanel,
     layers::LayersPanel,
@@ -176,6 +180,8 @@ pub struct Workspace {
     canvas: Entity<CanvasView>,
     command_bar: Option<(Entity<CommandBar>, Subscription)>,
     dialog: Option<(Entity<Dialog>, Subscription)>,
+    find: Option<(Entity<FindBar>, Subscription)>,
+    comments: Option<(Entity<CommentsList>, Subscription)>,
     page_menu: MenuSlot,
     zoom_menu: MenuSlot,
     tool_menu: MenuSlot,
@@ -253,6 +259,8 @@ impl Workspace {
             canvas,
             command_bar: None,
             dialog: None,
+            find: None,
+            comments: None,
             page_menu: MenuSlot::default(),
             zoom_menu: MenuSlot::default(),
             tool_menu: MenuSlot::default(),
@@ -296,6 +304,8 @@ impl Workspace {
             "view.previous_region" => self.cycle_region(-1, window, cx),
             "view.share" => self.open_share_dialog(window, cx),
             "file.import" => self.open_import(cx),
+            "find.open" => self.open_find(window, cx),
+            "comments.list" => self.toggle_comments(cx),
             // The person's ⌘⇧E asks what and how to export; the agent runs
             // export.run with the layers' own settings.
             "export.run" if command.arguments().get("path").is_none() => {
@@ -559,6 +569,93 @@ impl Workspace {
                 .action("OK", ButtonKind::Primary, |_, _| {}, cx)
         });
         self.open_dialog(dialog, window, cx);
+    }
+
+    /// On a page with no layers: one line and three ways to start, centered
+    /// on the canvas (DESIGN.md §8, empty states).
+    fn render_empty_page(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let editor = self.session.read(cx).editor();
+        let page = editor.actor(editor.you())?.page;
+        if !editor.document().children(page).is_empty() {
+            return None;
+        }
+        let quiet = |id: &'static str, label: &'static str| {
+            crate::components::Button::new(id, label).kind(ButtonKind::Quiet)
+        };
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(metrics::SPACE_2)
+                        .type_style(crate::theme::TypeStyle::Body)
+                        .text_color(Theme::of(cx).colors().text_2)
+                        .child("This page is empty.")
+                        .child(
+                            div()
+                                .flex()
+                                .gap(metrics::SPACE_1)
+                                .child(quiet("empty-frame", "Draw a frame").on_click(
+                                    cx.listener(|this, _, _, cx| this.select_tool(Tool::Frame, cx)),
+                                ))
+                                .child(quiet("empty-import", "Import…").on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        this.run_command("file.import", window, cx)
+                                    },
+                                )))
+                                .child(quiet("empty-ask", "Ask Claude").on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        if !this.panels_visible {
+                                            this.toggle_panels(window, cx);
+                                        }
+                                        this.focus_region(Region::Thread, window, cx)
+                                    },
+                                ))),
+                        ),
+                ),
+        )
+    }
+
+    /// Opens or closes the list of the page's comments under the top bar.
+    fn toggle_comments(&mut self, cx: &mut Context<Self>) {
+        if self.comments.take().is_none() {
+            let list = cx.new(|cx| CommentsList::new(self.session.clone(), cx));
+            let events = cx.subscribe(&list, |this, _, event, cx| match event {
+                CommentsEvent::Closed => {
+                    this.comments = None;
+                    cx.notify();
+                }
+            });
+            self.comments = Some((list, events));
+        }
+        cx.notify();
+    }
+
+    /// Opens the find bar, or focuses it when it is open.
+    fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((find, _)) = &self.find {
+            find.update(cx, |find, cx| find.focus(window, cx));
+            return;
+        }
+        let find = cx.new(|cx| FindBar::new(self.session.clone(), window, cx));
+        let events = cx.subscribe_in(&find, window, |this, _, event, window, cx| match event {
+            FindEvent::Closed => {
+                this.find = None;
+                this.focus_region(Region::Canvas, window, cx);
+                cx.notify();
+            }
+            FindEvent::Notice(kind, text) => this.show_toast(*kind, text.clone(), cx),
+        });
+        find.update(cx, |find, cx| find.focus(window, cx));
+        self.find = Some((find, events));
+        cx.notify();
     }
 
     /// The page point under `position` (window coordinates) on the canvas,
@@ -878,6 +975,18 @@ impl Render for Workspace {
             .h_full()
             .child(self.canvas.clone())
             .children(self.render_region_ring(Region::Canvas, window, cx))
+            .children(self.render_empty_page(cx))
+            .children(self.find.as_ref().map(|(find, _)| {
+                div()
+                    .absolute()
+                    .top(metrics::SPACE_2)
+                    .right(if overlay {
+                        right_width + metrics::SPACE_2
+                    } else {
+                        metrics::SPACE_2
+                    })
+                    .child(find.clone())
+            }))
             .child(
                 div()
                     .absolute()

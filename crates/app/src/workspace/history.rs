@@ -186,7 +186,10 @@ impl HistoryPanel {
                         (RunState::Working, _) => SharedString::from("working"),
                         (RunState::Reverted, _) => SharedString::from("reverted"),
                         (RunState::Finished, true) => time.clone(),
-                        (RunState::Finished, false) => format!("{count} changes").into(),
+                        (RunState::Finished, false) => {
+                            format!("{count} {}", if *count == 1 { "change" } else { "changes" })
+                                .into()
+                        }
                     };
                     Row::new(
                         ("run", run.0),
@@ -344,11 +347,19 @@ impl Render for HistoryPanel {
             .id("history")
             .track_focus(&self.focus_handle)
             .size_full()
-            .child(VirtualList::new(
-                "history-rows",
-                self.rows.len(),
-                &self.scroll,
-                cx.processor(Self::render_rows),
-            ))
+            .map(|this| {
+                if self.rows.is_empty() {
+                    this.child(crate::components::EmptyState::new(
+                        "Every change appears here, yours and Claude's.",
+                    ))
+                } else {
+                    this.child(VirtualList::new(
+                        "history-rows",
+                        self.rows.len(),
+                        &self.scroll,
+                        cx.processor(Self::render_rows),
+                    ))
+                }
+            })
     }
 }

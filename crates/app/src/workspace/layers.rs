@@ -762,7 +762,7 @@ fn flatten(
 
 /// The icon of a layer's kind (auto-layout frames and image-filled shapes
 /// get their own).
-fn icon_for(node: &misketch_core::Node) -> Icon {
+pub(super) fn icon_for(node: &misketch_core::Node) -> Icon {
     match node.kind {
         NodeKind::Frame => match node.layout.mode {
             LayoutMode::Horizontal => Icon::AutoLayoutHorizontal,
