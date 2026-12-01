@@ -115,7 +115,9 @@ impl CanvasView {
                 SessionEvent::Pixels
                 | SessionEvent::Document
                 | SessionEvent::Selection(_)
-                | SessionEvent::History => {}
+                | SessionEvent::History
+                | SessionEvent::Comments
+                | SessionEvent::Mentioned { .. } => {}
                 SessionEvent::Host(_) | SessionEvent::Saved => return,
             }
             cx.notify();
