@@ -103,7 +103,7 @@ impl Command for LayerAtPoint {
     type Output = Value;
     const ID: &'static str = "layer.at_point";
     const LABEL: &'static str = "Find layers at point";
-    const DESCRIPTION: &'static str = "Lists the visible layers under a point on the current page, topmost first, each with what was hit (fill, stroke, or only its box) and id, kind, name and box.";
+    const DESCRIPTION: &'static str = "Lists the visible layers under a point on the current page. Returns them topmost first, each with its id, kind, name and box and what was hit: fill, stroke, or only its box.";
     const CATEGORY: Category = Category::Read;
     const KIND: CommandKind = CommandKind::Query;
 

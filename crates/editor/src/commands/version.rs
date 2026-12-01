@@ -68,7 +68,7 @@ impl Command for VersionList {
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 pub struct VersionRestore {
     /// The version's id, from version.list.
-    pub id: u32,
+    pub version: u32,
 }
 
 impl Command for VersionRestore {
@@ -82,7 +82,7 @@ impl Command for VersionRestore {
     fn run(self, context: &mut Context) -> Result<(), CommandError> {
         let snapshot = context
             .versions()
-            .load(self.id)
+            .load(self.version)
             .map_err(|error| CommandError::failed(error.to_string()))?;
         context.edit(|edit| edit.restore(&snapshot));
         Ok(())

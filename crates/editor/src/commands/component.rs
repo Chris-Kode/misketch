@@ -395,7 +395,7 @@ impl Command for ComponentList {
     type Output = Value;
     const ID: &'static str = "component.list";
     const LABEL: &'static str = "List components";
-    const DESCRIPTION: &'static str = "Lists the file's main components for the assets panel: id, name, description, page, component set and variant properties, and instance count.";
+    const DESCRIPTION: &'static str = "Lists the file's main components, as the assets panel shows them. Returns each component's id, name, description, page, component set, variant properties and instance count.";
     const CATEGORY: Category = Category::Read;
     const KIND: CommandKind = CommandKind::Query;
 
@@ -453,8 +453,7 @@ impl Command for ComponentInstances {
     type Output = Vec<Value>;
     const ID: &'static str = "component.instances";
     const LABEL: &'static str = "List instances";
-    const DESCRIPTION: &'static str =
-        "Lists every instance of a component (id, kind, name, box) with its page.";
+    const DESCRIPTION: &'static str = "Lists every instance of a component. Returns each instance's id, kind, name, box and page.";
     const CATEGORY: Category = Category::Read;
     const KIND: CommandKind = CommandKind::Query;
 
