@@ -22,7 +22,7 @@ use gpui::{
     EventEmitter, ExternalPaths, FocusHandle, Focusable, Hitbox, HitboxBehavior, IntoElement,
     KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent, Pixels, Point as ScreenPoint,
-    ScrollEvent, Subscription, UTF16Selection, Window, canvas, div, prelude::*,
+    ScrollEvent, Subscription, Task, UTF16Selection, Window, canvas, div, prelude::*,
 };
 use misketch_core::NodeId;
 use misketch_editor::commands::{
@@ -107,6 +107,8 @@ pub struct CanvasView {
     /// A popover to open on the next render, where a window is at hand.
     pending_comment: Option<CommentTarget>,
     stats: PaintStats,
+    /// Redraws when a finished run's outline or status is due to clear.
+    presence_timer: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -176,6 +178,7 @@ impl CanvasView {
             comment: None,
             pending_comment: None,
             stats: PaintStats::default(),
+            presence_timer: None,
             _subscriptions: vec![subscription],
         };
         #[cfg(debug_assertions)]
@@ -241,11 +244,28 @@ impl CanvasView {
         Projection::new(page, self.current_view(), self.region, self.scale_factor)
     }
 
+    /// Redraws after `wait`, then again until no finished run's outline or
+    /// status is left to clear.
+    fn presence_timer(wait: Duration, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            let _ = this.update(cx, |this, cx| {
+                this.presence_timer = this
+                    .presence
+                    .next_change()
+                    .map(|wait| Self::presence_timer(wait, cx));
+                cx.notify();
+            });
+        })
+    }
+
     /// Picks up changes to your actor made by commands: page switches cut,
     /// viewport moves animate. Also follows other actors' cursors.
     fn follow_editor(&mut self, session: &Entity<Session>, cx: &mut Context<Self>) {
         let editor = session.read(cx).editor();
-        self.presence.update(editor, cx);
+        let wait = self.presence.update(editor, cx);
+        self.presence_timer = wait.map(|wait| Self::presence_timer(wait, cx));
+        let editor = session.read(cx).editor();
         let Some(you) = editor.actor(editor.you()) else {
             return;
         };
