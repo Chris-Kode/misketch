@@ -3168,6 +3168,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-channel",
+ "chrono",
  "gpui-pre",
  "gpui-pre-platform",
  "imagesize 0.13.0",

@@ -36,38 +36,6 @@ impl CommandInfo {
     }
 }
 
-/// One history entry (DESIGN.md §7.4): `actor marker · command label · time`.
-#[derive(Clone, Debug)]
-pub struct HistoryEntry {
-    /// Who did it.
-    pub actor: Actor,
-    /// The command's label ("Rename layer").
-    pub label: SharedString,
-    /// Time of day, preformatted in mono (`12:04`).
-    pub time: SharedString,
-}
-
-/// A run of history: a single entry, or an agent run grouped under the
-/// request that started it.
-#[derive(Clone, Debug)]
-pub enum HistoryItem {
-    /// One entry.
-    Entry(HistoryEntry),
-    /// An agent run, collapsible, revertible as one step.
-    Run {
-        /// Stable id of the run.
-        id: u64,
-        /// The agent.
-        actor: Actor,
-        /// The request that started it.
-        request: SharedString,
-        /// Time the run started.
-        time: SharedString,
-        /// Its entries, oldest first.
-        entries: Vec<HistoryEntry>,
-    },
-}
-
 /// One message in the file thread (DESIGN.md §7.4): a left-aligned row
 /// starting with the avatar and name, never a bubble.
 #[derive(Clone, Debug)]

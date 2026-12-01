@@ -28,7 +28,7 @@ use gpui::{
 
 use self::{
     canvas::{CanvasEvent, CanvasView},
-    history::{HistoryEvent, HistoryPanel},
+    history::HistoryPanel,
     inspector::{InspectorEvent, InspectorPanel},
     layers::LayersPanel,
     thread::{ThreadEvent, ThreadPanel},
@@ -194,19 +194,6 @@ impl Workspace {
         crate::recent_projects::record(session.read(cx).folder());
         let layers = cx.new(|cx| LayersPanel::new(session.clone(), window, cx));
         let history = cx.new(|cx| HistoryPanel::new(session.clone(), window, cx));
-        cx.subscribe_in(
-            &history,
-            window,
-            |this, _, event: &HistoryEvent, window, cx| {
-                let HistoryEvent::RevertRun(run) = event;
-                let revert = RunCommand {
-                    id: "history.revert_run".into(),
-                    arguments: serde_json::json!({ "run": run }).to_string().into(),
-                };
-                this.run(&revert, window, cx)
-            },
-        )
-        .detach();
         let inspector = cx.new(|cx| InspectorPanel::new(session.clone(), window, cx));
         cx.subscribe_in(
             &inspector,
@@ -233,7 +220,6 @@ impl Workspace {
         cx.subscribe(&canvas, |_, _, _: &CanvasEvent, cx| cx.notify())
             .detach();
 
-        history.update(cx, |panel, cx| panel.set_items(placeholder::history(), cx));
         inspector.update(cx, |panel, cx| {
             panel.set_sections(placeholder::inspector(), window, cx)
         });
@@ -612,6 +598,9 @@ impl Workspace {
     fn render_left_panel(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = *Theme::of(cx).colors();
         let share = self.layers_share;
+        let editor = self.session.read(cx).editor();
+        let can_undo = editor.history().can_undo(editor.you());
+        let can_redo = editor.history().can_redo(editor.you());
         div()
             .flex()
             .flex_col()
@@ -654,6 +643,7 @@ impl Workspace {
                                     "Undo",
                                 )
                                 .shortcut("cmd-z")
+                                .disabled(!can_undo)
                                 .on_click(cx.listener(
                                     |this, _, window, cx| {
                                         this.run_command("history.undo", window, cx)
@@ -667,6 +657,7 @@ impl Workspace {
                                     "Redo",
                                 )
                                 .shortcut("cmd-shift-z")
+                                .disabled(!can_redo)
                                 .on_click(cx.listener(
                                     |this, _, window, cx| {
                                         this.run_command("history.redo", window, cx)

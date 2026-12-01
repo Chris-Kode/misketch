@@ -9,8 +9,8 @@ use crate::{
     components::field::FieldLabel,
     icons::Icon,
     seams::{
-        CommandInfo, HistoryEntry, HistoryItem, InspectorField, InspectorPaint, InspectorSection,
-        InspectorValue, Presence, SectionAction, ThreadMessage,
+        CommandInfo, InspectorField, InspectorPaint, InspectorSection, InspectorValue, Presence,
+        SectionAction, ThreadMessage,
     },
 };
 
@@ -22,37 +22,6 @@ pub fn claude() -> Actor {
 /// The person using the app, as other views would show them.
 pub fn you() -> Actor {
     Actor::human("Ana", 0)
-}
-
-fn entry(actor: &Actor, label: &str, time: &str) -> HistoryEntry {
-    HistoryEntry {
-        actor: actor.clone(),
-        label: label.to_string().into(),
-        time: time.to_string().into(),
-    }
-}
-
-/// A few edits by the person and one agent run.
-pub fn history() -> Vec<HistoryItem> {
-    let ana = you();
-    let claude = claude();
-    vec![
-        HistoryItem::Entry(entry(&ana, "Create frame", "11:52")),
-        HistoryItem::Entry(entry(&ana, "Add auto layout", "11:53")),
-        HistoryItem::Run {
-            id: 1,
-            actor: claude.clone(),
-            request: "Name the layers in Hero".into(),
-            time: "11:58".into(),
-            entries: vec![
-                entry(&claude, "Rename layer", "11:58"),
-                entry(&claude, "Rename layer", "11:58"),
-                entry(&claude, "Rename layer", "11:58"),
-            ],
-        },
-        HistoryItem::Entry(entry(&ana, "Set fill", "12:01")),
-        HistoryItem::Entry(entry(&ana, "Move", "12:03")),
-    ]
 }
 
 /// A short exchange in the file thread.
