@@ -5,7 +5,7 @@ use std::f64::consts::{FRAC_PI_2, TAU};
 
 use kurbo::{BezPath, Ellipse, Point, RoundedRect, RoundedRectRadii, Shape};
 
-use crate::{FillRule, Node, NodeKind};
+use crate::{Document, FillRule, Node, NodeId, NodeKind};
 
 /// A layer's outline in its local coordinates.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -17,9 +17,12 @@ pub struct Outline {
     pub fill_rule: FillRule,
 }
 
-/// The outline of `node` in its local coordinates, from its kind, size and
-/// shape properties.
-pub fn outline(node: &Node) -> Outline {
+/// The outline of the node `id` in its local coordinates, from its kind, size
+/// and shape properties. Empty if the node does not exist.
+pub fn outline(document: &Document, id: NodeId) -> Outline {
+    let Some(node) = document.node(id) else {
+        return Outline::default();
+    };
     let bounds = node.local_bounds();
     let mut fill_rule = FillRule::NonZero;
     let path = match node.kind {

@@ -8,6 +8,7 @@
 //! data and the algorithms that keep the data consistent: geometry, text
 //! layout, auto layout and project files.
 
+mod assets;
 mod color;
 mod document;
 mod effect;
@@ -19,6 +20,7 @@ mod stroke;
 pub mod text;
 mod vector;
 
+pub use assets::Assets;
 pub use color::Color;
 pub use document::{Change, Document, DocumentError, Edit, Op};
 pub use effect::{Blur, Effect, Shadow};
