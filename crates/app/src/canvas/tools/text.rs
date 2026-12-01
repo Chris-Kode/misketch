@@ -7,16 +7,24 @@
 //! a text command inside a gesture; a burst of typing (ended by a pause or
 //! a caret move) is one history entry. An emptied new text layer is deleted when editing ends, as in
 //! Figma.
+//!
+//! Lists behave as in Figma: Enter continues a list and, on an empty item,
+//! outdents it or ends the list; typing `- `, `* `, `• `, `1. ` or `1) ` at
+//! the start of a paragraph begins one; Tab and shift-Tab nest list items
+//! (Tab elsewhere types a tab); Backspace at the start of an item leaves
+//! the list one level; ⌘⇧7 and ⌘⇧8 toggle numbered and bulleted lists.
+//! ⌘-click on linked text opens the link.
 
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use gpui::{ClipboardItem, CursorStyle, Keystroke};
 use misketch_core::geometry::{Point, Rect};
-use misketch_core::text::{Caret, Movement, TextLayout};
+use misketch_core::text::{Caret, ListKind, Movement, Paragraph, TextData, TextLayout};
 use misketch_core::{Document, NodeId, NodeKind, TextAutoResize};
 use misketch_editor::commands::{
-    LayerDelete, LayerSet, Placement, TextCreate, TextReplace, TextSetAutoResize,
+    LayerDelete, LayerSet, Placement, TextChangeListLevel, TextCreate, TextReplace,
+    TextSetAutoResize, TextSetList,
 };
 use misketch_editor::snap::Segment;
 use misketch_editor::{Properties, Targets};
@@ -198,6 +206,9 @@ impl TextEditing {
             .unwrap_or_else(|| self.selection());
         self.marked = None;
         self.replace(range, text, cx);
+        if text == " " {
+            self.start_list_from_marker(cx);
+        }
     }
 
     /// Replaces `range` (as in [`TextEditing::commit_text`]) with `text`
@@ -338,6 +349,152 @@ impl TextEditing {
         self.anchor = caret;
     }
 
+    fn text(&self, document: &Document) -> Option<TextData> {
+        document.node(self.layer).map(|node| node.text.clone())
+    }
+
+    /// The paragraph containing the caret.
+    fn caret_paragraph(&self, document: &Document) -> Option<Paragraph> {
+        let offset = self.caret.offset;
+        self.text(document)?
+            .paragraphs()
+            .into_iter()
+            .find(|paragraph| paragraph.range.start <= offset && offset <= paragraph.range.end)
+    }
+
+    /// The character indices (as commands take them) of a byte range.
+    fn character_range(&self, document: &Document, range: Range<usize>) -> (usize, usize) {
+        let characters = self.characters(document);
+        let index = |offset: usize| {
+            characters[..floor_boundary(&characters, offset)]
+                .chars()
+                .count()
+        };
+        (index(range.start), index(range.end))
+    }
+
+    /// Typing a space after a list marker at a paragraph's start turns the
+    /// paragraph into a list item (see [`TextData::start_list_from_marker`]),
+    /// as `text.replace` removing the marker and `text.set_list`.
+    fn start_list_from_marker(&mut self, cx: &mut ToolContext) {
+        let Some(mut text) = self.text(cx.document()) else {
+            return;
+        };
+        let caret = self.caret.offset;
+        let Some(start) = text.start_list_from_marker(caret) else {
+            return;
+        };
+        let kind = text
+            .paragraphs()
+            .into_iter()
+            .find(|paragraph| paragraph.range.start == start)
+            .and_then(|paragraph| paragraph.list)
+            .map(|list| list.kind);
+        let Some(kind) = kind else {
+            return;
+        };
+        self.replace(start..caret, "", cx);
+        let (index, _) = self.character_range(cx.document(), start..start);
+        cx.run(TextSetList {
+            layers: Targets::layers([self.layer]),
+            kind: Some(kind),
+            start: Some(index),
+            end: Some(index),
+        });
+    }
+
+    /// Whether the caret, with nothing selected, is at the start of a list
+    /// item (where Backspace leaves the list instead of deleting).
+    fn at_list_item_start(&self, document: &Document) -> bool {
+        self.selection().is_empty()
+            && self.caret_paragraph(document).is_some_and(|paragraph| {
+                paragraph.list.is_some() && paragraph.range.start == self.caret.offset
+            })
+    }
+
+    /// Moves the list item at the caret one level out, or out of the list
+    /// at level 0. Returns whether the caret was in a list item.
+    fn leave_list(&mut self, cx: &mut ToolContext) -> bool {
+        let Some(list) = self
+            .caret_paragraph(cx.document())
+            .and_then(|paragraph| paragraph.list)
+        else {
+            return false;
+        };
+        let (index, _) = self.character_range(cx.document(), self.caret.offset..self.caret.offset);
+        self.open_gesture(cx);
+        if list.level > 0 {
+            cx.run(TextChangeListLevel {
+                layers: Targets::layers([self.layer]),
+                delta: -1,
+                start: Some(index),
+                end: Some(index),
+            });
+        } else {
+            cx.run(TextSetList {
+                layers: Targets::layers([self.layer]),
+                kind: None,
+                start: Some(index),
+                end: Some(index),
+            });
+        }
+        true
+    }
+
+    /// Enter: a new paragraph (continuing the list), or on an empty list
+    /// item, out of the list one level.
+    fn break_paragraph(&mut self, cx: &mut ToolContext) {
+        let empty_item = self.selection().is_empty()
+            && self
+                .caret_paragraph(cx.document())
+                .is_some_and(|paragraph| paragraph.range.is_empty() && paragraph.list.is_some());
+        if !(empty_item && self.leave_list(cx)) {
+            self.insert("\n", cx);
+        }
+    }
+
+    /// Tab or shift-Tab: nests the list items the selection touches by
+    /// `delta`. Returns whether any of them is a list item.
+    fn change_list_level(&mut self, delta: i32, cx: &mut ToolContext) -> bool {
+        let selection = self.selection();
+        let in_list = self.text(cx.document()).is_some_and(|text| {
+            text.paragraphs().into_iter().any(|paragraph| {
+                paragraph.list.is_some()
+                    && paragraph.range.start <= selection.end
+                    && selection.start <= paragraph.range.end
+            })
+        });
+        if !in_list {
+            return false;
+        }
+        let (start, end) = self.character_range(cx.document(), selection);
+        self.open_gesture(cx);
+        cx.run(TextChangeListLevel {
+            layers: Targets::layers([self.layer]),
+            delta,
+            start: Some(start),
+            end: Some(end),
+        });
+        true
+    }
+
+    /// ⌘⇧7 / ⌘⇧8: makes the selected paragraphs a `kind` list, or plain
+    /// again when the caret's paragraph already is one.
+    fn toggle_list(&mut self, kind: ListKind, cx: &mut ToolContext) {
+        let already = self
+            .caret_paragraph(cx.document())
+            .and_then(|paragraph| paragraph.list)
+            .is_some_and(|list| list.kind == kind);
+        let (start, end) = self.character_range(cx.document(), self.selection());
+        self.open_gesture(cx);
+        cx.run(TextSetList {
+            layers: Targets::layers([self.layer]),
+            kind: (!already).then_some(kind),
+            start: Some(start),
+            end: Some(end),
+        });
+    }
+
     fn move_caret(&mut self, movement: Movement, extend: bool, cx: &ToolContext) {
         let Some(layout) = self.layout(cx.document()) else {
             return;
@@ -403,6 +560,14 @@ impl Tool for TextEditing {
             return;
         };
         let hit = layout.hit(self.local_point(cx.document(), pointer.page));
+        if super::command_held(&pointer.modifiers)
+            && let Some(url) = self
+                .text(cx.document())
+                .and_then(|text| text.link_at(hit.offset).map(str::to_owned))
+        {
+            cx.app().open_url(&url);
+            return;
+        }
         match pointer.clicks {
             1 => {
                 self.caret = hit;
@@ -534,6 +699,10 @@ impl Tool for TextEditing {
             return true;
         }
         let secondary = super::command_held(&modifiers);
+        if keystroke.key == "backspace" && self.at_list_item_start(cx.document()) {
+            self.leave_list(cx);
+            return true;
+        }
         match keystroke.key.as_str() {
             "escape" => cx.stop_editing(),
             "backspace" | "delete" => {
@@ -554,7 +723,18 @@ impl Tool for TextEditing {
                     self.replace(range, "", cx);
                 }
             }
-            "enter" if !secondary => self.insert("\n", cx),
+            "enter" if !secondary => self.break_paragraph(cx),
+            "tab" => {
+                let delta = if modifiers.shift { -1 } else { 1 };
+                if !self.change_list_level(delta, cx) && !modifiers.shift {
+                    self.insert("\t", cx);
+                }
+            }
+            // ⌘⇧7 / ⌘⇧8; some platforms report the shifted symbol instead.
+            "7" if secondary && modifiers.shift => self.toggle_list(ListKind::Numbered, cx),
+            "&" if secondary => self.toggle_list(ListKind::Numbered, cx),
+            "8" if secondary && modifiers.shift => self.toggle_list(ListKind::Bulleted, cx),
+            "*" if secondary => self.toggle_list(ListKind::Bulleted, cx),
             "a" if secondary => {
                 self.anchor = 0;
                 self.caret = Caret::new(self.characters(cx.document()).len());
