@@ -209,8 +209,10 @@ impl<V: 'static> StyleSlotControl<V> {
     }
 
     /// The applied style as one row with detach (when there is one), and
-    /// the picker when it is open. Place it first in the section.
-    pub fn render(&self, window: &mut Window, cx: &mut Context<V>) -> AnyElement {
+    /// the picker when it is open; `None` when there is neither, so an
+    /// empty section keeps its header's rhythm. Place it first in the
+    /// section.
+    pub fn render(&self, window: &mut Window, cx: &mut Context<V>) -> Option<AnyElement> {
         let colors = *Theme::of(cx).colors();
         let applied = self.applied().and_then(|id| {
             let selection = self.selection.as_ref()?;
@@ -326,13 +328,18 @@ impl<V: 'static> StyleSlotControl<V> {
                 cx,
             )
         });
-        div()
-            .relative()
-            .flex()
-            .flex_col()
-            .children(row)
-            .children(popover)
-            .into_any_element()
+        if row.is_none() && popover.is_none() {
+            return None;
+        }
+        Some(
+            div()
+                .relative()
+                .flex()
+                .flex_col()
+                .children(row)
+                .children(popover)
+                .into_any_element(),
+        )
     }
 }
 

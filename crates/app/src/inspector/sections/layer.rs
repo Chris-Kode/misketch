@@ -1,10 +1,10 @@
 //! Layer: opacity, blend mode and visibility of whole layers.
 
-use gpui::{Context, IntoElement, Window, div, prelude::*};
+use gpui::{Context, IntoElement, Window, prelude::*};
 use misketch_core::{BlendMode, BoundProperty};
 use misketch_editor::Properties;
 
-use super::{Controls, held_row};
+use super::{Controls, cell, held_row, row};
 use crate::{
     components::PanelSection,
     icons::Icon,
@@ -12,7 +12,6 @@ use crate::{
         Edits, Inspection, Section,
         bind::{Choice, NumberControl, Opt, Property, Toggle},
     },
-    theme::metrics,
 };
 
 /// Every blend mode a layer can use, with its menu name.
@@ -122,21 +121,10 @@ impl Render for LayerSection {
         PanelSection::new("Layer")
             .action(self.visible.element("layer-visible"))
             .child(held_row(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(metrics::SPACE_2)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(self.blend_mode.element("blend-mode")),
-                    )
-                    .child(
-                        div()
-                            .w(metrics::COLOR_ALPHA_FIELD)
-                            .child(self.opacity.field()),
-                    ),
+                row([
+                    self.blend_mode.element("blend-mode"),
+                    cell(self.opacity.field()),
+                ]),
                 self.opacity.is_held(),
             ))
     }

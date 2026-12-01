@@ -12,7 +12,7 @@ use misketch_editor::{Properties, StrokeArgs};
 use super::{
     Controls, cell, held_row,
     paints::{PaintList, PaintsEditor},
-    row,
+    row, row_with,
     style_slot::StyleSlotControl,
 };
 use crate::{
@@ -303,27 +303,21 @@ impl StrokeSection {
 
     fn render_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let expanded = self.sides_expanded;
-        let weight_row = div()
-            .flex()
-            .items_center()
-            .gap(metrics::SPACE_2)
-            .child(
-                row([
-                    self.align.element("stroke-align"),
-                    cell(self.weight.field()),
-                ])
-                .flex_1(),
-            )
-            .when(self.has_sides, |this| {
-                this.child(
-                    IconButton::new("stroke-sides", Icon::Constraints, "Individual sides")
-                        .active(expanded)
-                        .on_click(cx.listener(|section, _, _, cx| {
-                            section.sides_expanded = !section.sides_expanded;
-                            cx.notify();
-                        })),
-                )
-            });
+        let sides_button = self.has_sides.then(|| {
+            IconButton::new("stroke-sides", Icon::Constraints, "Individual sides")
+                .active(expanded)
+                .on_click(cx.listener(|section, _, _, cx| {
+                    section.sides_expanded = !section.sides_expanded;
+                    cx.notify();
+                }))
+        });
+        let weight_row = row_with(
+            [
+                self.align.element("stroke-align"),
+                cell(self.weight.field()),
+            ],
+            div().children(sides_button),
+        );
         let [top, right, bottom, left] = &self.sides;
         let sides = (expanded && self.has_sides).then(|| {
             div()
@@ -379,6 +373,6 @@ impl Render for StrokeSection {
         if !styled {
             section = section.action(self.paints.add_button());
         }
-        section.child(style).children(paints).children(settings)
+        section.children(style).children(paints).children(settings)
     }
 }

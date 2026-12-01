@@ -360,7 +360,7 @@ impl Render for LayoutGridsSection {
         let style = self.style.render(window, cx);
         let mut section = PanelSection::new("Layout grids").action(button);
         if self.style.applied().is_some() {
-            return section.child(style);
+            return section.children(style);
         }
         let edits = self.edits.clone();
         section = section
@@ -375,7 +375,7 @@ impl Render for LayoutGridsSection {
                     },
                 ),
             )
-            .child(style);
+            .children(style);
         match &self.grids {
             Some(Shared::Mixed) => section.child(
                 div()

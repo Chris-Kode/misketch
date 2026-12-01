@@ -6,7 +6,11 @@
 //! and has a Claude actor change its position, so its fields show
 //! Claude's tag; `instance` and `main` build a component set with two
 //! variants and select an instance of it, or a variant; `styled` gives the
-//! rectangle a fill style. Every variant adds a few local styles.
+//! rectangle a fill style; `critic-text`, `critic-frame`, `critic-boolean`
+//! and `critic-image` select a text with mixed styles, an auto layout frame
+//! with bound variables, a boolean, and a layer with an image fill (from
+//! the PNG named by `MISKETCH_INSPECTOR_DEMO_IMAGE`). Every variant adds a
+//! few local styles and variables.
 
 use gpui::{App, Entity};
 use serde_json::{Value, json};
@@ -73,6 +77,9 @@ pub fn build(session: &Entity<Session>, cx: &mut App) {
             _ => Vec::new(),
         };
         let _ = session.run_json("selection.set", json!({ "layers": selection }), cx);
+        if let Some(subject) = what.strip_prefix("critic-") {
+            critic(session, subject, &key, cx);
+        }
         if what == "styled" {
             let _ = session.run_json(
                 "style.apply",
@@ -207,4 +214,80 @@ fn variables(session: &mut Session, cx: &mut gpui::Context<Session>) {
             );
         }
     }
+}
+
+/// Harder subjects for checking the panel's layout.
+fn critic(
+    session: &mut Session,
+    subject: &str,
+    key: &dyn Fn(&str) -> Value,
+    cx: &mut gpui::Context<Session>,
+) {
+    let selected = match subject {
+        "text" => {
+            let text = key("text");
+            report(session.run_json(
+                "layer.set",
+                json!({ "layers": [text], "characters": "Inspector with a much longer title" }),
+                cx,
+            ));
+            report(session.run_json("text.set_style", json!({ "layers": [text], "start": 0, "end": 9, "font_weight": 700, "font_size": 32 }), cx));
+            text
+        }
+        "frame" => {
+            let row = key("row");
+            let library = session.editor().document().library();
+            let space = library
+                .collections()
+                .into_iter()
+                .flat_map(|(id, _)| library.variables(id))
+                .find(|(_, variable)| variable.name == "space/md")
+                .map(|(id, _)| id);
+            if let Some(space) = space {
+                for property in ["gap", "padding/top", "padding/left"] {
+                    report(session.run_json(
+                        "variable.bind",
+                        json!({ "layers": [row], "property": property, "variable": space }),
+                        cx,
+                    ));
+                }
+            }
+            report(session.run_json(
+                "layer.rename",
+                json!({ "layers": [row], "name": "A frame with a long name that has to truncate" }),
+                cx,
+            ));
+            row
+        }
+        "boolean" => {
+            let made = report(session.run_json(
+                "boolean.create",
+                json!({ "layers": [key("rectangle"), key("star")], "operation": "subtract" }),
+                cx,
+            ));
+            made.map_or_else(|| key("rectangle"), |made| made["id"].clone())
+        }
+        "image" => {
+            let rectangle = key("rectangle");
+            if let Ok(path) = std::env::var("MISKETCH_INSPECTOR_DEMO_IMAGE")
+                && let Ok(asset) = session.insert_asset(std::path::Path::new(&path))
+            {
+                report(session.run_json(
+                    "fill.set_image",
+                    json!({ "layers": [rectangle], "index": 1, "asset": asset }),
+                    cx,
+                ));
+            }
+            rectangle
+        }
+        _ => return,
+    };
+    report(session.run_json("selection.set", json!({ "layers": [selected] }), cx));
+}
+
+/// The command's result, or `None` after printing why it failed.
+fn report(result: Result<Value, impl std::fmt::Display>) -> Option<Value> {
+    result
+        .inspect_err(|error| eprintln!("misketch: demo command failed: {error}"))
+        .ok()
 }
