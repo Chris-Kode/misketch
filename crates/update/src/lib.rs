@@ -40,8 +40,8 @@ pub struct Updater {
     current: Version,
     include_prereleases: bool,
     github: GitHub,
-    /// The executable as it was when this process started. Captured early
-    /// because on Linux the path of a replaced running binary changes.
+    /// The executable as it was when this process started, so the path
+    /// stays known after its bundle has been replaced.
     executable: Option<PathBuf>,
 }
 
@@ -115,7 +115,7 @@ pub enum CheckError {
     /// GitHub answered with something this client does not understand.
     #[error("unexpected answer from GitHub: {0}")]
     UnexpectedResponse(String),
-    /// misketch publishes no builds for this operating system and processor.
+    /// misketch publishes builds for macOS on Apple silicon only.
     #[error("misketch publishes no builds for this platform ({0})")]
     UnsupportedPlatform(String),
 }
@@ -127,8 +127,8 @@ pub enum CheckError {
 /// and keeps working.
 #[derive(Debug, thiserror::Error)]
 pub enum InstallError {
-    /// This copy is not an installed release (for example, a build run from
-    /// a source checkout, or a macOS binary outside an app bundle).
+    /// This copy is not an installed release: a build run from a source
+    /// checkout, or a binary outside an app bundle.
     #[error(
         "This copy of misketch was not installed from a release, so it cannot update itself. \
          Download the new version from the releases page"
@@ -141,12 +141,6 @@ pub enum InstallError {
          Move misketch to the Applications folder, open it from there, then update"
     )]
     Translocated,
-    /// A package manager owns the installed files.
-    #[error("misketch in {} is managed by a package manager. Update it with that package manager", path.display())]
-    ManagedByPackageManager {
-        /// The installed executable.
-        path: PathBuf,
-    },
     /// The folder misketch is installed in is not writable by this account.
     #[error(
         "misketch cannot write to {}. Download the new version from the releases page, \
@@ -218,8 +212,8 @@ impl Updater {
     /// `MISKETCH_GITHUB_TOKEN` is sent to GitHub, which lets a private
     /// repository be checked.
     ///
-    /// Also removes what earlier updates left behind next to the installed
-    /// app (the replaced executable on Windows, an interrupted download).
+    /// Also removes what an interrupted earlier update left behind next to
+    /// the installed app.
     ///
     /// # Panics
     ///
@@ -255,14 +249,15 @@ impl Updater {
     /// Drafts are ignored, and so are pre-releases unless enabled. Makes one
     /// request to GitHub.
     pub fn check(&self) -> Result<Option<Release>, CheckError> {
-        let platform = platform::current()
-            .ok_or_else(|| CheckError::UnsupportedPlatform(platform::describe()))?;
+        if !platform::supported() {
+            return Err(CheckError::UnsupportedPlatform(platform::describe()));
+        }
         let newest = self
             .github
             .releases()?
             .into_iter()
             .filter(|release| !release.draft && (self.include_prereleases || !release.prerelease))
-            .filter_map(|release| release.for_platform(platform))
+            .filter_map(|release| release.installable())
             .filter(|release| release.version > self.current)
             .max_by(|a, b| a.version.cmp(&b.version));
         Ok(newest)
@@ -276,15 +271,16 @@ impl Updater {
     /// and keeps working. The running process is not affected until
     /// [`Updater::restart`].
     ///
-    /// On macOS the whole `.app` bundle is replaced; on Linux the executable;
-    /// on Windows the running executable is renamed aside and the new one
-    /// takes its name.
+    /// The whole `.app` bundle the running executable belongs to is
+    /// replaced.
     pub fn install(
         &self,
         release: &Release,
         on_progress: impl FnMut(Progress),
     ) -> Result<(), InstallError> {
-        let platform = platform::current().ok_or(InstallError::NotInstalled)?;
+        if !platform::supported() {
+            return Err(InstallError::NotInstalled);
+        }
         let executable = self
             .executable
             .as_deref()
@@ -306,9 +302,9 @@ impl Updater {
             version: release.version.clone(),
             reason,
         })?;
-        let payload = platform.payload_in(&unpacked, &release.asset.name);
+        let bundle = platform::bundle_in(&unpacked, &release.version);
         installation
-            .replace_with(&payload)
+            .replace_with(&bundle, staging)
             .map_err(|error| match error {
                 installation::ReplaceError::Damaged(reason) => InstallError::DamagedPackage {
                     version: release.version.clone(),

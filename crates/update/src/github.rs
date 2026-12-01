@@ -9,7 +9,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use ureq::http::{Response, StatusCode};
 
-use crate::platform::Platform;
+use crate::platform;
 use crate::{CheckError, InstallError, Progress, Release};
 
 /// The repository's web address, from the workspace `repository` key.
@@ -20,8 +20,8 @@ const API: &str = "https://api.github.com";
 const API_OVERRIDE_VARIABLE: &str = "MISKETCH_UPDATE_API";
 const TOKEN_VARIABLE: &str = "MISKETCH_GITHUB_TOKEN";
 const CHECKSUMS_ASSET: &str = "SHA256SUMS";
-/// Enough to find the newest release for every platform even when several
-/// pre-releases or a platform-less release were published in between.
+/// Enough to find the newest installable release even when several
+/// pre-releases or releases without a macOS build were published in between.
 const RELEASES_PER_PAGE: u32 = 30;
 
 /// A client for one repository's releases.
@@ -59,12 +59,11 @@ pub(crate) struct Asset {
 }
 
 impl ListedRelease {
-    /// This release as an installable [`Release`] for `platform`, or `None`
-    /// if its tag is not a version or it lacks the platform's package or the
-    /// checksums file.
-    pub fn for_platform(self, platform: Platform) -> Option<Release> {
+    /// This release as an installable [`Release`], or `None` if its tag is
+    /// not a version or it lacks the update package or the checksums file.
+    pub fn installable(self) -> Option<Release> {
         let version = semver::Version::parse(self.tag_name.trim_start_matches('v')).ok()?;
-        let wanted = platform.asset_name(&version);
+        let wanted = platform::asset_name(&version);
         let asset = self
             .assets
             .iter()
