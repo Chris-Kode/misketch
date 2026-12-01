@@ -61,8 +61,11 @@ impl Document {
         let mut hits = Vec::new();
         if let Some(index) = derived::page_index(self, page) {
             let tolerance = tolerance.max(0.0);
-            for (child, mask) in index.page().children().rev() {
-                collect_hits(child, mask, point, tolerance, &mut hits);
+            let page = index.page();
+            if let Some(area) = point_area(page, point, tolerance) {
+                for (child, mask) in page.children_within(area).rev() {
+                    collect_hits(child, mask, point, tolerance, &mut hits);
+                }
             }
         }
         hits
@@ -81,8 +84,11 @@ impl Document {
         let mut hits = Vec::new();
         if let Some(index) = derived::page_index(self, page) {
             let rect = rect.abs();
-            for (child, _) in index.page().children().rev() {
-                collect_touching(child, rect, &mut hits);
+            let page = index.page();
+            if let Some(area) = rect_area(page, rect) {
+                for (child, _) in page.children_within(area).rev() {
+                    collect_touching(child, rect, &mut hits);
+                }
             }
         }
         hits
@@ -104,8 +110,10 @@ fn collect_hits(
     if !near(located.subtree_reach()) || mask.is_some_and(|mask| !mask.clip_contains(point)) {
         return;
     }
-    if !located.placed.clips() || located.clip_contains(point) {
-        for (child, mask) in located.children().rev() {
+    if (!located.placed.clips() || located.clip_contains(point))
+        && let Some(area) = point_area(located, point, tolerance)
+    {
+        for (child, mask) in located.children_within(area).rev() {
             collect_hits(child, mask, point, tolerance, hits);
         }
     }
@@ -129,8 +137,10 @@ fn collect_touching(located: Located, rect: Rect, hits: &mut Vec<RectHit>) -> bo
         return false;
     }
     let mut child_touches = false;
-    for (child, _) in located.children().rev() {
-        child_touches |= collect_touching(child, rect, hits);
+    if let Some(area) = rect_area(located, rect) {
+        for (child, _) in located.children_within(area).rev() {
+            child_touches |= collect_touching(child, rect, hits);
+        }
     }
     let touches = if located.placed.node.kind == NodeKind::Group {
         child_touches
@@ -255,6 +265,24 @@ fn encloses(rect: Rect, located: Located) -> bool {
     ]
     .into_iter()
     .all(|corner| contains(rect, located.to_page * corner))
+}
+
+/// The square around `point` (page coordinates) widened by `tolerance` page
+/// pixels, in `located`'s local coordinates: where its children can be hit.
+fn point_area(located: Located, point: Point, tolerance: f64) -> Option<Rect> {
+    let local = located.to_local(point)?;
+    let tolerance = tolerance / located.scale();
+    Some(Rect::from_center_size(
+        local,
+        (2.0 * tolerance, 2.0 * tolerance),
+    ))
+}
+
+/// The box around `rect` (page coordinates) in `located`'s local
+/// coordinates.
+fn rect_area(located: Located, rect: Rect) -> Option<Rect> {
+    located.to_local(Point::ORIGIN)?;
+    Some(located.to_page.inverse().transform_rect_bbox(rect))
 }
 
 /// Whether `point` is inside `rect`, edges included.
