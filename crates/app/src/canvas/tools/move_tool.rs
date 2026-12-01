@@ -555,14 +555,62 @@ impl MoveDrag {
     }
 }
 
-/// What dragged layers can snap to: their siblings and parent, unless
-/// snapping to layers is off in preferences.
+/// How far around the dragged layers, in screen pixels, siblings are
+/// considered for snapping: what is farther is off screen or too far for a
+/// guide to mean anything.
+const SNAP_REACH: f32 = 240.;
+/// At most this many siblings (the nearest) are snapped to, so a page with
+/// tens of thousands of layers drags as lightly as a small one.
+const SNAP_CANDIDATES: usize = 256;
+
+/// What dragged layers can snap to: their parent and the siblings near
+/// them, unless snapping to layers is off in preferences.
+///
+/// Siblings come from the page's spatial index around the layers rather
+/// than from every child of the parent, which on a page with 50,000 layers
+/// cost 30ms to gather and 5–8ms per frame to snap against.
 fn layer_candidates(cx: &ToolContext, layers: &[NodeId]) -> Vec<Rect> {
-    if cx.snapping().layers {
-        snap::candidates(cx.document(), layers)
-    } else {
-        Vec::new()
+    if !cx.snapping().layers {
+        return Vec::new();
     }
+    let document = cx.document();
+    let Some(moving) = document.bounds_of(layers.iter().copied()) else {
+        return Vec::new();
+    };
+    let page = cx.projection().page();
+    let mut parents: Vec<NodeId> = layers
+        .iter()
+        .filter_map(|id| document.parent(*id))
+        .collect();
+    parents.sort();
+    parents.dedup();
+    let reach = cx.projection().page_length(gpui::px(SNAP_REACH));
+    let area = moving.inflate(reach, reach);
+    let mut siblings: Vec<Rect> = document
+        .nodes_in_rect(page, area)
+        .into_iter()
+        .filter(|hit| !layers.contains(&hit.id))
+        .filter(|hit| {
+            document
+                .parent(hit.id)
+                .is_some_and(|parent| parents.contains(&parent))
+        })
+        .map(|hit| document.world_bounds(hit.id))
+        .collect();
+    let center = moving.center();
+    siblings.sort_by(|a, b| {
+        (a.center() - center)
+            .hypot2()
+            .total_cmp(&(b.center() - center).hypot2())
+    });
+    siblings.truncate(SNAP_CANDIDATES);
+    siblings.extend(
+        parents
+            .iter()
+            .filter(|parent| **parent != page)
+            .map(|parent| document.world_bounds(*parent)),
+    );
+    siblings
 }
 
 /// Whether a container lays its children out (auto layout).
