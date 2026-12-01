@@ -299,7 +299,15 @@ fn shape_of(document: &Document, id: NodeId, node: &Node) -> Shape {
         (outline, FillRule::NonZero)
     } else {
         let outline = shape::outline(document, id);
-        (outline.path, outline.fill_rule)
+        let fill_rule = outline
+            .paths
+            .first()
+            .map_or(FillRule::NonZero, |path| path.fill_rule);
+        let mut merged = BezPath::new();
+        for path in outline.paths {
+            merged.extend(path.path);
+        }
+        (merged, fill_rule)
     };
     let stroke = StrokeGeometry::of(node, &outline);
     let path = to_skia_path(&outline);
