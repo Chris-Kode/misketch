@@ -117,26 +117,70 @@ fn binding(shortcut: &Shortcut, cx: &App) -> gpui::Result<KeyBinding> {
     )?)
 }
 
-/// Rewrites the neutral `cmd` to GPUI's per-platform `secondary`, and the
-/// registry's `minus` to the key itself.
+/// Rewrites one shortcut into the keystrokes GPUI reports: the neutral `cmd`
+/// becomes the per-platform `secondary`, the registry's `minus` the key
+/// itself, and Shift with a digit or symbol the character it types.
 fn platform_keys(keys: &str) -> String {
     keys.split_whitespace()
-        .map(|keystroke| {
-            keystroke
-                .split('-')
-                .map(|part| match part {
-                    "cmd" => "secondary",
-                    // Elsewhere ⌘ becomes Ctrl, so the Mac's own Ctrl
-                    // shortcuts move to Super instead of colliding.
-                    "ctrl" if !cfg!(target_os = "macos") => "super",
-                    "minus" => "-",
-                    other => other,
-                })
-                .collect::<Vec<_>>()
-                .join("-")
-        })
+        .map(platform_keystroke)
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+fn platform_keystroke(keystroke: &str) -> String {
+    let (modifiers, key) = modifiers_and_key(keystroke);
+    let key = if key == "minus" { "-" } else { key };
+    // GPUI names a shifted digit or symbol by what it types, without Shift
+    // (`shift-1` arrives as `!`), so the binding has to say the same.
+    let typed_with_shift = modifiers
+        .contains(&"shift")
+        .then(|| typed_with_shift(key))
+        .flatten();
+    let mut parts: Vec<&str> = modifiers
+        .into_iter()
+        .filter(|modifier| typed_with_shift.is_none() || *modifier != "shift")
+        .map(|modifier| match modifier {
+            "cmd" => "secondary",
+            // Elsewhere ⌘ becomes Ctrl, so the Mac's own Ctrl shortcuts
+            // move to Super instead of colliding.
+            "ctrl" if !cfg!(target_os = "macos") => "super",
+            other => other,
+        })
+        .collect();
+    parts.push(typed_with_shift.unwrap_or(key));
+    parts.join("-")
+}
+
+/// The character Shift types with a digit or symbol key on the US layout,
+/// or `None` for letters and named keys, which keep their Shift.
+fn typed_with_shift(key: &str) -> Option<&'static str> {
+    const SHIFTED: [(&str, &str); 21] = [
+        ("1", "!"),
+        ("2", "@"),
+        ("3", "#"),
+        ("4", "$"),
+        ("5", "%"),
+        ("6", "^"),
+        ("7", "&"),
+        ("8", "*"),
+        ("9", "("),
+        ("0", ")"),
+        ("-", "_"),
+        ("=", "+"),
+        ("[", "{"),
+        ("]", "}"),
+        ("\\", "|"),
+        (";", ":"),
+        ("'", "\""),
+        (",", "<"),
+        (".", ">"),
+        ("/", "?"),
+        ("`", "~"),
+    ];
+    SHIFTED
+        .iter()
+        .find(|(plain, _)| *plain == key)
+        .map(|(_, shifted)| *shifted)
 }
 
 fn modifiers_and_key(keystroke: &str) -> (Vec<&str>, &str) {
