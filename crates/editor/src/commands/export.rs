@@ -89,13 +89,18 @@ pub struct ExportRun {
     pub layers: Targets,
     /// Folder to write to. Defaults to the project's `exports/` folder.
     pub path: Option<PathBuf>,
+    /// Export every layer with this preset instead of its saved ones, such
+    /// as `{"format": "svg"}` or `{"format": "png", "constraint": {"type":
+    /// "width", "value": 512}, "suffix": "-512"}`. Omit to use the saved
+    /// presets.
+    pub setting: Option<ExportSetting>,
 }
 
 impl Command for ExportRun {
     type Output = Vec<String>;
     const ID: &'static str = "export.run";
     const LABEL: &'static str = "Export";
-    const DESCRIPTION: &'static str = "Renders layers with their export settings (PNG at 1x when they have none) and has the application write the files to a folder. Returns the file names.";
+    const DESCRIPTION: &'static str = "Renders layers with their saved export settings (PNG at 1x when they have none), or with one `setting` given here, and has the application write the files to a folder. Returns the file names.";
     const CATEGORY: Category = Category::Export;
     const KIND: CommandKind = CommandKind::Host;
     const NEEDS_SELECTION: bool = true;
@@ -105,13 +110,13 @@ impl Command for ExportRun {
         let layers = context.targets(&self.layers)?;
         let document = context.document();
         let renderer = context.renderer();
-        let default_settings = [ExportSetting::default()];
+        let fallback = [self.setting.clone().unwrap_or_default()];
         let files: Vec<ExportFile> = layers
             .iter()
             .filter_map(|id| Some((*id, document.node(*id)?)))
             .flat_map(|(id, node)| {
-                let settings = if node.export_settings.is_empty() {
-                    &default_settings[..]
+                let settings = if self.setting.is_some() || node.export_settings.is_empty() {
+                    &fallback[..]
                 } else {
                     &node.export_settings[..]
                 };

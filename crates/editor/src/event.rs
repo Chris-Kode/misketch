@@ -22,7 +22,8 @@ pub enum Event {
     /// role or follow target.
     Actor(ActorId),
     /// The history list changed: an entry was added, extended, undone or
-    /// redone, or a run started, ended or was reverted.
+    /// redone, a run started, ended or was reverted, or a version of the
+    /// file was saved.
     History,
     /// A comment was added, answered, resolved, reopened, edited or deleted.
     Comments,

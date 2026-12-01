@@ -46,6 +46,7 @@ pub(crate) struct State {
     /// Each actor's last duplicate: the originals and their copies, for
     /// repeating the copies' offset.
     pub(crate) comments: crate::Comments,
+    pub(crate) versions: misketch_core::Versions,
     pub(crate) duplicates:
         HashMap<ActorId, (Vec<misketch_core::NodeId>, Vec<misketch_core::NodeId>)>,
 }
@@ -72,6 +73,7 @@ impl Editor {
                 renderer: Renderer::new(assets.clone()),
                 duplicates: HashMap::new(),
                 comments: crate::Comments::default(),
+                versions: misketch_core::Versions::in_memory(),
                 assets,
             },
             you: ActorId(0),
@@ -85,6 +87,14 @@ impl Editor {
     /// The same editor with the project's stored comments.
     pub fn with_comments(mut self, comments: crate::Comments) -> Self {
         self.state.comments = comments;
+        self
+    }
+
+    /// The same editor keeping saved versions in `versions`, such as
+    /// `misketch_core::Project::versions`. Without it, versions live in
+    /// memory for as long as the editor.
+    pub fn with_versions(mut self, versions: misketch_core::Versions) -> Self {
+        self.state.versions = versions;
         self
     }
 

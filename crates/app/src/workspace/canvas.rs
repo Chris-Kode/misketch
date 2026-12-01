@@ -828,6 +828,7 @@ impl CanvasView {
                         LayerRename {
                             layers: Targets::layers([renaming.frame]),
                             name,
+                            find: None,
                         },
                         cx,
                     );

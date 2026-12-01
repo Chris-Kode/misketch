@@ -137,24 +137,35 @@ fn insert(
 }
 
 /// The visual properties of `node` that paste properties carries over:
-/// fills, strokes, effects, opacity, blend mode, corners and text style.
+/// fills, strokes, effects, opacity, blend mode, corners, layout grids and
+/// text style, with the styles they follow.
 pub(crate) fn style_of(node: &Node) -> NodePatch {
+    let is_text = node.kind == NodeKind::Text;
     NodePatch {
         fills: Some(node.fills.clone()),
+        fill_style: Some(node.fill_style),
         strokes: Some(node.strokes.clone()),
+        stroke_style: Some(node.stroke_style),
         stroke: Some(node.stroke.clone()),
         effects: Some(node.effects.clone()),
+        effect_style: Some(node.effect_style),
         opacity: Some(node.opacity),
         blend_mode: Some(node.blend_mode),
-        corner_radii: Some(node.corner_radii),
-        corner_smoothing: Some(node.corner_smoothing),
-        text: (node.kind == NodeKind::Text).then(|| node.text.clone()),
+        corner_radii: has_corners(node.kind).then_some(node.corner_radii),
+        corner_smoothing: has_corners(node.kind).then_some(node.corner_smoothing),
+        layout_grids: has_grids(node.kind).then(|| node.layout_grids.clone()),
+        grid_style: has_grids(node.kind).then_some(node.grid_style),
+        text: is_text.then(|| node.text.clone()),
+        text_style: is_text.then_some(node.text_style),
         ..NodePatch::default()
     }
 }
 
-/// Applies copied visual properties to `node`. Text style only reaches text
-/// layers, and their characters stay.
+/// Applies copied visual properties to `node`, as Figma's paste properties
+/// does: each property reaches only layers that can have it. Groups take
+/// only opacity, blend mode and effects; lines take no fills; corners reach
+/// shapes with corners; layout grids reach frames; text style reaches text
+/// layers, whose characters stay.
 pub(crate) fn apply_style(style: &NodePatch, node: &mut Node) {
     let mut style = style.clone();
     if let Some(text) = style.text.take()
@@ -164,6 +175,47 @@ pub(crate) fn apply_style(style: &NodePatch, node: &mut Node) {
         node.text.spans.clear();
         node.text.align = text.align;
         node.text.vertical_align = text.vertical_align;
+    } else {
+        style.text_style = None;
+    }
+    if !has_corners(node.kind) {
+        style.corner_radii = None;
+        style.corner_smoothing = None;
+    }
+    if !has_grids(node.kind) {
+        style.layout_grids = None;
+        style.grid_style = None;
+    }
+    if matches!(node.kind, NodeKind::Group | NodeKind::Line) {
+        style.fills = None;
+        style.fill_style = None;
+    }
+    if node.kind == NodeKind::Group {
+        style.strokes = None;
+        style.stroke_style = None;
+        style.stroke = None;
     }
     node.apply(&style);
+}
+
+/// Whether layers of `kind` have corner radii.
+fn has_corners(kind: NodeKind) -> bool {
+    matches!(
+        kind,
+        NodeKind::Frame
+            | NodeKind::Component
+            | NodeKind::Instance
+            | NodeKind::Rectangle
+            | NodeKind::Polygon
+            | NodeKind::Star
+            | NodeKind::Section
+    )
+}
+
+/// Whether layers of `kind` have layout grids.
+fn has_grids(kind: NodeKind) -> bool {
+    matches!(
+        kind,
+        NodeKind::Frame | NodeKind::Component | NodeKind::Instance
+    )
 }
