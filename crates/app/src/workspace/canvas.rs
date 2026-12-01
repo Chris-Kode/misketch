@@ -19,10 +19,10 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     App, Bounds, Context, DispatchPhase, ElementInputHandler, Entity, EntityInputHandler,
-    EventEmitter, FocusHandle, Focusable, Hitbox, HitboxBehavior, IntoElement, KeyDownEvent,
-    KeyUpEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, PinchEvent, Pixels, Point as ScreenPoint, ScrollEvent,
-    Subscription, UTF16Selection, Window, canvas, div, prelude::*,
+    EventEmitter, ExternalPaths, FocusHandle, Focusable, Hitbox, HitboxBehavior, IntoElement,
+    KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent, Pixels, Point as ScreenPoint,
+    ScrollEvent, Subscription, UTF16Selection, Window, canvas, div, prelude::*,
 };
 use misketch_core::NodeId;
 use misketch_editor::commands::{
@@ -36,6 +36,7 @@ use crate::{
     canvas::{
         comments::{self, CommentTarget, PopoverParts},
         grid::PixelGrid,
+        import,
         overlay::Overlay,
         presence::Presence,
         rulers,
@@ -644,6 +645,14 @@ impl CanvasView {
                 return;
             }
         }
+        if id == "clipboard.paste"
+            && let Some(item) = cx.read_from_clipboard()
+        {
+            let at = self.pointer_on_canvas();
+            if import::paste(&self.session.clone(), &item, at, cx) {
+                return;
+            }
+        }
         match id {
             "selection.clear" | "view.stop_following" => {
                 let mut cancelled = false;
@@ -1046,6 +1055,10 @@ impl Render for CanvasView {
             .on_key_down(cx.listener(Self::key_down))
             .on_key_up(cx.listener(Self::key_up))
             .on_action(cx.listener(Self::command))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                let at = this.projection().to_page(window.mouse_position());
+                import::drop_files(&this.session.clone(), paths.paths(), Some(at), cx);
+            }))
             .child(
                 canvas(
                     |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
@@ -1248,6 +1261,13 @@ fn range_to_utf16(text: &str, range: &Range<usize>) -> Range<usize> {
 }
 
 impl CanvasView {
+    /// The page point under the pointer, if the pointer is over the canvas.
+    fn pointer_on_canvas(&self) -> Option<misketch_core::geometry::Point> {
+        self.pointer
+            .filter(|pointer| self.region.contains(&pointer.position))
+            .map(|pointer| pointer.page)
+    }
+
     /// Your view options (rulers, grids, pixel grid, …).
     fn view_options(&self, cx: &App) -> misketch_editor::ViewOptions {
         let editor = self.session.read(cx).editor();
