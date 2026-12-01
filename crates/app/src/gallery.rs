@@ -59,6 +59,7 @@ struct Gallery {
     scroll: ScrollHandle,
     glide: CursorGlide,
     stage_origin: gpui::Point<gpui::Pixels>,
+    inspector: Entity<crate::inspector::gallery::InspectorGallery>,
 }
 
 impl Gallery {
@@ -133,6 +134,7 @@ impl Gallery {
             scroll: ScrollHandle::new(),
             glide: CursorGlide::at(point(px(130.), px(96.))),
             stage_origin: point(px(0.), px(0.)),
+            inspector: cx.new(|cx| crate::inspector::gallery::InspectorGallery::new(window, cx)),
         }
     }
 
@@ -801,7 +803,8 @@ impl Render for Gallery {
                         column(metrics::COMMAND_BAR_WIDTH)
                             .child(actors)
                             .child(empty),
-                    ),
+                    )
+                    .child(column(metrics::INSPECTOR_POPOVER_WIDTH).child(self.inspector.clone())),
             )
             .children(
                 self.context_menu

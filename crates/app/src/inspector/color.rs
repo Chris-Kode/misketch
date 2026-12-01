@@ -49,7 +49,7 @@ pub fn document_colors(document: &Document, page: NodeId, limit: usize) -> Vec<C
             count(color);
         }
     }
-    counts.sort_by(|a, b| b.1.cmp(&a.1));
+    counts.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
     counts
         .into_iter()
         .take(limit)

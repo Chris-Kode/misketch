@@ -5,8 +5,10 @@ mod alignment;
 mod auto_layout;
 mod constraints;
 mod effects;
+mod export;
 mod fill;
 mod layer;
+mod page;
 mod paint_popover;
 mod paints;
 mod stroke;
@@ -30,6 +32,7 @@ use crate::{
 /// Every section, in panel order.
 pub fn all(edits: &Edits, window: &mut Window, cx: &mut App) -> Vec<SectionSlot> {
     vec![
+        SectionSlot::new::<page::PageSection>(edits, window, cx),
         SectionSlot::new::<alignment::AlignmentSection>(edits, window, cx),
         SectionSlot::new::<transform::TransformSection>(edits, window, cx),
         SectionSlot::new::<constraints::ConstraintsSection>(edits, window, cx),
@@ -39,6 +42,7 @@ pub fn all(edits: &Edits, window: &mut Window, cx: &mut App) -> Vec<SectionSlot>
         SectionSlot::new::<stroke::StrokeSection>(edits, window, cx),
         SectionSlot::new::<effects::EffectsSection>(edits, window, cx),
         SectionSlot::new::<text::TextSection>(edits, window, cx),
+        SectionSlot::new::<export::ExportSection>(edits, window, cx),
     ]
 }
 

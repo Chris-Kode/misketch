@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use misketch_core::Change;
+use misketch_core::{Change, NodeId};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -68,6 +68,22 @@ pub enum HostAction {
     },
     /// Ask the person for an image file and place it.
     PlaceImage,
+    /// Ask the person for an image file, add it to the assets, and run
+    /// `fill.set_image` again with its hash for these layers and index.
+    PickImageFill {
+        /// The layers to fill.
+        layers: Vec<NodeId>,
+        /// Which fill to replace; `None` replaces all fills.
+        index: Option<usize>,
+    },
+    /// Put data other than layers on the system clipboard, such as a PNG
+    /// image or SVG text.
+    WriteClipboardData {
+        /// The data's media type, such as `image/png` or `image/svg+xml`.
+        media_type: String,
+        /// The data.
+        bytes: Vec<u8>,
+    },
     /// Show or hide both side panels.
     TogglePanels,
     /// Switch the interface theme.
