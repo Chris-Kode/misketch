@@ -9,10 +9,12 @@ mod effects;
 mod export;
 mod fill;
 mod layer;
+mod local_styles;
 mod page;
 mod paint_popover;
 mod paints;
 mod stroke;
+mod style_slot;
 mod text;
 mod transform;
 
@@ -34,6 +36,7 @@ use crate::{
 pub fn all(edits: &Edits, window: &mut Window, cx: &mut App) -> Vec<SectionSlot> {
     vec![
         SectionSlot::new::<page::PageSection>(edits, window, cx),
+        SectionSlot::new::<local_styles::LocalStylesSection>(edits, window, cx),
         SectionSlot::new::<alignment::AlignmentSection>(edits, window, cx),
         SectionSlot::new::<components::ComponentsSection>(edits, window, cx),
         SectionSlot::new::<transform::TransformSection>(edits, window, cx),

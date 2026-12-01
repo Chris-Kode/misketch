@@ -10,13 +10,13 @@
 
 use gpui::{Context, Entity, IntoElement, SharedString, Subscription, Window, div, prelude::*};
 use misketch_core::{
-    LetterSpacing, LineHeight, Node, NodeKind, TextAlign, TextAutoResize, TextCase, TextDecoration,
-    TextStyle, TextVerticalAlign,
+    LetterSpacing, LineHeight, Node, NodeKind, StyleSlot, TextAlign, TextAutoResize, TextCase,
+    TextDecoration, TextStyle, TextVerticalAlign,
     text::fonts::{self, FontFace},
 };
 use misketch_editor::{Properties, TextStyleArgs};
 
-use super::{Controls, cell, held_row, row, side_popover};
+use super::{Controls, cell, held_row, row, side_popover, style_slot::StyleSlotControl};
 use crate::{
     components::{
         PanelSection, Select,
@@ -133,6 +133,7 @@ pub struct TextSection {
     truncate: Toggle,
     max_lines: NumberControl,
     current_face: Option<FontFace>,
+    style: StyleSlotControl<TextSection>,
 }
 
 impl Section for TextSection {
@@ -369,6 +370,7 @@ impl Section for TextSection {
             truncate,
             max_lines,
             current_face: None,
+            style: StyleSlotControl::new(StyleSlot::Text, edits, |section| &mut section.style),
         }
     }
 
@@ -384,6 +386,7 @@ impl Section for TextSection {
             self.picker = None;
             return false;
         }
+        self.style.show(inspection);
         self.family = selection.common(|node| Some(node.text.style.font_family.clone()));
         let face = selection.common(|node| {
             Some(FontFace {
@@ -573,37 +576,49 @@ impl Render for TextSection {
             .map(|face| face.select.clone().into_any_element());
         let line_height_auto = self.line_height_unit.value() == Some(&Unit::Auto);
         let truncates = self.truncate.is_on();
-        let family = self.render_family(window, cx);
+        // A text style stands in for the typography; alignment, resizing
+        // and truncation stay the layer's own.
+        let styled = self.style.applied().is_some();
+        let button = self.style.button(cx);
+        let style = self.style.render(window, cx);
+        let typography = (!styled).then(|| {
+            let family = self.render_family(window, cx);
+            div()
+                .flex()
+                .flex_col()
+                .gap(metrics::GROUP_GAP)
+                .child(family)
+                .child(held_row(
+                    row(face.into_iter().chain([cell(self.size.field())])),
+                    self.size.is_held(),
+                ))
+                .child(
+                    row([self.line_height_unit.element("line-height-unit")])
+                        .when(!line_height_auto, |this| {
+                            this.child(div().flex_1().min_w_0().child(self.line_height.field()))
+                        }),
+                )
+                .child(held_row(
+                    row([
+                        self.letter_spacing_unit.element("letter-spacing-unit"),
+                        cell(self.letter_spacing.field()),
+                    ]),
+                    self.letter_spacing.is_held(),
+                ))
+                .child(row([
+                    cell(self.paragraph_spacing.field()),
+                    self.decoration.element("decoration"),
+                ]))
+                .child(row([self.case.element("case")]))
+        });
         PanelSection::new("Text")
-            .child(family)
-            .child(held_row(
-                row(face.into_iter().chain([cell(self.size.field())])),
-                self.size.is_held(),
-            ))
-            .child(
-                row([self.line_height_unit.element("line-height-unit")])
-                    .when(!line_height_auto, |this| {
-                        this.child(div().flex_1().min_w_0().child(self.line_height.field()))
-                    }),
-            )
-            .child(held_row(
-                row([
-                    self.letter_spacing_unit.element("letter-spacing-unit"),
-                    cell(self.letter_spacing.field()),
-                ]),
-                self.letter_spacing.is_held(),
-            ))
-            .child(row([
-                cell(self.paragraph_spacing.field()),
-                self.auto_resize.element("auto-resize"),
-            ]))
+            .action(button)
+            .child(style)
+            .children(typography)
+            .child(row([self.auto_resize.element("auto-resize")]))
             .child(row([
                 self.align.element("text-align"),
                 self.vertical_align.element("text-vertical-align"),
-            ]))
-            .child(row([
-                self.decoration.element("decoration"),
-                self.case.element("case"),
             ]))
             .child(
                 row([self.truncate.element("truncate")]).when(truncates, |this| {

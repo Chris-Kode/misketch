@@ -5,7 +5,8 @@
 //! `text`, `line`, `gradient` or `none`; `presence` selects the rectangle
 //! and has a Claude actor change its position, so its fields show
 //! Claude's tag; `instance` and `main` build a component set with two
-//! variants and select an instance of it, or a variant.
+//! variants and select an instance of it, or a variant; `styled` gives the
+//! rectangle a fill style. Every variant adds a few local styles.
 
 use gpui::{App, Entity};
 use serde_json::{Value, json};
@@ -59,8 +60,9 @@ pub fn build(session: &Entity<Session>, cx: &mut App) {
             return;
         };
         let key = |name: &str| created["keys"][name].clone();
+        let styles = styles(session, cx);
         let selection: Vec<Value> = match what.as_str() {
-            "rectangle" | "presence" => vec![key("rectangle")],
+            "rectangle" | "presence" | "styled" => vec![key("rectangle")],
             "mixed" => vec![key("rectangle"), key("star"), key("gradient")],
             "frame" => vec![key("row")],
             "child" => vec![key("child")],
@@ -70,6 +72,13 @@ pub fn build(session: &Entity<Session>, cx: &mut App) {
             _ => Vec::new(),
         };
         let _ = session.run_json("selection.set", json!({ "layers": selection }), cx);
+        if what == "styled" {
+            let _ = session.run_json(
+                "style.apply",
+                json!({ "layers": [key("rectangle")], "style": styles[1], "slot": "fills" }),
+                cx,
+            );
+        }
         if what == "instance" || what == "main" {
             components(session, &what, cx);
         }
@@ -135,4 +144,31 @@ fn components(session: &mut Session, what: &str, cx: &mut gpui::Context<Session>
         instance["id"].clone()
     };
     let _ = session.run_json("selection.set", json!({ "layers": [selected] }), cx);
+}
+
+/// Two color styles and a text style; returns their ids.
+fn styles(session: &mut Session, cx: &mut gpui::Context<Session>) -> Vec<Value> {
+    let mut ids = Vec::new();
+    for (name, value) in [
+        (
+            "Brand/Primary",
+            json!({ "type": "paint", "paints": [{ "type": "solid", "color": "#1F5EFF" }] }),
+        ),
+        (
+            "Brand/Accent",
+            json!({ "type": "paint", "paints": [{ "type": "solid", "color": "#F2662B" }] }),
+        ),
+        (
+            "Heading",
+            json!({ "type": "text", "style": { "font_family": "Inter", "font_weight": 600, "font_size": 24 } }),
+        ),
+    ] {
+        let created = session.run_json("style.create", json!({ "name": name, "value": value }), cx);
+        ids.push(
+            created
+                .map(|created| created["id"].clone())
+                .unwrap_or_default(),
+        );
+    }
+    ids
 }
