@@ -1,15 +1,16 @@
-//! Layer: opacity, blend mode and visibility of whole layers.
+//! Layer: opacity, blend mode and visibility of whole layers, and how a
+//! boolean combines its children.
 
 use gpui::{Context, IntoElement, Window, prelude::*};
-use misketch_core::{BlendMode, BoundProperty};
-use misketch_editor::Properties;
+use misketch_core::{BlendMode, BooleanOp, BoundProperty, NodeKind};
+use misketch_editor::{Properties, Targets, commands::BooleanSetOperation};
 
 use super::{Controls, cell, held_row, row};
 use crate::{
     components::PanelSection,
     icons::Icon,
     inspector::{
-        Edits, Inspection, Section,
+        Edits, Inspection, Section, Write,
         bind::{Choice, NumberControl, Opt, Property, Toggle},
     },
 };
@@ -37,11 +38,21 @@ pub(crate) const BLEND_MODES: [(BlendMode, &str); 19] = [
     (BlendMode::Luminosity, "Luminosity"),
 ];
 
-/// Opacity, blend mode and visibility.
+const BOOLEAN_OPS: [(BooleanOp, &str); 4] = [
+    (BooleanOp::Union, "Union"),
+    (BooleanOp::Subtract, "Subtract"),
+    (BooleanOp::Intersect, "Intersect"),
+    (BooleanOp::Exclude, "Exclude"),
+];
+
+/// Opacity, blend mode and visibility, and the operation of booleans.
 pub struct LayerSection {
     opacity: NumberControl,
     blend_mode: Choice<BlendMode>,
     visible: Toggle,
+    boolean_op: Choice<BooleanOp>,
+    /// Whether every selected layer is a boolean.
+    booleans: bool,
 }
 
 impl Section for LayerSection {
@@ -79,6 +90,25 @@ impl Section for LayerSection {
                 },
             ),
         );
+        // The operation is not a layer property; `boolean.set_operation`
+        // changes it.
+        let boolean_op = controls.select(
+            BOOLEAN_OPS
+                .iter()
+                .map(|(operation, name)| Opt::new(*operation, *name))
+                .collect(),
+            Property::new(
+                &["boolean_op"],
+                |node| (node.kind == NodeKind::Boolean).then_some(node.boolean_op),
+                |_, _| None,
+            )
+            .routed(|node, operation| {
+                Some(Write::command(BooleanSetOperation {
+                    layers: Targets::layers([node.id()]),
+                    operation: *operation,
+                }))
+            }),
+        );
         let visible = Toggle::swapping(
             Icon::Visible,
             Icon::Hidden,
@@ -99,6 +129,8 @@ impl Section for LayerSection {
             opacity,
             blend_mode,
             visible,
+            boolean_op,
+            booleans: false,
         }
     }
 
@@ -111,6 +143,10 @@ impl Section for LayerSection {
         let applies = self.opacity.show(inspection, window, cx);
         self.blend_mode.show(inspection, cx);
         self.visible.show(inspection);
+        self.booleans = self.boolean_op.show(inspection, cx)
+            && inspection
+                .selection
+                .all(|node| node.kind == NodeKind::Boolean);
         cx.notify();
         applies
     }
@@ -127,5 +163,8 @@ impl Render for LayerSection {
                 ]),
                 self.opacity.is_held(),
             ))
+            .when(self.booleans, |this| {
+                this.child(row([self.boolean_op.element("boolean-op")]))
+            })
     }
 }
