@@ -327,8 +327,8 @@ impl<V: 'static> PaintsEditor<V> {
             (0., 100.),
             list.paint(
                 index,
-                |paint| Some(paint.opacity * 100.),
-                |paint, percent| paint.opacity = (percent / 100.).clamp(0., 1.),
+                |paint| Some(effective_opacity(paint) * 100.),
+                |paint, percent| set_effective_opacity(paint, percent / 100.),
             ),
         );
         PaintRow {
@@ -573,3 +573,24 @@ fn document_colors(selection: &Selection) -> Vec<crate::components::color_picker
 
 /// How many document colors the picker offers (two rows of swatches).
 const DOCUMENT_COLORS: usize = 18;
+
+/// How opaque a paint draws, from 0 to 1: its opacity times, for a solid
+/// paint, its color's alpha. The row shows the two as one number.
+fn effective_opacity(paint: &Paint) -> f64 {
+    match &paint.kind {
+        // Alpha comes in 255 steps; whole percents keep the number readable.
+        PaintKind::Solid { color } => {
+            paint.opacity * (f64::from(color.a) / 255. * 100.).round() / 100.
+        }
+        _ => paint.opacity,
+    }
+}
+
+/// Makes a paint draw at `opacity` (0 to 1), moving a solid color's alpha
+/// into the paint's opacity so the number shown is the number stored.
+fn set_effective_opacity(paint: &mut Paint, opacity: f64) {
+    if let PaintKind::Solid { color } = &mut paint.kind {
+        color.a = 255;
+    }
+    paint.opacity = opacity.clamp(0., 1.);
+}
