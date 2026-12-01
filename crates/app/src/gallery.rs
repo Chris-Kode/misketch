@@ -371,13 +371,17 @@ impl Render for Gallery {
             .child(div().pt(metrics::SPACE_2).child(Toolbar::preview()));
 
         let fields = block("fields", cx)
-            .child(
-                div()
-                    .grid()
-                    .grid_cols(2)
-                    .gap(metrics::SPACE_2)
-                    .children(self.fields.iter().cloned()),
-            )
+            .child(div().flex().flex_col().gap(metrics::SPACE_2).children(
+                self.fields.chunks(2).enumerate().map(|(row, pair)| {
+                    // The third row holds the field Claude is changing.
+                    div()
+                        .when(row == 2, |this| this.mt(metrics::HELD_TAG_CLEARANCE))
+                        .grid()
+                        .grid_cols(2)
+                        .gap(metrics::SPACE_2)
+                        .children(pair.iter().cloned())
+                }),
+            ))
             .child(div().pt(metrics::SPACE_3).child(self.select.clone()))
             .child(
                 line()

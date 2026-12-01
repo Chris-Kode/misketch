@@ -73,7 +73,7 @@ pub fn display(keys: &str) -> String {
         .join(" ")
 }
 
-fn binding(shortcut: &Shortcut, cx: &App) -> anyhow::Result<KeyBinding> {
+fn binding(shortcut: &Shortcut, cx: &App) -> gpui::Result<KeyBinding> {
     let keys = platform_keys(&shortcut.keys);
     let context = if shortcut.keys.split_whitespace().all(is_single_key) {
         format!("{ROOT_CONTEXT} && !{}", text_input::KEY_CONTEXT)

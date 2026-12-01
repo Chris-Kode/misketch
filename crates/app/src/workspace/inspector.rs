@@ -213,7 +213,9 @@ impl Render for InspectorPanel {
                 panel_section = panel_section.action(button);
             }
             let rows = section.rows.iter().map(|row| {
+                let held = row.iter().any(|spec| spec.held_by.is_some());
                 div()
+                    .when(held, |this| this.mt(metrics::HELD_TAG_CLEARANCE))
                     .grid()
                     .grid_cols(2)
                     .gap(metrics::SPACE_2)

@@ -459,11 +459,16 @@ impl Render for Field {
             )
             .when_some(held, |this, actor| {
                 this.child(
+                    // Clipped to the field's own width, so a long tag never
+                    // covers the neighbouring field.
                     div()
                         .absolute()
                         .left(-metrics::HAIRLINE)
-                        .bottom(metrics::CONTROL_HEIGHT)
-                        .child(NameTag::new(&actor).status(Some("editing".into()))),
+                        .right(-metrics::HAIRLINE)
+                        .bottom(metrics::CONTROL_HEIGHT - metrics::HAIRLINE)
+                        .flex()
+                        .overflow_hidden()
+                        .child(NameTag::new(&actor)),
                 )
                 .child(div().id("held").absolute().size_full().occlude())
             })
