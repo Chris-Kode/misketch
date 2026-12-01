@@ -4,11 +4,12 @@
 //! While editing, the layer keeps rendering through the normal tiles, so
 //! what you see is exactly what exports; only the caret and the selection
 //! are drawn as overlays, from the text layout's caret API. Every change is
-//! a text command inside one gesture, so an editing session is one history
-//! entry. An emptied new text layer is deleted when editing ends, as in
+//! a text command inside a gesture; a burst of typing (ended by a pause or
+//! a caret move) is one history entry. An emptied new text layer is deleted when editing ends, as in
 //! Figma.
 
 use std::ops::Range;
+use std::time::{Duration, Instant};
 
 use gpui::{ClipboardItem, CursorStyle, Keystroke};
 use misketch_core::geometry::{Point, Rect};
@@ -26,6 +27,8 @@ use crate::canvas::picking::Picker;
 
 /// Pointer travel, in screen pixels, that turns a press into a drag.
 const DRAG_THRESHOLD: f32 = 4.;
+/// A pause in typing this long starts a new history entry.
+const TYPING_PAUSE: Duration = Duration::from_secs(1);
 /// Font size of new text, in pixels (Figma's default).
 const NEW_TEXT_SIZE: f64 = 12.;
 
@@ -126,8 +129,10 @@ pub struct TextEditing {
     selecting: Option<Granularity>,
     /// Text being composed by an input method, as byte offsets.
     marked: Option<Range<usize>>,
-    /// Whether the gesture holding this session's changes is open.
+    /// Whether the gesture holding the current typing burst is open.
     gesture: bool,
+    /// When the text last changed, to tell bursts apart.
+    last_edit: Option<Instant>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -150,6 +155,7 @@ impl TextEditing {
             selecting: None,
             marked: None,
             gesture: false,
+            last_edit: None,
         }
     }
 
@@ -286,10 +292,27 @@ impl TextEditing {
         Some(misketch_core::text::layout(&node.text, node.size))
     }
 
+    /// Opens the gesture typing joins. A pause in typing, or moving the
+    /// caret, ends a burst, so each burst is its own history entry.
     fn open_gesture(&mut self, cx: &mut ToolContext) {
+        let paused = self
+            .last_edit
+            .is_some_and(|last| last.elapsed() >= TYPING_PAUSE);
+        if self.gesture && paused {
+            self.close_burst(cx);
+        }
         if !self.gesture {
             cx.begin_gesture();
             self.gesture = true;
+        }
+        self.last_edit = Some(Instant::now());
+    }
+
+    /// Ends the current typing burst's history entry, if one is open.
+    fn close_burst(&mut self, cx: &mut ToolContext) {
+        if self.gesture {
+            cx.end_gesture();
+            self.gesture = false;
         }
     }
 
@@ -371,6 +394,7 @@ impl TextEditing {
 
 impl Tool for TextEditing {
     fn press(&mut self, pointer: &Pointer, cx: &mut ToolContext) {
+        self.close_burst(cx);
         if !self.contains(cx.document(), pointer.page) {
             cx.stop_editing();
             return;
@@ -505,6 +529,7 @@ impl Tool for TextEditing {
             _ => None,
         };
         if let Some(movement) = movement {
+            self.close_burst(cx);
             self.move_caret(movement, extend, cx);
             return true;
         }
