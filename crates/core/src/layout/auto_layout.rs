@@ -22,14 +22,7 @@ impl Edit<'_> {
     /// Nodes that do not exist, pages, and nodes whose parent differs from
     /// the first node's are ignored; returns `None` if nothing is left.
     pub fn add_auto_layout(&mut self, ids: &[NodeId]) -> Option<NodeId> {
-        let first = *ids.iter().find(|id| self.is_layer(**id))?;
-        let parent = self.parent(first)?;
-        let mut selected: Vec<NodeId> = Vec::new();
-        for id in ids {
-            if self.is_layer(*id) && self.parent(*id) == Some(parent) && !selected.contains(id) {
-                selected.push(*id);
-            }
-        }
+        let (_, selected) = self.siblings(ids)?;
         if let [only] = selected[..]
             && let Some(node) = self.node(only)
             && can_flow(node.kind)
@@ -40,36 +33,57 @@ impl Edit<'_> {
             self.apply_inferred(only, &inferred);
             return Some(only);
         }
+        let frame = self.wrap(&selected, Node::new(NodeKind::Frame))?;
+        let size = self.node(frame)?.size;
+        let items = self.footprints(self.children(frame));
+        let inferred = infer(&items, size);
+        self.apply_inferred(frame, &inferred);
+        Some(frame)
+    }
 
-        let items = self.footprints(&selected);
-        let bounds = items
-            .iter()
-            .map(|(_, rect)| *rect)
+    /// The layers among `ids` that share the first layer's parent, without
+    /// duplicates, and that parent. `None` if no layer is left.
+    pub(crate) fn siblings(&self, ids: &[NodeId]) -> Option<(NodeId, Vec<NodeId>)> {
+        let first = *ids.iter().find(|id| self.is_layer(**id))?;
+        let parent = self.parent(first)?;
+        let mut selected: Vec<NodeId> = Vec::new();
+        for id in ids {
+            if self.is_layer(*id) && self.parent(*id) == Some(parent) && !selected.contains(id) {
+                selected.push(*id);
+            }
+        }
+        Some((parent, selected))
+    }
+
+    /// Wraps sibling layers in `container`, which is placed at their bounds
+    /// where they were in their parent (first in a flow, above the topmost
+    /// one otherwise). The layers keep their places on the page. Returns the
+    /// container, or `None` if the layers are not siblings or the parent
+    /// takes no new children.
+    pub(crate) fn wrap(&mut self, layers: &[NodeId], mut container: Node) -> Option<NodeId> {
+        let parent = self.parent(*layers.first()?)?;
+        let bounds = self
+            .footprints(layers)
+            .into_iter()
+            .map(|(_, rect)| rect)
             .reduce(|union, rect| union.union(rect))?;
         let offset = bounds.origin().to_vec2();
-        let indices = selected.iter().filter_map(|id| self.index_in_parent(*id));
+        let indices = layers.iter().filter_map(|id| self.index_in_parent(*id));
         let index = if self.node(parent).is_some_and(flows) {
             indices.min()?
         } else {
             indices.max()? + 1
         };
-        let mut frame = Node::new(NodeKind::Frame);
-        frame.transform = Affine::translate(offset);
-        frame.size = bounds.size();
-        let frame = self.insert(frame, parent, index)?;
-        let relative: Vec<(NodeId, Rect)> = items
-            .into_iter()
-            .map(|(id, rect)| (id, rect - offset))
-            .collect();
-        let inferred = infer(&relative, bounds.size());
-        for id in &selected {
-            self.move_to(*id, frame, usize::MAX);
+        container.transform = Affine::translate(offset);
+        container.size = bounds.size();
+        let container = self.insert(container, parent, index)?;
+        for id in layers {
+            self.move_to(*id, container, usize::MAX);
             self.update(*id, |node| {
                 node.transform = Affine::translate(-offset) * node.transform;
             });
         }
-        self.apply_inferred(frame, &inferred);
-        Some(frame)
+        Some(container)
     }
 
     /// Turns off auto layout on a frame. Its children stay where they are
