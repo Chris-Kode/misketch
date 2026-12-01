@@ -167,6 +167,10 @@ pub struct Overlay {
     pub noodles: Vec<Noodle>,
     /// The connection handle of a layer, by the middle of its right edge.
     pub connection_handle: Option<Point>,
+    /// The track edges of a grid auto layout (`--rule-strong` hairlines).
+    pub grid_lines: Vec<Segment>,
+    /// The grid cell a drag would place the layers in.
+    pub grid_cell: Option<[Point; 4]>,
 }
 
 impl Overlay {
@@ -196,6 +200,13 @@ impl Overlay {
                 colors.accent,
                 BorderStyle::Solid,
             ));
+        }
+        for line in &self.grid_lines {
+            painter.segment(line, colors.rule_strong, window);
+        }
+        if let Some(cell) = &self.grid_cell {
+            painter.area(cell, colors.accent_wash, window);
+            painter.polygon(cell, colors.accent, window);
         }
         for segment in self.guides.iter().chain(&self.gaps) {
             painter.segment(segment, colors.danger, window);
@@ -273,6 +284,19 @@ impl<'a> Painter<'a> {
             .map(|corner| self.crisp(self.projection.to_window(*corner)))
             .collect();
         let mut builder = PathBuilder::stroke(metrics::HAIRLINE);
+        builder.add_polygon(&points, true);
+        if let Ok(path) = builder.build() {
+            window.paint_path(path, color);
+        }
+    }
+
+    /// A filled polygon through page points.
+    pub fn area(&self, corners: &[Point], color: Hsla, window: &mut Window) {
+        let points: Vec<_> = corners
+            .iter()
+            .map(|corner| self.projection.to_window(*corner))
+            .collect();
+        let mut builder = PathBuilder::fill();
         builder.add_polygon(&points, true);
         if let Ok(path) = builder.build() {
             window.paint_path(path, color);

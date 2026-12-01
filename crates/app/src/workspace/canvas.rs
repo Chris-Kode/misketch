@@ -889,6 +889,18 @@ impl CanvasView {
                     canvas.active_tool().key(&keystroke, tcx);
                 });
                 return;
+            } // Tab and shift-Tab select siblings on the canvas; in text they
+            // nest list items.
+            match id {
+                "selection.next" => return self.tab(Modifiers::default(), cx),
+                "selection.previous" => {
+                    let shift = Modifiers {
+                        shift: true,
+                        ..Modifiers::default()
+                    };
+                    return self.tab(shift, cx);
+                }
+                _ => {}
             }
         }
         // Keys bound to commands that mean something else to the tool in
@@ -993,6 +1005,24 @@ impl CanvasView {
                 cx.propagate();
             }
         }
+    }
+
+    /// Tab (with `modifiers`) while editing text goes to the text, which
+    /// nests list items or types a tab, instead of moving focus or the
+    /// selection. Otherwise it passes on.
+    fn tab(&mut self, modifiers: Modifiers, cx: &mut Context<Self>) {
+        if self.editing.is_none() {
+            cx.propagate();
+            return;
+        }
+        let keystroke = Keystroke {
+            modifiers,
+            key: "tab".into(),
+            key_char: None,
+        };
+        self.with_tool(cx, |canvas, tcx| {
+            canvas.active_tool().key(&keystroke, tcx);
+        });
     }
 
     /// Esc with a nested selection selects its parent. Returns whether it
@@ -1464,6 +1494,18 @@ impl Render for CanvasView {
             .on_key_down(cx.listener(Self::key_down))
             .on_key_up(cx.listener(Self::key_up))
             .on_action(cx.listener(Self::command))
+            .on_action(cx.listener(|this, _: &crate::app::FocusNext, _, cx| {
+                this.tab(Modifiers::default(), cx)
+            }))
+            .on_action(cx.listener(|this, _: &crate::app::FocusPrevious, _, cx| {
+                this.tab(
+                    Modifiers {
+                        shift: true,
+                        ..Modifiers::default()
+                    },
+                    cx,
+                )
+            }))
             .on_drop(cx.listener(|this, dragged: &DraggedComponent, window, cx| {
                 let at = this.projection().to_page(window.mouse_position());
                 this.place_component(dragged.component, at, cx);
