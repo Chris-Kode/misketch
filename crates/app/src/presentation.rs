@@ -179,7 +179,7 @@ impl Presentation {
             screen_bounds: None,
             over_hotspot: false,
             hint: None,
-            flows_menu: MenuSlot::default(),
+            flows_menu: MenuSlot::anchored(gpui::Anchor::BottomRight),
             timer: None,
             _subscriptions: subscriptions,
         };
