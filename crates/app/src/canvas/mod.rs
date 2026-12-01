@@ -27,6 +27,7 @@ pub mod outlines;
 pub mod overlay;
 pub mod picking;
 pub mod presence;
+pub mod prototype;
 pub mod rulers;
 pub mod selection_box;
 pub mod shape_handles;
