@@ -2,10 +2,11 @@
 //! flows, device and presentation background.
 
 use misketch_core::prototype::{
-    Action, Device, Flow, Interaction, Overflow, ScrollPosition, Transition, Trigger, screen_of,
+    Action, Device, Flow, Interaction, Overflow, ScrollPosition, Transition, Trigger,
+    device_presets, screen_of,
 };
 use misketch_core::{Color, Document, NodeId, NodeKind};
-use schemars::JsonSchema;
+use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Serialize};
 
 use super::shared::update_targets;
@@ -24,6 +25,79 @@ pub(super) fn register(registry: &mut Registry) {
     registry.add::<PrototypeSetDevice>();
     registry.add::<PrototypeGet>();
     registry.add::<PrototypeConnections>();
+}
+
+/// The trigger grammar, written out for a language model: shorter and
+/// clearer than the generated schema of [`Trigger`].
+const TRIGGER: &str = "{\"type\": \"click\" | \"hover\" | \"press\" | \"drag\" | \"mouse_enter\" | \"mouse_leave\"}, {\"type\": \"after_delay\", \"delay_ms\": 800} or {\"type\": \"key_press\", \"key\": \"escape\"}. Hover and press undo their action when the pointer leaves or is released.";
+
+/// The transition grammar.
+const TRANSITION: &str = "{\"kind\": KIND, \"easing\": EASING, \"duration_ms\": 300}, every part optional (default instant). KIND: {\"type\": \"instant\" | \"dissolve\" | \"smart_animate\"} or {\"type\": \"move_in\" | \"move_out\" | \"push\" | \"slide_in\" | \"slide_out\", \"direction\": \"left\" | \"right\" | \"up\" | \"down\"} (the way the screen moves). EASING: {\"type\": \"ease_out\"} (default), \"linear\", \"ease_in\", \"ease_in_out\", \"ease_in_back\", \"ease_out_back\", \"ease_in_out_back\", or {\"type\": \"custom_bezier\", \"x1\": 0.4, \"y1\": 0, \"x2\": 0.2, \"y2\": 1}. Smart animate morphs layers with the same name between the two frames.";
+
+/// The action grammar.
+const ACTION: &str = "{\"type\": \"navigate\", \"destination\": FRAME, \"transition\": T}; {\"type\": \"open_overlay\", \"overlay\": FRAME, \"position\": {\"type\": \"center\" | \"top_center\" | \"top_left\" | \"top_right\" | \"bottom_center\" | \"bottom_left\" | \"bottom_right\"} or {\"type\": \"manual\", \"x\": 0, \"y\": 0}, \"close_on_click_outside\": true, \"background\": \"#00000066\", \"transition\": T}; {\"type\": \"swap_overlay\", \"overlay\": FRAME, \"transition\": T}; {\"type\": \"close_overlay\"}; {\"type\": \"back\"}; {\"type\": \"scroll_to\", \"layer\": ID, \"transition\": T}; {\"type\": \"open_link\", \"url\": \"https://…\"}; {\"type\": \"set_variable\", \"variable\": ID, \"value\": {\"color\": \"#hex\"} | {\"number\": 1} | {\"string\": \"…\"} | {\"boolean\": true}}; {\"type\": \"change_to\", \"variant\": COMPONENT, \"transition\": T}. FRAME is a top-level frame on the same page; T is a transition as in prototype.connect and is optional; everything but the ids is optional.";
+
+/// An object schema described by `grammar`, whose `type` is one of `types`.
+fn tagged(grammar: &str, types: &[&str], nullable: bool) -> Schema {
+    let object = serde_json::json!({
+        "type": "object",
+        "description": grammar,
+        "properties": { "type": { "enum": types } },
+        "required": ["type"],
+        "additionalProperties": true
+    });
+    // Wrapped, so the field's own description does not replace the grammar.
+    let schema = if nullable {
+        serde_json::json!({ "anyOf": [object, { "type": "null" }] })
+    } else {
+        serde_json::json!({ "anyOf": [object] })
+    };
+    Schema::try_from(schema).expect("an object is a schema")
+}
+
+const TRIGGER_TYPES: &[&str] = &[
+    "click",
+    "hover",
+    "press",
+    "drag",
+    "mouse_enter",
+    "mouse_leave",
+    "after_delay",
+    "key_press",
+];
+
+const ACTION_TYPES: &[&str] = &[
+    "navigate",
+    "open_overlay",
+    "swap_overlay",
+    "close_overlay",
+    "back",
+    "scroll_to",
+    "open_link",
+    "set_variable",
+    "change_to",
+];
+
+fn optional_trigger_schema(_: &mut SchemaGenerator) -> Schema {
+    tagged(TRIGGER, TRIGGER_TYPES, true)
+}
+
+fn action_schema(_: &mut SchemaGenerator) -> Schema {
+    tagged(ACTION, ACTION_TYPES, false)
+}
+
+fn optional_action_schema(_: &mut SchemaGenerator) -> Schema {
+    tagged(ACTION, ACTION_TYPES, true)
+}
+
+fn optional_transition_schema(_: &mut SchemaGenerator) -> Schema {
+    Schema::try_from(serde_json::json!({
+        "anyOf": [
+            { "type": "object", "description": TRANSITION, "additionalProperties": true },
+            { "type": "null" }
+        ]
+    }))
+    .expect("an object is a schema")
 }
 
 /// Checks that `action` on layer `source` points at things that exist and
@@ -113,10 +187,12 @@ pub struct PrototypeConnect {
     /// scroll to.
     pub destination: NodeId,
     /// What sets it off. Defaults to a click.
+    #[serde(default)]
+    #[schemars(schema_with = "optional_trigger_schema")]
     pub trigger: Option<Trigger>,
-    /// How the change looks, such as `{"kind": {"type": "smart_animate"},
-    /// "easing": {"type": "ease_out"}, "duration_ms": 300}`. Defaults to
-    /// instant.
+    /// How the change looks. Defaults to instant.
+    #[serde(default)]
+    #[schemars(schema_with = "optional_transition_schema")]
     pub transition: Option<Transition>,
 }
 
@@ -176,11 +252,11 @@ pub struct InteractionAdd {
     #[serde(default)]
     pub layers: Targets,
     /// What sets it off. Defaults to a click.
+    #[serde(default)]
+    #[schemars(schema_with = "optional_trigger_schema")]
     pub trigger: Option<Trigger>,
-    /// What happens, such as `{"type": "navigate", "destination": 12}`,
-    /// `{"type": "open_overlay", "overlay": 30, "background":
-    /// "#00000066"}`, `{"type": "back"}` or `{"type": "set_variable",
-    /// "variable": 4, "value": {"boolean": true}}`.
+    /// What happens, with its transition.
+    #[schemars(schema_with = "action_schema")]
     pub action: Action,
 }
 
@@ -216,8 +292,12 @@ pub struct InteractionSet {
     /// Position of the interaction in the layer's list, from 0.
     pub index: usize,
     /// The new trigger. Omit to keep.
+    #[serde(default)]
+    #[schemars(schema_with = "optional_trigger_schema")]
     pub trigger: Option<Trigger>,
     /// The new action, with its transition. Omit to keep.
+    #[serde(default)]
+    #[schemars(schema_with = "optional_action_schema")]
     pub action: Option<Action>,
 }
 
@@ -458,18 +538,6 @@ impl Command for FlowRemove {
     }
 }
 
-/// The device presets, as (id, name, width, height).
-const DEVICES: &[(&str, &str, f64, f64)] = &[
-    ("iphone_16", "iPhone 16", 393.0, 852.0),
-    ("iphone_16_pro_max", "iPhone 16 Pro Max", 440.0, 956.0),
-    ("iphone_se", "iPhone SE", 375.0, 667.0),
-    ("android_compact", "Android Compact", 412.0, 917.0),
-    ("android_medium", "Android Medium", 700.0, 840.0),
-    ("ipad", "iPad", 820.0, 1180.0),
-    ("macbook_air", "MacBook Air", 1280.0, 832.0),
-    ("desktop", "Desktop", 1440.0, 1024.0),
-];
-
 /// A device: a preset id, `none`, or a custom size.
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(untagged)]
@@ -508,21 +576,17 @@ impl Command for PrototypeSetDevice {
             None => None,
             Some(DeviceInput::Preset(preset)) if preset == "none" => Some(None),
             Some(DeviceInput::Preset(preset)) => {
-                let (_, name, width, height) = DEVICES
+                let found = device_presets()
                     .iter()
-                    .find(|(id, ..)| *id == preset)
+                    .find(|candidate| candidate.id == preset)
                     .ok_or_else(|| {
-                        let ids: Vec<&str> = DEVICES.iter().map(|(id, ..)| *id).collect();
+                        let ids: Vec<&str> = device_presets().iter().map(|preset| preset.id).collect();
                         CommandError::failed(format!(
                             "There is no device `{preset}`. Use one of {}, `none`, or a custom size.",
                             ids.join(", ")
                         ))
                     })?;
-                Some(Some(Device {
-                    name: (*name).to_owned(),
-                    width: *width,
-                    height: *height,
-                }))
+                Some(Some(found.device()))
             }
             Some(DeviceInput::Custom(device)) if device.width >= 1.0 && device.height >= 1.0 => {
                 Some(Some(device))
