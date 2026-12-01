@@ -6,6 +6,7 @@ use gpui::{AnyElement, App, Context, Entity, IntoElement, Window, div, prelude::
 
 use crate::{
     components::{
+        Field,
         alignment_grid::{AlignmentGrid, GridChoice},
         checkerboard::checkerboard,
         color_picker::{ColorPicker, Hsva},
@@ -29,6 +30,8 @@ pub struct InspectorGallery {
     pins: (Pin, Pin),
     stops: Vec<Stop>,
     chosen_stop: usize,
+    /// A bindable field, and one bound to a variable.
+    variable_fields: [Entity<Field>; 2],
 }
 
 impl InspectorGallery {
@@ -68,7 +71,16 @@ impl InspectorGallery {
         if let Some(focus) = focus {
             window.focus(&focus, cx);
         }
+        let variable_fields = [
+            cx.new(|cx| Field::number("W", 120., window, cx).bindable()),
+            cx.new(|cx| {
+                let mut field = Field::number("G", 16., window, cx).bindable();
+                field.set_variable(Some("space/md".into()), cx);
+                field
+            }),
+        ];
         Self {
+            variable_fields,
             picker,
             fonts,
             segment: 0,
@@ -194,6 +206,15 @@ impl Render for InspectorGallery {
             .flex_col()
             .gap(metrics::SPACE_4)
             .child(Self::sample("Segmented control", segmented, cx))
+            .child(Self::sample(
+                "Variable binding (hover, bound)",
+                div().flex().gap(metrics::SPACE_2).children(
+                    self.variable_fields
+                        .iter()
+                        .map(|field| div().flex_1().child(field.clone())),
+                ),
+                cx,
+            ))
             .child(Self::sample("Slider", slider, cx))
             .child(Self::sample(
                 "Alignment grid and constraints",
