@@ -1,10 +1,17 @@
 [package]
 name = "misketch-editor"
+description = "The headless misketch editor: actors, the shared command set and per-actor history."
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+kurbo.workspace = true
+misketch-core.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
 
 [lints]
 workspace = true
