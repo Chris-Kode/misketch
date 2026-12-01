@@ -37,16 +37,21 @@ pub struct LayerRename {
     /// Layers to rename. Omit to use the selection.
     #[serde(default)]
     pub layers: Targets,
-    /// The new name. `{n}` is replaced by each layer's position in the
-    /// list, from 1, to number several layers at once.
+    /// The new name, or with `find` what replaces each match. `{n}` becomes
+    /// each layer's position in the list, from 1, and `{name}` its current
+    /// name.
     pub name: String,
+    /// Text to find in each name; every occurrence is replaced by `name`
+    /// and names without it are left alone. Matches case-sensitively. Omit
+    /// to replace whole names.
+    pub find: Option<String>,
 }
 
 impl Command for LayerRename {
     type Output = ();
     const ID: &'static str = "layer.rename";
     const LABEL: &'static str = "Rename layer";
-    const DESCRIPTION: &'static str = "Renames layers; `{n}` in the name numbers them in order (`Card {n}` gives Card 1, Card 2, …). Returns nothing.";
+    const DESCRIPTION: &'static str = "Renames layers, or with `find` replaces that text in their names. In `name`, `{n}` numbers the layers in order and `{name}` is the current name (`Card {n}` gives Card 1, Card 2, …; `{name} copy` appends). Returns nothing.";
     const CATEGORY: Category = Category::Layer;
     const KIND: CommandKind = CommandKind::Edit;
     const SHORTCUTS: &'static [Shortcut] = &[Shortcut::new("cmd-r")];
@@ -54,11 +59,24 @@ impl Command for LayerRename {
     const NEEDS_SELECTION: bool = true;
 
     fn run(self, context: &mut Context) -> Result<(), CommandError> {
+        if self.find.as_deref() == Some("") {
+            return Err(CommandError::failed(
+                "`find` is empty. Give the text to replace, or omit `find` to rename.",
+            ));
+        }
         let layers = context.targets(&self.layers)?;
         context.edit(|edit| {
             for (position, id) in layers.into_iter().enumerate() {
-                let name = self.name.replace("{n}", &(position + 1).to_string());
-                edit.update(id, |node| node.name = name);
+                edit.update(id, |node| {
+                    let replacement = self
+                        .name
+                        .replace("{n}", &(position + 1).to_string())
+                        .replace("{name}", &node.name);
+                    node.name = match &self.find {
+                        Some(find) => node.name.replace(find.as_str(), &replacement),
+                        None => replacement,
+                    };
+                });
             }
         });
         Ok(())

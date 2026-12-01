@@ -1,8 +1,9 @@
 //! Changing what the acting actor has selected.
 
-use misketch_core::{NodeId, NodeKind};
+use misketch_core::{Document, NodeId, NodeKind, TextStyle};
 use schemars::JsonSchema;
 use serde::Deserialize;
+use serde_json::{Value, json};
 
 use crate::registry::Registry;
 use crate::{Category, Command, CommandError, CommandKind, Context, Shortcut};
@@ -18,6 +19,7 @@ pub(super) fn register(registry: &mut Registry) {
     registry.add::<SelectionChildren>();
     registry.add::<SelectionNext>();
     registry.add::<SelectionPrevious>();
+    registry.add::<SelectionSame>();
 }
 
 /// The selection after a selection command, as `{"selection": [ids]}`.
@@ -294,4 +296,137 @@ fn step_siblings(context: &Context, step: isize) -> Vec<NodeId> {
             siblings.get(next as usize).copied()
         })
         .collect()
+}
+
+/// What [`SelectionSame`] compares.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SameProperty {
+    /// The same fill style, or the same fills when there is no style.
+    Fill,
+    /// The same stroke style, or the same stroke paints.
+    Stroke,
+    /// The same effect style, or the same effects.
+    Effect,
+    /// Text layers with the same text style, or the same base text
+    /// properties when there is no style.
+    TextStyle,
+    /// Text layers using any font (family, weight and italic) the reference
+    /// uses.
+    Font,
+    /// The same layer kind: rectangle, text, frame and so on.
+    Kind,
+    /// Instances of the same component, and the component itself.
+    Component,
+}
+
+/// Selects layers that share a property with a reference layer.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+pub struct SelectionSame {
+    /// What the layers must share.
+    pub property: SameProperty,
+    /// The reference layer. Defaults to the first selected layer.
+    pub layer: Option<NodeId>,
+}
+
+impl Command for SelectionSame {
+    type Output = SelectionResult;
+    const ID: &'static str = "selection.same";
+    const LABEL: &'static str = "Select matching layers";
+    const DESCRIPTION: &'static str = "Selects every layer on the current page that shares `property` with a reference layer (by default the first selected): its fill, stroke, effect or text style (or the same values where no style is used), a font it uses, its kind, or its component. Returns the selection.";
+    const CATEGORY: Category = Category::Select;
+    const KIND: CommandKind = CommandKind::View;
+    const NEEDS_SELECTION: bool = true;
+
+    fn run(self, context: &mut Context) -> Result<SelectionResult, CommandError> {
+        let reference = self
+            .layer
+            .or_else(|| context.actor().selection.first().copied())
+            .ok_or_else(|| {
+                CommandError::failed("Nothing to match. Select a layer or give `layer`.")
+            })?;
+        let document = context.document();
+        if !document.contains(reference) {
+            return Err(CommandError::failed(format!(
+                "Layer {reference} does not exist. Read document.outline for layer ids."
+            )));
+        }
+        let wanted = matching_keys(document, reference, self.property);
+        if wanted.is_empty() {
+            return Err(CommandError::failed(format!(
+                "Layer {reference} has no {} to match. Pick a layer that has one.",
+                describe_property(self.property)
+            )));
+        }
+        let page = document.page_of(reference).unwrap_or(context.actor().page);
+        let layers: Vec<NodeId> = document
+            .descendants(page)
+            .filter(|id| {
+                matching_keys(document, *id, self.property)
+                    .iter()
+                    .any(|key| wanted.contains(key))
+            })
+            .collect();
+        Ok(select(context, layers))
+    }
+}
+
+/// How the property reads in an error message.
+fn describe_property(property: SameProperty) -> &'static str {
+    match property {
+        SameProperty::Fill => "fill",
+        SameProperty::Stroke => "stroke",
+        SameProperty::Effect => "effect",
+        SameProperty::TextStyle => "text style",
+        SameProperty::Font => "font",
+        SameProperty::Kind => "kind",
+        SameProperty::Component => "component",
+    }
+}
+
+/// The values of `property` on layer `id` that another layer must share
+/// one of to match; empty when the layer has nothing to match on.
+fn matching_keys(document: &Document, id: NodeId, property: SameProperty) -> Vec<Value> {
+    let Some(node) = document.node(id) else {
+        return Vec::new();
+    };
+    let styled = |style: Option<misketch_core::StyleId>, values: Value, empty: bool| match style {
+        Some(style) => vec![json!({ "style": style })],
+        None if empty => Vec::new(),
+        None => vec![values],
+    };
+    let is_text = node.kind == NodeKind::Text;
+    match property {
+        SameProperty::Fill => styled(node.fill_style, json!(node.fills), node.fills.is_empty()),
+        SameProperty::Stroke => styled(
+            node.stroke_style,
+            json!(node.strokes),
+            node.strokes.is_empty(),
+        ),
+        SameProperty::Effect => styled(
+            node.effect_style,
+            json!(node.effects),
+            node.effects.is_empty(),
+        ),
+        SameProperty::TextStyle => styled(node.text_style, json!(node.text.style), !is_text),
+        SameProperty::Font if is_text => {
+            let font =
+                |style: &TextStyle| json!([style.font_family, style.font_weight, style.italic]);
+            let mut fonts = vec![font(&node.text.style)];
+            for span in &node.text.spans {
+                let span_font = font(&span.style);
+                if !fonts.contains(&span_font) {
+                    fonts.push(span_font);
+                }
+            }
+            fonts
+        }
+        SameProperty::Font => Vec::new(),
+        SameProperty::Kind => vec![json!(node.kind)],
+        SameProperty::Component => match node.kind {
+            NodeKind::Instance => node.component.map(|main| json!(main)).into_iter().collect(),
+            NodeKind::Component => vec![json!(id)],
+            _ => Vec::new(),
+        },
+    }
 }
