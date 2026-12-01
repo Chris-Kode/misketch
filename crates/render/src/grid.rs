@@ -91,16 +91,30 @@ impl ChildGrid {
     /// The children whose bounds may overlap `area`, in sibling order.
     pub(crate) fn query(&self, area: Rect) -> Vec<NodeId> {
         let mut found: Vec<NodeId> = self.wide.iter().copied().collect();
-        if let Span::Cells(x0, y0, x1, y1) = self.span_of(area) {
+        let index = |value: f64| (value / self.cell).floor().clamp(-1e9, 1e9) as i64;
+        let (x0, y0, x1, y1) = (
+            index(area.x0),
+            index(area.y0),
+            index(area.x1),
+            index(area.y1),
+        );
+        let range = (x1 - x0 + 1).saturating_mul(y1 - y0 + 1);
+        if range <= self.cells.len() as i64 {
             for y in y0..=y1 {
                 for x in x0..=x1 {
-                    if let Some(cell) = self.cells.get(&(x, y)) {
+                    if let Some(cell) = self.cells.get(&(x as i32, y as i32)) {
                         found.extend(cell.iter().copied());
                     }
                 }
             }
         } else {
-            found.extend(self.spans.keys().copied());
+            // A large area: visit the occupied cells instead of the range.
+            for ((x, y), cell) in &self.cells {
+                let (x, y) = (i64::from(*x), i64::from(*y));
+                if (x0..=x1).contains(&x) && (y0..=y1).contains(&y) {
+                    found.extend(cell.iter().copied());
+                }
+            }
         }
         found.sort_unstable_by_key(|id| self.order.get(id).copied().unwrap_or(u32::MAX));
         found.dedup();

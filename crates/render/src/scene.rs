@@ -101,6 +101,57 @@ pub(crate) struct Scene {
     fonts: u64,
 }
 
+/// The scenes of recently rendered pages, kept so that rendering the same
+/// document again (or a slightly edited one) remakes only what changed.
+#[derive(Default)]
+pub(crate) struct Scenes {
+    /// Most recently used first: page, the document it was made from, and
+    /// the page's scene.
+    recent: std::sync::Mutex<Vec<(NodeId, Document, Arc<Scene>)>>,
+}
+
+impl Scenes {
+    /// How many pages are kept.
+    const KEPT: usize = 4;
+
+    /// The scene of `root` in `document`. A page's scene is kept and brought
+    /// up to date on later calls; other subtrees are built each time, which
+    /// is cheap for them.
+    pub(crate) fn of(&self, document: &Document, root: NodeId) -> Arc<Scene> {
+        if document
+            .node(root)
+            .is_none_or(|node| node.kind != NodeKind::Page)
+        {
+            return Arc::new(Scene::build(document, root));
+        }
+        let lock = || {
+            self.recent
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+        };
+        let previous = {
+            let recent = lock();
+            recent
+                .iter()
+                .find(|(page, ..)| *page == root)
+                .map(|(_, old, scene)| (old.clone(), scene.clone()))
+        };
+        let scene = match previous {
+            Some((old, scene)) if !scene.fonts_changed() => {
+                let mut scene = Scene::clone(&scene);
+                scene.refresh(&old, document, root);
+                Arc::new(scene)
+            }
+            _ => Arc::new(Scene::build(document, root)),
+        };
+        let mut recent = lock();
+        recent.retain(|(page, ..)| *page != root);
+        recent.insert(0, (root, document.clone(), scene.clone()));
+        recent.truncate(Self::KEPT);
+        scene
+    }
+}
+
 /// A region of a page that must be drawn again.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Damage {
@@ -290,7 +341,69 @@ impl Scene {
             self.collect_damage(old, *id, &mut damage);
         }
 
-        for id in &touched {
+        // A layer that only moved keeps its shape (and cached drawings).
+        let mut only_moves: HashMap<NodeId, bool> = HashMap::new();
+        for op in change.ops() {
+            if let Some(id) = op.node_id() {
+                let moves =
+                    matches!(op, Op::Patch { patch, .. } if patch.fields() == ["transform"]);
+                *only_moves.entry(id).or_insert(true) &= moves;
+            }
+        }
+        self.apply(old, new, &touched, &restructured, &only_moves);
+
+        for id in touched.iter().filter(|id| !edges.contains_key(id)) {
+            self.collect_damage(new, *id, &mut damage);
+        }
+        damage
+    }
+
+    /// Brings the cache of `root`'s subtree from `old` to `new` without a
+    /// record of the change: nodes are compared by identity (an edit copies
+    /// only the nodes it changes), so this costs a walk of the subtree but
+    /// remakes only what changed.
+    pub(crate) fn refresh(&mut self, old: &Document, new: &Document, root: NodeId) {
+        let mut touched = BTreeSet::new();
+        let mut restructured = BTreeSet::new();
+        for id in std::iter::once(root).chain(new.descendants(root)) {
+            let current = new.node(id);
+            match (old.node(id), current) {
+                (Some(before), Some(after)) if std::ptr::eq(before, after) => {}
+                (Some(before), Some(after)) => {
+                    touched.insert(id);
+                    if before.children() != after.children() {
+                        restructured.insert(id);
+                        // Children that left are gone or moved elsewhere.
+                        touched.extend(
+                            before
+                                .children()
+                                .iter()
+                                .filter(|child| new.parent(**child) != Some(id)),
+                        );
+                    }
+                }
+                _ => {
+                    touched.insert(id);
+                    restructured.extend(new.parent(id));
+                }
+            }
+        }
+        self.apply(old, new, &touched, &restructured, &HashMap::new());
+    }
+
+    /// Remakes the cache for the `touched` nodes (as they are in `new`),
+    /// drops nodes that are gone, and updates bounds up the tree.
+    /// `restructured` containers changed their list of children;
+    /// `only_moves` tells which nodes changed nothing but their transform.
+    fn apply(
+        &mut self,
+        old: &Document,
+        new: &Document,
+        touched: &BTreeSet<NodeId>,
+        restructured: &BTreeSet<NodeId>,
+        only_moves: &HashMap<NodeId, bool>,
+    ) {
+        for id in touched {
             if old.contains(*id) {
                 let subtree = std::iter::once(*id).chain(old.descendants(*id));
                 let gone: Vec<NodeId> = subtree.filter(|id| !new.contains(*id)).collect();
@@ -307,20 +420,11 @@ impl Scene {
         // ancestors whose outline is made of their children.
         let mut reshape = BTreeSet::new();
         let mut rebound = BTreeSet::new();
-        // A layer that only moved keeps its shape (and cached drawings).
-        let mut only_moves: HashMap<NodeId, bool> = HashMap::new();
-        for op in change.ops() {
-            if let Some(id) = op.node_id() {
-                let moves =
-                    matches!(op, Op::Patch { patch, .. } if patch.fields() == ["transform"]);
-                *only_moves.entry(id).or_insert(true) &= moves;
-            }
-        }
-        let moved_only = |id: NodeId| {
-            only_moves.get(&id).copied().unwrap_or(false) && self.entries.contains_key(&id)
+        let moved_only = |entries: &imbl::HashMap<NodeId, Entry>, id: NodeId| {
+            only_moves.get(&id).copied().unwrap_or(false) && entries.contains_key(&id)
         };
         for &changed in touched.iter().filter(|id| new.contains(**id)) {
-            if !moved_only(changed) {
+            if !moved_only(&self.entries, changed) {
                 reshape.insert(changed);
             }
             rebound.insert(changed);
@@ -341,7 +445,7 @@ impl Scene {
             }
         }
         // Old parents of moved or removed nodes lose content.
-        for id in &touched {
+        for id in touched {
             if let Some(parent) = old.parent(*id).filter(|parent| new.contains(*parent)) {
                 rebound.insert(parent);
                 rebound.extend(new.ancestors(parent));
@@ -354,13 +458,8 @@ impl Scene {
             if reshape.contains(&id) {
                 self.refresh_shape(new, id);
             }
-            self.refresh_bounds(new, id, &restructured);
+            self.refresh_bounds(new, id, restructured);
         }
-
-        for id in touched.iter().filter(|id| !edges.contains_key(id)) {
-            self.collect_damage(new, *id, &mut damage);
-        }
-        damage
     }
 
     /// Adds the page region where `id` paints in `document` (as cached) to
