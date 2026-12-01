@@ -518,6 +518,21 @@ fn critic(
             }
             rectangle
         }
+        "handoff" => {
+            let card = key("card");
+            report(session.run_json(
+                "dev_status.set",
+                json!({ "layers": [card], "status": "ready_for_dev" }),
+                cx,
+            ));
+            report(session.run_json(
+                "annotation.add",
+                json!({ "layers": [card], "text": "Use the card token for the corner radius",
+                        "properties": ["width", "fill", "corner_radius"] }),
+                cx,
+            ));
+            card
+        }
         "image" => {
             let rectangle = key("rectangle");
             if let Ok(path) = std::env::var("MISKETCH_INSPECTOR_DEMO_IMAGE")

@@ -30,11 +30,6 @@ use crate::{
     theme::{Theme, ThemeStyled, TypeStyle, metrics},
 };
 
-/// Fields that record component properties rather than design overrides:
-/// property values have their own reset, and bindings and exposure belong
-/// to the main component.
-const PROPERTY_FIELDS: [&str; 3] = ["property_values", "property_refs", "exposed"];
-
 /// The component set a component belongs to, if any.
 fn set_of(document: &Document, component: NodeId) -> Option<NodeId> {
     let parent = document.parent(component)?;
@@ -134,15 +129,7 @@ impl Section for ComponentsSection {
                     .map(|node| SharedString::from(node.name.clone())),
                 set: main.and_then(|main| set_of(document, main)),
                 overrides: selection
-                    .common(|node| {
-                        Some(
-                            node.overrides
-                                .iter()
-                                .filter(|field| !PROPERTY_FIELDS.contains(&field.as_str()))
-                                .cloned()
-                                .collect::<Vec<_>>(),
-                        )
-                    })
+                    .common(|node| Some(node.overrides.iter().cloned().collect::<Vec<_>>()))
                     .and_then(|overrides| overrides.same().cloned()),
             }
         } else if selection.all_kinds(&[NodeKind::Component, NodeKind::ComponentSet]) {
