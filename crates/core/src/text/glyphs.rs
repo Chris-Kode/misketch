@@ -21,6 +21,59 @@ pub(super) struct GlyphKey {
     /// The weight requested from a variable font; irrelevant for static faces
     /// but harmless in the key.
     pub weight: u16,
+    /// Further variable axis values, from [`intern_variations`]; 0 for none.
+    pub instance: u32,
+}
+
+/// Variable axis settings: (tag, value) pairs sorted by tag.
+type AxisSettings = Arc<[([u8; 4], f32)]>;
+
+/// Axis settings, interned so glyph keys stay small and `Copy`.
+static INSTANCES: Mutex<Vec<AxisSettings>> = Mutex::new(Vec::new());
+
+/// The id of a set of axis settings (`tag`, value), sorted by tag; the
+/// empty set is 0. Ids are stable for the life of the process.
+pub(super) fn intern_variations(settings: &[([u8; 4], f32)]) -> u32 {
+    if settings.is_empty() {
+        return 0;
+    }
+    let mut instances = INSTANCES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(index) = instances.iter().position(|known| **known == *settings) {
+        return index as u32 + 1;
+    }
+    instances.push(Arc::from(settings));
+    instances.len() as u32
+}
+
+/// The axis settings interned as `instance`.
+pub(super) fn variations_of(instance: u32) -> AxisSettings {
+    let instances = INSTANCES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    instance
+        .checked_sub(1)
+        .and_then(|index| instances.get(index as usize).cloned())
+        .unwrap_or_else(|| Arc::from([]))
+}
+
+/// Swash settings for a glyph key: its weight, then its other axes (which
+/// may override the weight).
+fn settings(key: GlyphKey) -> Vec<swash::Setting<f32>> {
+    let mut settings = vec![swash::Setting {
+        tag: swash::tag_from_bytes(b"wght"),
+        value: f32::from(key.weight),
+    }];
+    settings.extend(
+        variations_of(key.instance)
+            .iter()
+            .map(|(tag, value)| swash::Setting {
+                tag: swash::tag_from_bytes(tag),
+                value: *value,
+            }),
+    );
+    settings
 }
 
 /// What a glyph looks like, independent of size.
@@ -59,7 +112,9 @@ fn extract_shape(worker: &mut Worker, key: GlyphKey) -> GlyphShape {
         .builder(swash_font)
         .size(0.0)
         .hint(false)
-        .variations([("wght", f32::from(key.weight))])
+        // Coordinates for every axis, not `variations`, which would keep
+        // values of axes not mentioned from the context's previous use.
+        .normalized_coords(swash_font.variations().normalized_coords(settings(key)))
         .build();
     if scaler.has_color_outlines() && scaler.scale_color_outline(key.glyph).is_some() {
         return GlyphShape::Color;
@@ -168,6 +223,11 @@ fn render_color(worker: &mut Worker, key: GlyphKey, pixels_per_em: f64) -> Optio
         .builder(font.as_swash())
         .size(pixels_per_em as f32)
         .hint(false)
+        .normalized_coords(
+            font.as_swash()
+                .variations()
+                .normalized_coords(settings(key)),
+        )
         .build();
     let image = Render::new(&[
         Source::ColorOutline(0),

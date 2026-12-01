@@ -390,6 +390,21 @@ node_fields! {
     overrides: BTreeSet<String> = BTreeSet::new(),
     /// Components only: documentation shown wherever the component is used.
     description: String = String::new(),
+    /// Components and component sets only: the properties instances can
+    /// set (on a set, they apply to every variant).
+    component_properties: Vec<crate::ComponentProperty> = Vec::new(),
+    /// Layers inside a component: which component property controls which
+    /// of this layer's properties, by property name.
+    property_refs: BTreeMap<crate::PropertyTarget, String> = BTreeMap::new(),
+    /// Instances only: the values set for the component's properties; the
+    /// others take their defaults.
+    property_values: BTreeMap<String, crate::PropertyValue> = BTreeMap::new(),
+    /// Instances nested in a component: their properties are offered on the
+    /// component's instances.
+    exposed: bool = false,
+    /// Instances nested in an instance and swapped to another component: the
+    /// layer of the main component they stand in for.
+    swapped: Option<NodeId> = None,
 
     /// Saved export presets.
     export_settings: Vec<crate::ExportSetting> = Vec::new(),
