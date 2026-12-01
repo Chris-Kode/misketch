@@ -280,6 +280,21 @@ impl Solver<'_, '_> {
                         TextAutoResize::Fixed
                     };
                 }
+                // Filling the parent survives: the mode gives way instead.
+                Precedence::AutoResize if item.height == Sizing::Fill => {
+                    unhug(&mut item.width);
+                    auto_resize = TextAutoResize::Fixed;
+                }
+                Precedence::AutoResize if item.width == Sizing::Fill => {
+                    if auto_resize == TextAutoResize::WidthAndHeight {
+                        auto_resize = TextAutoResize::Height;
+                    }
+                    if auto_resize == TextAutoResize::Height {
+                        item.height = Sizing::Hug;
+                    } else {
+                        unhug(&mut item.height);
+                    }
+                }
                 Precedence::AutoResize => match auto_resize {
                     TextAutoResize::WidthAndHeight => {
                         item.width = Sizing::Hug;
