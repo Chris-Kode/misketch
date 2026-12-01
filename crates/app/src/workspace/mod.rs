@@ -571,6 +571,58 @@ impl Workspace {
         self.open_dialog(dialog, window, cx);
     }
 
+    /// On a page with no layers: one line and three ways to start, centered
+    /// on the canvas (DESIGN.md §8, empty states).
+    fn render_empty_page(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let editor = self.session.read(cx).editor();
+        let page = editor.actor(editor.you())?.page;
+        if !editor.document().children(page).is_empty() {
+            return None;
+        }
+        let quiet = |id: &'static str, label: &'static str| {
+            crate::components::Button::new(id, label).kind(ButtonKind::Quiet)
+        };
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(metrics::SPACE_2)
+                        .type_style(crate::theme::TypeStyle::Body)
+                        .text_color(Theme::of(cx).colors().text_2)
+                        .child("This page is empty.")
+                        .child(
+                            div()
+                                .flex()
+                                .gap(metrics::SPACE_1)
+                                .child(quiet("empty-frame", "Draw a frame").on_click(
+                                    cx.listener(|this, _, _, cx| this.select_tool(Tool::Frame, cx)),
+                                ))
+                                .child(quiet("empty-import", "Import…").on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        this.run_command("file.import", window, cx)
+                                    },
+                                )))
+                                .child(quiet("empty-ask", "Ask Claude").on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        if !this.panels_visible {
+                                            this.toggle_panels(window, cx);
+                                        }
+                                        this.focus_region(Region::Thread, window, cx)
+                                    },
+                                ))),
+                        ),
+                ),
+        )
+    }
+
     /// Opens or closes the list of the page's comments under the top bar.
     fn toggle_comments(&mut self, cx: &mut Context<Self>) {
         if self.comments.take().is_none() {
@@ -923,6 +975,7 @@ impl Render for Workspace {
             .h_full()
             .child(self.canvas.clone())
             .children(self.render_region_ring(Region::Canvas, window, cx))
+            .children(self.render_empty_page(cx))
             .children(self.find.as_ref().map(|(find, _)| {
                 div()
                     .absolute()

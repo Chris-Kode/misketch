@@ -347,11 +347,19 @@ impl Render for HistoryPanel {
             .id("history")
             .track_focus(&self.focus_handle)
             .size_full()
-            .child(VirtualList::new(
-                "history-rows",
-                self.rows.len(),
-                &self.scroll,
-                cx.processor(Self::render_rows),
-            ))
+            .map(|this| {
+                if self.rows.is_empty() {
+                    this.child(crate::components::EmptyState::new(
+                        "Every change appears here, yours and Claude's.",
+                    ))
+                } else {
+                    this.child(VirtualList::new(
+                        "history-rows",
+                        self.rows.len(),
+                        &self.scroll,
+                        cx.processor(Self::render_rows),
+                    ))
+                }
+            })
     }
 }
