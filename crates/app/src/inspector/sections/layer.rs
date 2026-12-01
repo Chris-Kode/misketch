@@ -79,7 +79,7 @@ impl Section for LayerSection {
                 },
             ),
         );
-        let visible = Toggle::icon(
+        let visible = Toggle::swapping(
             Icon::Visible,
             Icon::Hidden,
             "Show/hide layer",

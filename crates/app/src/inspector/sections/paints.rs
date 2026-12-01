@@ -5,15 +5,14 @@
 //! list reads "Mixed" and adding a paint replaces them all.
 
 use gpui::{
-    Anchor, AnyElement, Context, Entity, IntoElement, SharedString, Subscription, Window, anchored,
-    deferred, div, point, prelude::*,
+    AnyElement, Context, Entity, IntoElement, SharedString, Subscription, Window, div, prelude::*,
 };
 use misketch_core::{Color, Node, NodeKind, Paint, PaintKind};
 use misketch_editor::{PaintInput, Properties};
 
-use super::{Controls, paint_popover::PaintPopover};
+use super::{Controls, paint_popover::PaintPopover, side_popover};
 use crate::{
-    components::{IconButton, Swatch, checkerboard::checkerboard, popover::Popover},
+    components::{IconButton, Swatch, checkerboard::checkerboard},
     icons::Icon,
     inspector::{
         Edits, Inspection, Shared, Write,
@@ -255,7 +254,7 @@ impl<V: 'static> PaintsEditor<V> {
 
     fn new_row(&self, index: usize, window: &mut Window, cx: &mut Context<V>) -> PaintRow {
         let list = self.list;
-        let visible = Toggle::icon(
+        let visible = Toggle::swapping(
             Icon::Visible,
             Icon::Hidden,
             "Show/hide paint",
@@ -341,7 +340,7 @@ impl<V: 'static> PaintsEditor<V> {
     }
 
     /// The rows, top paint first.
-    pub fn render(&self, cx: &mut Context<V>) -> AnyElement {
+    pub fn render(&self, window: &Window, cx: &mut Context<V>) -> AnyElement {
         let colors = *Theme::of(cx).colors();
         let paints = match &self.listed {
             Listed::Hidden => return div().into_any_element(),
@@ -359,7 +358,7 @@ impl<V: 'static> PaintsEditor<V> {
             .enumerate()
             .rev()
             .zip(self.rows.iter().rev())
-            .map(|((index, paint), row)| self.render_row(index, paint, row, cx));
+            .map(|((index, paint), row)| self.render_row(index, paint, row, window, cx));
         div()
             .flex()
             .flex_col()
@@ -373,6 +372,7 @@ impl<V: 'static> PaintsEditor<V> {
         index: usize,
         paint: &Paint,
         row: &PaintRow,
+        window: &Window,
         cx: &mut Context<V>,
     ) -> AnyElement {
         let theme = Theme::of(cx);
@@ -463,29 +463,15 @@ impl<V: 'static> PaintsEditor<V> {
         );
         let drop_edits = self.edits.clone();
         let popover = open.map(|open| {
-            let close = cx.listener(move |section, _: &gpui::MouseDownEvent, _, cx| {
-                slot(section).open = None;
-                cx.notify();
-            });
-            div()
-                .absolute()
-                .top_0()
-                .left(-metrics::PANEL_PADDING - metrics::SPACE_2)
-                .child(deferred(
-                    anchored()
-                        .position(point(gpui::px(0.), gpui::px(0.)))
-                        .child(
-                            div()
-                                .size(gpui::px(100_000.))
-                                .occlude()
-                                .on_mouse_down(gpui::MouseButton::Left, close),
-                        ),
-                ))
-                .child(
-                    Popover::new(("paint-popover", index))
-                        .anchor(Anchor::TopRight)
-                        .child(open.popover.clone()),
-                )
+            side_popover(
+                ("paint-popover", index),
+                open.popover.clone(),
+                cx.listener(move |section, _, _, cx| {
+                    slot(section).open = None;
+                    cx.notify();
+                }),
+                window,
+            )
         });
         div()
             .id(("paint-row", index))
