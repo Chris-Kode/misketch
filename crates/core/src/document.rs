@@ -7,6 +7,7 @@ use kurbo::{Affine, Rect};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::derived::DerivedGeometry;
 use crate::layout::{self, Touch};
 use crate::library::resolve::{self, Pending};
 use crate::library::{
@@ -43,6 +44,10 @@ pub struct Document {
     root: NodeId,
     next_id: u64,
     pub(crate) library: Library,
+    /// Outlines, bounds and hit-testing indexes derived from `nodes`. Shared
+    /// by clones and validated against node identity, so edits never need
+    /// to invalidate it.
+    derived: DerivedGeometry,
 }
 
 impl Default for Document {
@@ -60,6 +65,7 @@ impl Document {
             root,
             next_id: 1,
             library: Library::default(),
+            derived: DerivedGeometry::default(),
         };
         let mut root_node = Node::new(NodeKind::Document);
         root_node.id = root;
@@ -138,6 +144,7 @@ impl Document {
             root,
             next_id,
             library,
+            derived: DerivedGeometry::default(),
         })
     }
 
@@ -282,6 +289,23 @@ impl Document {
     /// redoes the original. Parts that no longer apply are skipped.
     pub fn revert(&mut self, change: &Change) -> Change {
         self.apply(&change.inverse)
+    }
+
+    /// The shared allocation holding a node. Its address identifies this
+    /// version of the node: edits replace the allocation.
+    pub(crate) fn node_arc(&self, id: NodeId) -> Option<&Arc<Node>> {
+        self.nodes.get(&id)
+    }
+
+    /// The cache of geometry derived from this document's nodes.
+    pub(crate) fn derived(&self) -> &DerivedGeometry {
+        &self.derived
+    }
+
+    /// A marker of the current state of every node, for caches that depend
+    /// on the whole tree.
+    pub(crate) fn version(&self) -> DocumentVersion {
+        DocumentVersion(self.nodes.clone())
     }
 
     fn node_mut(&mut self, id: NodeId) -> Option<&mut Node> {
@@ -431,6 +455,19 @@ impl Document {
         self.library.reindex(Some(&before), Some(&after));
         self.nodes.insert(id, Arc::new(after));
         Some((Box::new(forward), Box::new(backward)))
+    }
+}
+
+/// The state of a document's nodes at one moment, from
+/// [`Document::version`]. Holding it keeps that state alive, so any later
+/// edit copies the node map and the two can no longer compare equal.
+#[derive(Clone)]
+pub(crate) struct DocumentVersion(HashMap<NodeId, Arc<Node>>);
+
+impl DocumentVersion {
+    /// Whether `document`'s nodes are exactly those of this version.
+    pub(crate) fn is_current(&self, document: &Document) -> bool {
+        self.0.ptr_eq(&document.nodes)
     }
 }
 

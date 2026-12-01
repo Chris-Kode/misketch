@@ -63,7 +63,9 @@ fn image_on_white(image: &Image, width: u32, height: u32) -> Vec<u8> {
     }
     image
         .premultiplied_rgba()
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .flat_map(|pixel| {
             let uncovered = 255 - u16::from(pixel[3]);
             [0, 1, 2].map(|channel| (u16::from(pixel[channel]) + uncovered).min(255) as u8)

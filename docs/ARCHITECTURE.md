@@ -36,6 +36,7 @@ Each crate hides one body of knowledge behind a small interface:
 - `Document::clone()` is cheap (structural sharing). Take a clone when another thread needs a consistent snapshot (rasterization, saving, export).
 - Derived layout (auto layout, group bounds, text auto-resize, constraints) is settled inside `Edit::finish()`, so a `Change` always includes the consequences of an edit and the document is never observed half laid out.
 - Coordinates: pixels, y down, each node relative to its parent. `Node::transform` maps local to parent space; the node's box is `(0,0)–size` locally. Rotation in degrees, positive counterclockwise on screen (as in Figma).
+- Geometry is derived, never stored: `core::shape::outline` (also `flatten`, `outline_stroke`), `Document::render_bounds`, `bounds_of`, `hit_test` and `nodes_in_rect`. Results are cached inside the document, keyed by node identity, with a per-page spatial index rebuilt incrementally after edits, so callers query freely and never invalidate anything. Page-space manipulation (`Edit::move_by`, `resize`, `rotate_around`, `flip_horizontal`/`flip_vertical`, `reparent`) composes with whatever transforms the ancestors have.
 - Text: `core::text::layout(&TextData, box_size)` returns line boxes and glyph outlines. Fonts are a process-wide service inside `core::text` (system fonts, project fonts, and bundled Inter as the guaranteed fallback), so no caller passes a font database around.
 
 ### Project folder
