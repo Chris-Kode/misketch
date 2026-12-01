@@ -28,6 +28,8 @@ fn background_write(color: Color) -> Write {
 pub struct PageSection {
     edits: Edits,
     background: Option<Color>,
+    /// Whether the field shows `background` yet.
+    shown: bool,
     hex: Entity<Field>,
     picker: Option<(Entity<ColorPicker>, Subscription)>,
     _hex_events: Subscription,
@@ -47,6 +49,7 @@ impl Section for PageSection {
         Self {
             edits: edits.clone(),
             background: None,
+            shown: false,
             hex,
             picker: None,
             _hex_events: hex_events,
@@ -65,8 +68,9 @@ impl Section for PageSection {
                 _ => None,
             })
         });
-        if background != self.background {
+        if background != self.background || !self.shown {
             self.background = background;
+            self.shown = true;
             // A page without a color of its own shows the canvas color of the
             // interface theme.
             let text = background.map_or_else(|| "Default".to_string(), color::hex);

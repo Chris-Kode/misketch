@@ -41,6 +41,8 @@ const FEATURED: &[&str] = &[
     "component.create",
     "instance.create",
     "style.apply",
+    // Answering where a person asked: an @mention in a comment.
+    "comment.reply",
 ];
 
 /// A batch that names or creates more layers than this travels once to the

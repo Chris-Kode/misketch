@@ -7,11 +7,14 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use kurbo::{BezPath, Rect};
+use misketch_core::shape::StrokeGeometry;
 use misketch_core::{
-    Change, Document, Effect, FillRule, Node, NodeId, NodeKind, Op, PaintKind, shape, text,
+    Change, Document, Effect, FillRule, Node, NodeId, NodeKind, Op, PaintKind, StrokeJoin, shape,
+    text,
 };
 
-use crate::geometry::{StrokeGeometry, to_skia_path, union};
+use crate::geometry::{to_skia_path, union};
+use crate::grid::{ChildGrid, LARGE};
 
 /// A node's drawable geometry in its local coordinates.
 #[derive(Debug, Default)]
@@ -32,6 +35,8 @@ pub(crate) struct Shape {
     pub color_glyphs: Vec<text::ColorGlyph>,
     /// The stroke, ready to draw.
     pub stroke: StrokeGeometry,
+    /// The path the stroke strokes, for the rasterizer.
+    pub stroke_path: Option<tiny_skia::Path>,
     /// What the node paints itself (fills, strokes, markers), excluding
     /// children and effects. `None` when it paints nothing.
     pub ink: Option<Rect>,
@@ -77,14 +82,21 @@ pub(crate) struct Entry {
     /// Everything the node's subtree can paint, effects included, in the
     /// node's local coordinates. `None` when it paints nothing (hidden).
     pub bounds: Option<Rect>,
-    /// The largest background blur radius in the subtree, in pixels.
-    pub backdrop_blur: f64,
+    /// Changes whenever the node's shape is made again, so caches of what
+    /// it draws can tell they are out of date.
+    pub version: u64,
 }
 
 /// Cached geometry for every node of a document (or of one subtree).
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Scene {
     entries: imbl::HashMap<NodeId, Entry>,
+    /// Spatial indexes of containers with many children.
+    grids: imbl::HashMap<NodeId, ChildGrid>,
+    /// Nodes that are masks (visible or not).
+    masks: imbl::OrdSet<NodeId>,
+    /// Visible nodes with a background blur, and its radius.
+    backdrops: imbl::HashMap<NodeId, f64>,
     /// The font revision text shapes were made with.
     fonts: u64,
 }
@@ -111,13 +123,103 @@ impl Scene {
         let mut order: Vec<NodeId> = std::iter::once(root)
             .chain(document.descendants(root))
             .collect();
-        // Children before parents: boolean outlines and bounds need them.
+        // Children before parents: bounds need them.
         order.reverse();
-        for id in order {
-            scene.refresh_shape(document, id);
-            scene.refresh_bounds(document, id);
+        // Shapes are independent of each other: make them on every core.
+        let threads = std::thread::available_parallelism().map_or(1, |count| count.get());
+        let chunk = order.len().div_ceil(threads).max(256);
+        let shapes: Vec<Shape> = std::thread::scope(|scope| {
+            let handles: Vec<_> = order
+                .chunks(chunk)
+                .map(|ids| {
+                    scope.spawn(move || {
+                        ids.iter()
+                            .map(|id| {
+                                document
+                                    .node(*id)
+                                    .map(|node| shape_of(document, *id, node))
+                                    .unwrap_or_default()
+                            })
+                            .collect::<Vec<Shape>>()
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .flat_map(|handle| handle.join().unwrap_or_default())
+                .collect()
+        });
+        for (id, shape) in order.into_iter().zip(shapes) {
+            if let Some(node) = document.node(id) {
+                scene.install_shape(id, node, shape);
+            }
+            scene.refresh_bounds(document, id, &BTreeSet::new());
         }
         scene
+    }
+
+    /// The children of `parent` that may paint inside `area` (the parent's
+    /// local coordinates), in sibling order; `None` when the parent keeps
+    /// no index (few children), meaning all of them.
+    pub(crate) fn children_in(&self, parent: NodeId, area: Rect) -> Option<Vec<NodeId>> {
+        Some(self.grids.get(&parent)?.query(area))
+    }
+
+    /// The position at which `child` is drawn among its siblings (0 is the
+    /// bottom), following `first_on_top`.
+    pub(crate) fn drawing_position(&self, document: &Document, child: NodeId) -> Option<usize> {
+        let parent = document.parent(child)?;
+        let count = document.children(parent).len();
+        let index = self.child_index(document, child)?;
+        let first_on_top = document
+            .node(parent)
+            .is_some_and(|node| node.layout.first_on_top);
+        Some(if first_on_top {
+            count - 1 - index
+        } else {
+            index
+        })
+    }
+
+    /// The position of `child` in its parent's list of children.
+    pub(crate) fn child_index(&self, document: &Document, child: NodeId) -> Option<usize> {
+        match self.grids.get(&document.parent(child)?) {
+            Some(grid) => grid.position(child),
+            None => document.index_in_parent(child),
+        }
+    }
+
+    /// Whether a visible mask is drawn below `id` among its siblings, which
+    /// makes it mask `id`.
+    pub(crate) fn masked(&self, document: &Document, id: NodeId) -> bool {
+        let parent = document.parent(id);
+        let Some(position) = self.drawing_position(document, id) else {
+            return false;
+        };
+        self.masks.iter().any(|mask| {
+            document.parent(*mask) == parent
+                && document.node(*mask).is_some_and(|node| node.visible)
+                && self
+                    .drawing_position(document, *mask)
+                    .is_some_and(|below| below < position)
+        })
+    }
+
+    /// Whether a mask is among the children of `parent`.
+    pub(crate) fn has_mask_child(&self, document: &Document, parent: NodeId) -> bool {
+        self.masks
+            .iter()
+            .any(|mask| document.parent(*mask) == Some(parent))
+    }
+
+    /// The largest background blur radius among nodes in `root`'s subtree
+    /// (`root` included), in pixels.
+    pub(crate) fn backdrop_blur(&self, document: &Document, root: NodeId) -> f64 {
+        self.backdrops
+            .iter()
+            .filter(|(id, _)| **id == root || document.is_ancestor(root, **id))
+            .map(|(_, radius)| *radius)
+            .fold(0.0, f64::max)
     }
 
     /// Whether fonts were added or removed since text was shaped, so text
@@ -147,6 +249,21 @@ impl Scene {
     ) -> Vec<Damage> {
         let touched = change.touched();
         let mut damage = Vec::new();
+        // Containers whose list of children changed rebuild their index.
+        let mut restructured = BTreeSet::new();
+        for op in change.ops() {
+            match op {
+                Op::Insert { parent, .. } => {
+                    restructured.insert(*parent);
+                }
+                Op::Remove { id } => restructured.extend(old.parent(*id)),
+                Op::Move { id, parent, .. } => {
+                    restructured.insert(*parent);
+                    restructured.extend(old.parent(*id));
+                }
+                _ => {}
+            }
+        }
         // Resizing or rounding a plainly painted box changes pixels only
         // along its edges and corners.
         let edges: HashMap<NodeId, Vec<Rect>> = touched
@@ -179,6 +296,9 @@ impl Scene {
                 let gone: Vec<NodeId> = subtree.filter(|id| !new.contains(*id)).collect();
                 for id in gone {
                     self.entries.remove(&id);
+                    self.grids.remove(&id);
+                    self.masks.remove(&id);
+                    self.backdrops.remove(&id);
                 }
             }
         }
@@ -187,8 +307,22 @@ impl Scene {
         // ancestors whose outline is made of their children.
         let mut reshape = BTreeSet::new();
         let mut rebound = BTreeSet::new();
+        // A layer that only moved keeps its shape (and cached drawings).
+        let mut only_moves: HashMap<NodeId, bool> = HashMap::new();
+        for op in change.ops() {
+            if let Some(id) = op.node_id() {
+                let moves =
+                    matches!(op, Op::Patch { patch, .. } if patch.fields() == ["transform"]);
+                *only_moves.entry(id).or_insert(true) &= moves;
+            }
+        }
+        let moved_only = |id: NodeId| {
+            only_moves.get(&id).copied().unwrap_or(false) && self.entries.contains_key(&id)
+        };
         for &changed in touched.iter().filter(|id| new.contains(**id)) {
-            reshape.insert(changed);
+            if !moved_only(changed) {
+                reshape.insert(changed);
+            }
             rebound.insert(changed);
             for id in new.descendants(changed) {
                 if !self.entries.contains_key(&id) {
@@ -220,7 +354,7 @@ impl Scene {
             if reshape.contains(&id) {
                 self.refresh_shape(new, id);
             }
-            self.refresh_bounds(new, id);
+            self.refresh_bounds(new, id, &restructured);
         }
 
         for id in touched.iter().filter(|id| !edges.contains_key(id)) {
@@ -291,23 +425,43 @@ impl Scene {
         let Some(node) = document.node(id) else {
             return;
         };
-        let shape = Arc::new(shape_of(document, id, node));
+        let shape = shape_of(document, id, node);
+        self.install_shape(id, node, shape);
+    }
+
+    fn install_shape(&mut self, id: NodeId, node: &Node, shape: Shape) {
+        let shape = Arc::new(shape);
+        let version = next_version();
         match self.entries.get_mut(&id) {
-            Some(entry) => entry.shape = shape,
+            Some(entry) => {
+                entry.shape = shape;
+                entry.version = version;
+            }
             None => {
                 self.entries.insert(
                     id,
                     Entry {
                         shape,
                         bounds: None,
-                        backdrop_blur: 0.0,
+                        version,
                     },
                 );
             }
         }
+        if node.mask.is_some() {
+            self.masks.insert(id);
+        } else {
+            self.masks.remove(&id);
+        }
+        let blur = own_backdrop_blur(node);
+        if blur > 0.0 && node.visible {
+            self.backdrops.insert(id, blur);
+        } else {
+            self.backdrops.remove(&id);
+        }
     }
 
-    fn refresh_bounds(&mut self, document: &Document, id: NodeId) {
+    fn refresh_bounds(&mut self, document: &Document, id: NodeId, restructured: &BTreeSet<NodeId>) {
         let Some(node) = document.node(id) else {
             return;
         };
@@ -318,23 +472,8 @@ impl Scene {
             return;
         };
         let mut content = entry.shape.ink;
-        let mut backdrop_blur = own_backdrop_blur(node);
         if draws_children(node) {
-            let mut children = None;
-            for child in document.children(id) {
-                let (Some(child_node), Some(child_entry)) =
-                    (document.node(*child), self.entries.get(child))
-                else {
-                    continue;
-                };
-                backdrop_blur = backdrop_blur.max(child_entry.backdrop_blur);
-                if let Some(bounds) = child_entry.bounds {
-                    children = union(
-                        children,
-                        Some(child_node.transform.transform_rect_bbox(bounds)),
-                    );
-                }
-            }
+            let mut children = self.children_content(document, id, restructured);
             if node.clips_content {
                 children = children.map(|children| children.intersect(node.local_bounds()));
             }
@@ -347,9 +486,57 @@ impl Scene {
         };
         if let Some(entry) = self.entries.get_mut(&id) {
             entry.bounds = bounds;
-            entry.backdrop_blur = if node.visible { backdrop_blur } else { 0.0 };
+        }
+        // Keep the parent's index current, unless it is rebuilt anyway.
+        if let Some(parent) = document
+            .parent(id)
+            .filter(|parent| !restructured.contains(parent))
+            && let Some(grid) = self.grids.get_mut(&parent)
+        {
+            grid.update(
+                id,
+                bounds.map(|bounds| node.transform.transform_rect_bbox(bounds)),
+            );
         }
     }
+
+    /// What a container's children paint, in its coordinates. Containers
+    /// with many children answer from their index, building it when needed.
+    fn children_content(
+        &mut self,
+        document: &Document,
+        id: NodeId,
+        restructured: &BTreeSet<NodeId>,
+    ) -> Option<Rect> {
+        let children = document.children(id);
+        if children.len() < LARGE {
+            self.grids.remove(&id);
+            return children
+                .iter()
+                .filter_map(|child| self.placed_bounds(document, *child))
+                .fold(None, |content, bounds| union(content, Some(bounds)));
+        }
+        if restructured.contains(&id) || !self.grids.contains_key(&id) {
+            let placed: Vec<(NodeId, Option<Rect>)> = children
+                .iter()
+                .map(|child| (*child, self.placed_bounds(document, *child)))
+                .collect();
+            self.grids.insert(id, ChildGrid::new(&placed));
+        }
+        self.grids.get(&id).and_then(ChildGrid::content)
+    }
+
+    /// A child's bounds in its parent's coordinates.
+    fn placed_bounds(&self, document: &Document, child: NodeId) -> Option<Rect> {
+        let bounds = self.entries.get(&child)?.bounds?;
+        Some(document.node(child)?.transform.transform_rect_bbox(bounds))
+    }
+}
+
+/// A number never handed out before, for [`Entry::version`].
+fn next_version() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// A node's children in the order they are drawn, bottom first. Auto
@@ -402,7 +589,16 @@ fn shape_of(document: &Document, id: NodeId, node: &Node) -> Shape {
             .collect();
         (outline, regions)
     };
-    let stroke = StrokeGeometry::of(node, &outline);
+    // Strokes without a visible paint draw nothing and reach nowhere.
+    let stroke = if node.strokes.iter().any(|paint| paint.visible) {
+        shape::stroke_geometry(document, id)
+    } else {
+        StrokeGeometry::default()
+    };
+    let stroke_path = stroke
+        .outline
+        .as_ref()
+        .and_then(|outline| to_skia_path(&outline.path));
     let path = to_skia_path(&outline);
     let glyph_ink = color_glyphs
         .iter()
@@ -416,6 +612,7 @@ fn shape_of(document: &Document, id: NodeId, node: &Node) -> Shape {
         runs,
         color_glyphs,
         stroke,
+        stroke_path,
         ink,
     }
 }
@@ -423,19 +620,58 @@ fn shape_of(document: &Document, id: NodeId, node: &Node) -> Shape {
 /// The area a node paints itself, in local coordinates.
 fn ink_of(node: &Node, outline: &BezPath, stroke: &StrokeGeometry) -> Option<Rect> {
     use kurbo::Shape as _;
-    if outline.elements().is_empty() {
-        return None;
-    }
     let has_fill = node.fills.iter().any(|paint| paint.visible);
-    if !has_fill && stroke.is_empty() {
-        // Masks and shadows still need the silhouette.
-        if node.mask.is_none() && !node.effects.iter().any(Effect::is_visible) {
-            return None;
-        }
+    // Masks and shadows need the silhouette even without paints.
+    let silhouette = has_fill || node.mask.is_some() || node.effects.iter().any(Effect::is_visible);
+    let fill = (silhouette && !outline.elements().is_empty()).then(|| outline.bounding_box());
+    union(fill, stroke_ink(node, stroke))
+}
+
+/// The area a stroke covers, in local coordinates: its outline widened by
+/// half the stroke width (allowing for miter joins and square caps), plus
+/// rings and arrowheads.
+fn stroke_ink(node: &Node, stroke: &StrokeGeometry) -> Option<Rect> {
+    use kurbo::Shape as _;
+    let style = &node.stroke;
+    let miter = match style.join {
+        StrokeJoin::Miter => style.miter_limit.max(1.0),
+        _ => 1.0,
+    };
+    let outline = stroke.outline.as_ref().and_then(|outline| {
+        let reach = outline.width / 2.0 * miter * std::f64::consts::SQRT_2;
+        (!outline.path.elements().is_empty())
+            .then(|| outline.path.bounding_box().inflate(reach, reach))
+    });
+    let fills = stroke
+        .fills
+        .iter()
+        .map(|fill| fill.bounding_box())
+        .reduce(|a, b| a.union(b));
+    let reach = style.weight.max(0.0) * miter * std::f64::consts::SQRT_2;
+    let lines = stroke
+        .lines
+        .iter()
+        .map(|line| line.bounding_box().inflate(reach, reach))
+        .reduce(|a, b| a.union(b));
+    union(union(outline, fills), lines)
+}
+
+/// How far the stroke of a box reaches outside it, in local pixels.
+fn box_stroke_reach(node: &Node) -> f64 {
+    if !node.strokes.iter().any(|paint| paint.visible) {
+        return 0.0;
     }
-    let area = outline.bounding_box();
-    let reach = StrokeGeometry::reach(node);
-    Some(area.inflate(reach, reach))
+    let style = &node.stroke;
+    let weight = match style.side_weights {
+        Some(sides) => sides.top.max(sides.right).max(sides.bottom).max(sides.left),
+        None => style.weight,
+    }
+    .max(0.0);
+    let miter = match style.join {
+        StrokeJoin::Miter => style.miter_limit.max(1.0),
+        _ => 1.0,
+    };
+    weight * miter * std::f64::consts::SQRT_2
 }
 
 /// How far a node's effects reach outside what it paints, in local pixels,
@@ -538,7 +774,7 @@ fn edge_damage(before: &Node, after: &Node) -> Option<Vec<Rect>> {
         Some(sides) => sides.top.max(sides.right).max(sides.bottom).max(sides.left),
         None => node.stroke.weight,
     };
-    let reach = StrokeGeometry::reach(before).max(StrokeGeometry::reach(after))
+    let reach = box_stroke_reach(before).max(box_stroke_reach(after))
         + weight(before).max(weight(after)).max(0.0)
         + 1.0;
     let radius = before

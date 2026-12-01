@@ -199,7 +199,12 @@ impl Workspace {
             &thread,
             window,
             |this, _, event: &ThreadEvent, window, cx| match event {
-                ThreadEvent::RevealRun(_) => this.focus_region(Region::History, window, cx),
+                ThreadEvent::RevealRun(run) => {
+                    let run = misketch_editor::RunId(*run);
+                    this.history
+                        .update(cx, |history, cx| history.reveal_run(run, cx));
+                    this.focus_region(Region::History, window, cx);
+                }
                 ThreadEvent::OpenMcpSettings => {
                     let dialog = crate::agent::mcp_settings_dialog(&this.session, window, cx);
                     this.open_dialog(dialog, window, cx);
@@ -280,6 +285,12 @@ impl Workspace {
             "view.next_region" => self.cycle_region(1, window, cx),
             "view.previous_region" => self.cycle_region(-1, window, cx),
             "view.share" => self.open_share_dialog(window, cx),
+            "agent.stop" => crate::agent::Agent::for_session(&self.session, cx)
+                .update(cx, |agent, cx| agent.stop(cx)),
+            "mcp.settings" => {
+                let dialog = crate::agent::mcp_settings_dialog(&self.session, window, cx);
+                self.open_dialog(dialog, window, cx);
+            }
             // Esc first stops following, then clears the selection.
             "selection.clear" if self.canvas.read(cx).is_following() => {
                 self.run_editor_command("view.follow", serde_json::json!({}), cx)
