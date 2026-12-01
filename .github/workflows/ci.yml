@@ -1,11 +1,17 @@
-# Formatting, lints and a compile check on every push and pull request. macOS on Apple
-# silicon is the product's platform; the Linux job keeps the workspace building where
-# development sessions run. The project has no tests (AGENTS.md), so there is no test step.
+# Formatting, lints and a compile check. macOS on Apple silicon is the product's
+# platform; the Linux job keeps the workspace building where development sessions run.
+# The project has no tests (AGENTS.md), so there is no test step.
+#
+# Runs on pull requests, on pushes to main, and by hand (Actions > CI > Run workflow).
+# It does not run on every branch push: macOS runner minutes are billed at ten times
+# the Linux rate while the repository is private.
 name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
