@@ -1,21 +1,86 @@
-//! The workspace's small dialogs: Preferences (⌘,), About, and the keyboard
-//! shortcut reference.
+//! The workspace's small dialogs: Preferences (⌘,), About, the keyboard
+//! shortcut reference, name prompts, and saving and restoring versions.
 
-use gpui::{Context, Entity, IntoElement, SharedString, Subscription, Window, div, prelude::*};
+use gpui::{
+    App, Context, DismissEvent, Entity, Focusable, IntoElement, SharedString, Subscription,
+    WeakEntity, Window, div, prelude::*,
+};
+use misketch_core::Version;
+use misketch_editor::commands::VersionList;
+use serde_json::json;
 
 use super::Workspace;
 use crate::{
     components::{
-        ButtonKind, CheckState, Checkbox, Dialog, Field, FieldEvent, ScrollArea, Select,
-        expression::NumberEdit, field::FieldChange, select::SelectEvent,
+        Button, ButtonKind, CheckState, Checkbox, Dialog, Field, FieldEvent, ScrollArea, Select,
+        TextInput, TextInputEvent, expression::NumberEdit, field::FieldChange, select::SelectEvent,
     },
-    keymap,
+    keymap::{self, RunCommand},
     seams::CommandInfo,
     settings::Settings,
-    theme::{AppearancePreference, Theme, ThemeStyled, TypeStyle, metrics},
+    theme::{AppearancePreference, Theme, ThemeStyled, TypeStyle, metrics, radius},
 };
 
 impl Workspace {
+    /// A dialog titled `title` with one text field holding `initial`
+    /// (selected). Enter or the `action` button calls `submit` with the
+    /// trimmed text, unless it is empty; Esc or Cancel closes it.
+    pub(super) fn ask_for_name(
+        &mut self,
+        title: &'static str,
+        action: &'static str,
+        initial: String,
+        submit: impl Fn(String, &mut Window, &mut App) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let input = cx.new(|cx| {
+            let mut input = TextInput::new(window, cx);
+            input.set_text(initial, cx);
+            input.select_all_on_focus();
+            input
+        });
+        let submit = std::rc::Rc::new({
+            let input = input.clone();
+            move |window: &mut Window, cx: &mut App| {
+                let name = input.read(cx).text().trim().to_string();
+                if !name.is_empty() {
+                    submit(name, window, cx);
+                }
+            }
+        });
+        let field = cx.new(|_| NameField {
+            input: input.clone(),
+        });
+        let dialog = cx.new(|cx| {
+            let submit = submit.clone();
+            Dialog::new(title, cx)
+                .content(field)
+                .action("Cancel", ButtonKind::Default, |_, _| {}, cx)
+                .action(
+                    action,
+                    ButtonKind::Primary,
+                    move |window, cx| submit(window, cx),
+                    cx,
+                )
+        });
+        cx.subscribe_in(&input, window, {
+            let dialog = dialog.downgrade();
+            move |_, _, event: &TextInputEvent, window, cx| {
+                if matches!(event, TextInputEvent::Submitted) {
+                    submit(window, cx);
+                }
+                if matches!(event, TextInputEvent::Submitted | TextInputEvent::Cancelled) {
+                    dialog.update(cx, |_, cx| cx.emit(DismissEvent)).ok();
+                }
+            }
+        })
+        .detach();
+        self.open_dialog(dialog, window, cx);
+        window.focus(&input.focus_handle(cx), cx);
+        input.update(cx, |input, cx| input.select_all_text(cx));
+    }
+
     pub(super) fn open_preferences(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let preferences = cx.new(|cx| Preferences::new(window, cx));
         let dialog = cx.new(|cx| {
@@ -26,6 +91,45 @@ impl Workspace {
                 cx,
             )
         });
+        self.open_dialog(dialog, window, cx);
+    }
+
+    /// Asks for a name and saves the file as a version (`version.save`).
+    pub(super) fn open_save_version(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ask_for_name(
+            "Save version",
+            "Save",
+            String::new(),
+            |name, window, cx| {
+                let save = RunCommand::with_arguments("version.save", json!({ "name": name }));
+                window.dispatch_action(Box::new(save), cx);
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// The saved versions, newest first, each with a Restore button
+    /// (`version.restore`, one undoable change).
+    pub(super) fn open_version_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let versions = self
+            .session
+            .update(cx, |session, cx| session.run(VersionList {}, cx))
+            .unwrap_or_default();
+        let list = cx.new(|_| VersionHistory {
+            versions: versions.into_iter().rev().collect(),
+            dialog: None,
+        });
+        let dialog = cx.new(|cx| {
+            Dialog::new("Version history", cx)
+                .body(
+                    "Restoring a version replaces the file with it. It is one change: \
+                     undo brings back what you have now.",
+                )
+                .content(list.clone())
+                .action("Done", ButtonKind::Primary, |_, _| {}, cx)
+        });
+        list.update(cx, |list, _| list.dialog = Some(dialog.downgrade()));
         self.open_dialog(dialog, window, cx);
     }
 
@@ -230,4 +334,112 @@ impl Render for ShortcutList {
             .h(metrics::ROW_HEIGHT * 10.)
             .child(ScrollArea::new("shortcuts").child(div().pr(metrics::SPACE_3).children(rows)))
     }
+}
+
+/// The single text field of a name dialog.
+struct NameField {
+    input: Entity<TextInput>,
+}
+
+impl Render for NameField {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::of(cx);
+        let colors = *theme.colors();
+        let focused = self.input.read(cx).is_focused(window);
+        div()
+            .flex()
+            .items_center()
+            .h(metrics::CONTROL_HEIGHT)
+            .px(metrics::SPACE_2)
+            .rounded(radius::R2)
+            .bg(colors.surface_raised)
+            .border_1()
+            .border_color(colors.rule)
+            .when(focused, |this| this.focus_ring(theme))
+            .type_style(TypeStyle::Ui)
+            .text_color(colors.text)
+            .child(self.input.clone())
+    }
+}
+
+/// The rows of the version history dialog.
+struct VersionHistory {
+    versions: Vec<Version>,
+    dialog: Option<WeakEntity<Dialog>>,
+}
+
+/// The most versions visible before the list scrolls.
+const VISIBLE_VERSIONS: usize = 8;
+
+impl Render for VersionHistory {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = *Theme::of(cx).colors();
+        if self.versions.is_empty() {
+            return div()
+                .type_style(TypeStyle::Body)
+                .text_color(colors.text_2)
+                .child("No versions yet. Save one with File › Save version.")
+                .into_any_element();
+        }
+        let rows: Vec<gpui::AnyElement> = self
+            .versions
+            .iter()
+            .map(|version| {
+                let restore =
+                    RunCommand::with_arguments("version.restore", json!({ "version": version.id }));
+                let dialog = self.dialog.clone();
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(metrics::SPACE_2)
+                    .h(metrics::ROW_HEIGHT)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .type_style(TypeStyle::Ui)
+                            .text_color(colors.text)
+                            .child(version.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .type_style(TypeStyle::Label)
+                            .text_color(colors.text_2)
+                            .child(saved_at(version.created)),
+                    )
+                    .child(
+                        Button::new(("restore-version", version.id as usize), "Restore").on_click(
+                            move |_, window, cx| {
+                                window.dispatch_action(Box::new(restore.clone()), cx);
+                                if let Some(dialog) = &dialog {
+                                    dialog.update(cx, |_, cx| cx.emit(DismissEvent)).ok();
+                                }
+                            },
+                        ),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        div()
+            .flex()
+            .flex_col()
+            .h(metrics::ROW_HEIGHT * rows.len().min(VISIBLE_VERSIONS) as f32)
+            .child(ScrollArea::new("versions").children(rows))
+            .into_any_element()
+    }
+}
+
+/// When a version was saved, as local date and time (`Dec 1, 14:05`).
+fn saved_at(seconds: u64) -> String {
+    i64::try_from(seconds)
+        .ok()
+        .and_then(|seconds| chrono::DateTime::from_timestamp(seconds, 0))
+        .map(|time| {
+            time.with_timezone(&chrono::Local)
+                .format("%b %-d, %H:%M")
+                .to_string()
+        })
+        .unwrap_or_default()
 }

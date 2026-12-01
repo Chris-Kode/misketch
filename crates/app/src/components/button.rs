@@ -181,6 +181,7 @@ pub struct IconButton {
     active: bool,
     in_toolbar: bool,
     disabled: bool,
+    menu_open: bool,
     on_click: Option<ClickHandler>,
 }
 
@@ -195,6 +196,7 @@ impl IconButton {
             active: false,
             in_toolbar: false,
             disabled: false,
+            menu_open: false,
             on_click: None,
         }
     }
@@ -208,6 +210,13 @@ impl IconButton {
     /// Marks the button as the active tool or toggled state.
     pub fn active(mut self, active: bool) -> Self {
         self.active = active;
+        self
+    }
+
+    /// Marks the button's own menu as open: the tooltip stays hidden so it
+    /// never covers the menu.
+    pub fn menu_open(mut self, open: bool) -> Self {
+        self.menu_open = open;
         self
     }
 
@@ -270,8 +279,10 @@ impl RenderOnce for IconButton {
                     this.on_click(move |event, window, cx| on_click(event, window, cx))
                 })
             })
-            .tooltip(Tooltip::builder(self.name, self.shortcut))
-            .tooltip_show_delay(motion::TOOLTIP_DELAY)
+            .when(!self.menu_open, |this| {
+                this.tooltip(Tooltip::builder(self.name, self.shortcut))
+                    .tooltip_show_delay(motion::TOOLTIP_DELAY)
+            })
             .focus_visible(|style| style.focus_ring(theme))
             .child(self.icon.element())
     }
