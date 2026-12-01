@@ -511,7 +511,7 @@ impl TextSection {
         cx.notify();
     }
 
-    fn render_family(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_family(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = *Theme::of(cx).colors();
         let (label, missing) = match &self.family {
             Some(Shared::Same(family)) => (
@@ -532,6 +532,7 @@ impl TextSection {
                     cx.notify();
                 }),
                 window,
+                cx,
             )
         });
         div()

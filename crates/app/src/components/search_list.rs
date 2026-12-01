@@ -12,7 +12,7 @@ use gpui::{
     Subscription, UniformListScrollHandle, Window, div, prelude::*,
 };
 
-use super::{TextInput, TextInputEvent, list::VirtualList, swatch::Swatch};
+use super::{TextInput, TextInputEvent, drag::CancelGesture, list::VirtualList, swatch::Swatch};
 use crate::{
     fuzzy::fuzzy_match,
     icons::Icon,
@@ -97,7 +97,7 @@ impl SearchList {
         });
         let focus = search.focus_handle(cx);
         window.focus(&focus, cx);
-        let events = cx.subscribe_in(&search, window, |list, _, event, _, cx| match event {
+        let events = cx.subscribe_in(&search, window, |list, _, event, window, cx| match event {
             TextInputEvent::Changed => list.filter(cx),
             TextInputEvent::Submitted => {
                 if let Some(first) = list.lines.iter().find_map(|line| match line {
@@ -107,6 +107,9 @@ impl SearchList {
                     cx.emit(SearchListEvent::Chosen(first));
                 }
             }
+            // Esc in the search field closes whatever popover holds the
+            // list.
+            TextInputEvent::Cancelled => window.dispatch_action(Box::new(CancelGesture), cx),
             _ => {}
         });
         let mut list = Self {

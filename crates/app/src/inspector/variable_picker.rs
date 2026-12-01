@@ -16,6 +16,7 @@ use misketch_editor::{Targets, commands::VariableBind};
 use super::{Edits, Write, color};
 use crate::{
     components::{
+        drag::{CancelGesture, ESCAPE_CONTEXT},
         popover::Popover,
         search_list::{SearchItem, SearchList, SearchListEvent},
     },
@@ -131,12 +132,18 @@ impl VariablePicker {
                     Popover::new("variable-picker")
                         .at(open.at)
                         .anchor(Anchor::TopRight)
-                        .child(
+                        .child({
+                            let state = self.open.clone();
                             div()
+                                .key_context(ESCAPE_CONTEXT)
+                                .on_action(move |_: &CancelGesture, window, _| {
+                                    state.borrow_mut().take();
+                                    window.refresh();
+                                })
                                 .w(metrics::INSPECTOR_POPOVER_WIDTH)
                                 .p(metrics::SPACE_2)
-                                .child(open.list.clone()),
-                        ),
+                                .child(open.list.clone())
+                        }),
                 )
                 .into_any_element(),
         )
