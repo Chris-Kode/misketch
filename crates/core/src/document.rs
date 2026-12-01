@@ -7,6 +7,7 @@ use kurbo::{Affine, Rect};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::layout::{self, Touch};
 use crate::{Node, NodeId, NodeKind, NodePatch};
 
 /// Why a set of nodes could not be assembled into a [`Document`].
@@ -231,6 +232,7 @@ impl Document {
             document: self,
             ops: Vec::new(),
             inverse: Vec::new(),
+            touches: Vec::new(),
         }
     }
 
@@ -457,6 +459,8 @@ pub struct Edit<'a> {
     document: &'a mut Document,
     ops: Vec<Op>,
     inverse: Vec<Op>,
+    /// What the recorded operations touched, for settling derived layout.
+    touches: Vec<Touch>,
 }
 
 impl Deref for Edit<'_> {
@@ -537,7 +541,23 @@ impl Edit<'_> {
     }
 
     /// Ends the edit and returns the record of what changed.
+    ///
+    /// Derived layout (auto layout, group bounds, text auto-resize, layout
+    /// sizing rules) is settled first, and the operations that settling
+    /// performs are part of the returned change, so reverting it restores the
+    /// derived values exactly.
     pub fn finish(mut self) -> Change {
+        // Replay ([`Document::apply`], [`Document::revert`]) ends here too.
+        // Every state a change leads to was settled when it was recorded, and
+        // settling is deterministic and writes nothing that is already within
+        // tolerance, so replaying a change (or its inverse) onto the state it
+        // was recorded against settles to no further operations: undo → redo
+        // → undo round trips record exactly the original operations. Only when
+        // replay meets a document that others have changed since does settling
+        // add operations, and those are recorded in the replayed change, so
+        // reverting *that* stays exact as well.
+        let touches = std::mem::take(&mut self.touches);
+        layout::settle(&mut self, touches);
         self.inverse.reverse();
         Change {
             ops: self.ops,
@@ -546,8 +566,10 @@ impl Edit<'_> {
     }
 
     fn record(&mut self, op: Op) -> bool {
+        let old_parent = self.document.parent(op.node_id());
         match self.document.apply_op(&op, &mut self.inverse) {
             Some(applied) => {
+                self.touches.push(Touch::new(&applied, old_parent));
                 self.ops.push(applied);
                 true
             }
