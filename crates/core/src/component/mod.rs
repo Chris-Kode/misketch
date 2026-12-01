@@ -12,6 +12,7 @@
 //! edits to instance layers are recorded as overrides.
 
 mod index;
+mod properties;
 mod sync;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -20,19 +21,29 @@ use crate::touch::Origin;
 use crate::{Document, Edit, Node, NodeId, NodeKind};
 
 pub(crate) use index::Mirrors;
+pub use properties::{
+    ComponentProperty, ComponentPropertyKind, InstanceProperty, PropertyTarget, PropertyValue,
+};
 pub(crate) use sync::sync;
 
 /// Properties that never travel from a layer to the layers mirroring it.
-const LINK_FIELDS: [&str; 3] = ["source", "overrides", "description"];
+const LINK_FIELDS: [&str; 5] = [
+    "source",
+    "overrides",
+    "description",
+    "component_properties",
+    "swapped",
+];
 
 /// Properties of an instance's root that belong to the instance itself.
-const ROOT_FIELDS: [&str; 6] = [
+const ROOT_FIELDS: [&str; 7] = [
     "kind",
     "component",
     "transform",
     "visible",
     "locked",
     "constraints",
+    "property_values",
 ];
 
 /// Whether `node` is the root of an instance (as opposed to a layer inside
@@ -48,6 +59,7 @@ fn follows_source(node: &Node, field: &str) -> bool {
     // the layer's own context (its modes may differ from the main's).
     !LINK_FIELDS.contains(&field)
         && !crate::library::derives(node, field)
+        && !properties::bound(node, field)
         && !(is_instance_root(node) && ROOT_FIELDS.contains(&field))
         && !node.overrides.contains(field)
 }
@@ -107,12 +119,8 @@ impl Document {
         let Some(node) = self.node(component) else {
             return BTreeMap::new();
         };
-        node.name
-            .split(',')
-            .filter_map(|part| {
-                let (property, value) = part.split_once('=')?;
-                Some((property.trim().to_owned(), value.trim().to_owned()))
-            })
+        properties::parse_variant_name(&node.name)
+            .into_iter()
             .collect()
     }
 
@@ -228,8 +236,28 @@ impl Edit<'_> {
     /// Clears every override of the instance layer `id` and of the layers
     /// below it, so they show their main component's values again. Does
     /// nothing outside instances.
+    ///
+    /// Swapped nested instances return to their main component's choice,
+    /// and instances return to their properties' defaults.
     pub fn reset_overrides(&mut self, id: NodeId) {
+        let swapped: Vec<NodeId> = std::iter::once(id)
+            .chain(self.descendants(id))
+            .filter(|layer| self.node(*layer).is_some_and(|node| node.swapped.is_some()))
+            .collect();
+        for layer in swapped {
+            self.unswap(layer);
+        }
         let layers: Vec<NodeId> = std::iter::once(id).chain(self.descendants(id)).collect();
+        for layer in &layers {
+            let instance_root = self.node(*layer).is_some_and(is_instance_root);
+            if instance_root
+                && self
+                    .node(*layer)
+                    .is_some_and(|node| !node.property_values.is_empty())
+            {
+                self.update(*layer, |node| node.property_values.clear());
+            }
+        }
         for layer in layers {
             let overridden: Vec<String> = self
                 .node(layer)
@@ -277,6 +305,8 @@ impl Edit<'_> {
                 node.component = None;
                 node.source = None;
                 node.overrides.clear();
+                node.property_values.clear();
+                node.swapped = None;
             });
             apply_unlink(edit, plan);
         });
@@ -285,9 +315,11 @@ impl Edit<'_> {
     /// Makes an instance follow another component, as Figma's instance swap
     /// does. Overrides carry over to layers of the new component that have
     /// the same name and kind at the same place in the tree, and the
-    /// instance keeps its position, visibility and constraints. Does nothing
-    /// unless `instance` is an instance root and `component` a component that
-    /// would not end up containing itself.
+    /// instance keeps its position, visibility and constraints, and the
+    /// values it sets for properties the new component also has (same name
+    /// and type). A nested instance inside an instance can be swapped too;
+    /// [`Edit::reset_overrides`] swaps it back. Does nothing unless
+    /// `component` is a component that would not end up containing itself.
     pub fn swap_component(&mut self, instance: NodeId, component: NodeId) {
         let Some(root) = self.node(instance) else {
             return;
@@ -295,7 +327,7 @@ impl Edit<'_> {
         let Some(main) = self.node(component) else {
             return;
         };
-        if !is_instance_root(root)
+        if !properties::swappable(self, root)
             || main.kind != NodeKind::Component
             || root.component == Some(component)
             || self
@@ -305,6 +337,13 @@ impl Edit<'_> {
             return;
         }
         let saved = saved_overrides(self, instance);
+        let previous = self.component_properties(instance);
+        // A nested instance (in an instance or a main component) remembers
+        // what it stands in for, so resetting it can swap it back.
+        let nested = self.parent(instance).is_some_and(|parent| {
+            self.instance_of(parent).is_some() || self.component_root(parent).is_some()
+        });
+        let swapped = root.swapped.or(root.source.filter(|_| nested));
         self.with_origin(Origin::Derived, |edit| {
             for child in edit.children(instance).to_vec() {
                 edit.remove_unchecked(child);
@@ -319,11 +358,13 @@ impl Edit<'_> {
             patch.retain(|field| follows_source(&relinked, field));
             patch.component = Some(Some(component));
             patch.source = Some(Some(component));
+            patch.swapped = Some(swapped);
             edit.patch(instance, patch);
             for child in edit.children(component).to_vec() {
                 edit.insert_mirror(child, instance, usize::MAX);
             }
             restore_overrides(edit, instance, &saved);
+            edit.keep_matching_values(instance, &previous);
         });
     }
 
@@ -374,6 +415,8 @@ fn mirror_of(source: &Node) -> Node {
     node.source = Some(source.id());
     node.overrides.clear();
     node.description.clear();
+    node.component_properties.clear();
+    node.swapped = None;
     node
 }
 
@@ -461,10 +504,12 @@ fn unlink_plan(
         };
         let in_nested = in_nested || node.kind == NodeKind::Instance;
         let (source, overrides) = match node.source.and_then(|source| lookup.node(source)) {
+            // A layer mirroring a main component's own layer (in a swapped
+            // nested instance) keeps that link.
             Some(source) if in_nested => {
                 let mut overrides = node.overrides.clone();
                 overrides.extend(source.overrides.iter().cloned());
-                (source.source, overrides)
+                (source.source.or(node.source), overrides)
             }
             _ => (None, BTreeSet::new()),
         };
@@ -480,6 +525,7 @@ fn apply_unlink(edit: &mut Edit<'_>, plan: UnlinkPlan) {
         edit.update(id, |node| {
             node.source = source;
             node.overrides = overrides;
+            node.swapped = None;
         });
     }
 }
