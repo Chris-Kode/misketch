@@ -24,8 +24,10 @@ use crate::{
 /// agent have the same abilities. After running commands, observers call
 /// [`Editor::drain_events`] to learn what happened.
 ///
-/// The editor is headless and synchronous: it never blocks, spawns or does
-/// I/O. Host-only work (dialogs, export, quitting) is queued as
+/// The editor is headless and synchronous: it never blocks or spawns, and
+/// its only I/O is reading linked library projects (see
+/// [`misketch_core::LibrarySnapshot::open`], cached per folder; hosts warm
+/// it off the UI thread). Host-only work (dialogs, export, quitting) is queued as
 /// [`crate::HostAction`] events.
 pub struct Editor {
     state: State,
@@ -51,6 +53,9 @@ pub(crate) struct State {
     pub(crate) players: std::collections::HashMap<ActorId, (crate::Player, f64)>,
     pub(crate) duplicates:
         HashMap<ActorId, (Vec<misketch_core::NodeId>, Vec<misketch_core::NodeId>)>,
+    /// The folder of the project being edited, against which linked
+    /// libraries' relative paths resolve.
+    pub(crate) project_folder: Option<std::path::PathBuf>,
 }
 
 impl Default for Editor {
@@ -77,6 +82,7 @@ impl Editor {
                 comments: crate::Comments::default(),
                 versions: misketch_core::Versions::in_memory(),
                 players: std::collections::HashMap::new(),
+                project_folder: None,
                 assets,
             },
             you: ActorId(0),
@@ -98,6 +104,15 @@ impl Editor {
     /// memory for as long as the editor.
     pub fn with_versions(mut self, versions: misketch_core::Versions) -> Self {
         self.state.versions = versions;
+        self
+    }
+
+    /// The same editor for the project in `folder`: linked libraries'
+    /// relative paths resolve against it, and libraries linked by path are
+    /// stored relative to it where possible. Without it, relative library
+    /// paths resolve against the working directory.
+    pub fn with_project_folder(mut self, folder: impl Into<std::path::PathBuf>) -> Self {
+        self.state.project_folder = Some(folder.into());
         self
     }
 
@@ -207,7 +222,7 @@ impl Editor {
                 PresenceColor::Human((self.humans_joined - 1) % 6 + 1)
             }
         };
-        let page = self.state.document.pages().first().copied();
+        let page = self.state.document.canvas_pages().first().copied();
         let mut actor = Actor {
             id,
             kind,
@@ -432,11 +447,12 @@ impl Editor {
     /// page, and followers see what the actor they follow sees.
     fn settle(&mut self) {
         let document = &self.state.document;
-        let first_page = document.pages().first().copied();
+        let first_page = document.canvas_pages().first().copied();
         for actor in self.state.actors.values_mut() {
-            if document.node(actor.page).map(|node| node.kind) != Some(NodeKind::Page)
-                && let Some(page) = first_page
-            {
+            let on_canvas_page = document
+                .node(actor.page)
+                .is_some_and(|node| node.kind == NodeKind::Page && !node.library_page);
+            if !on_canvas_page && let Some(page) = first_page {
                 actor.page = page;
                 actor.viewport = framed_page(document, page, actor.viewport);
             }

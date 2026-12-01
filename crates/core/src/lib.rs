@@ -18,6 +18,7 @@ mod effect;
 mod hit;
 mod layout;
 pub mod library;
+mod linked;
 mod node;
 mod page_index;
 mod paint;
@@ -48,6 +49,10 @@ pub use layout::{
 pub use library::{
     BoundProperty, CollectionId, Library, Mode, ModeId, Style, StyleId, StyleKind, StyleSlot,
     StyleValue, Variable, VariableCollection, VariableId, VariableKind, VariableValue,
+};
+pub use linked::{
+    ImportedAsset, ImportedCollection, ImportedLibraryAsset, LibraryAsset, LibraryImports,
+    LibraryKey, LibrarySnapshot, LibraryUpdate, LinkedLibrary, LinkedLibraryId, PublishedAsset,
 };
 pub use node::{
     ArcData, BooleanOp, ExportConstraint, ExportFormat, ExportSetting, MaskKind, Node, NodeId,

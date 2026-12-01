@@ -281,8 +281,12 @@ pub struct StyleApply {
     /// Layers to style. Omit to use the selection.
     #[serde(default)]
     pub layers: Targets,
-    /// The style to apply.
+    /// The style to apply. With `library`, a style of that library (from
+    /// library.assets).
     pub style: StyleId,
+    /// A linked library (from library.list) whose style to apply: it is
+    /// copied into this file first and follows the library's updates.
+    pub library: Option<misketch_core::LinkedLibraryId>,
     /// Where: `fills` or `strokes` for paint styles, `text`, `effects` or
     /// `grids`. Omit to use the style's natural slot (fills for paints).
     pub slot: Option<StyleSlot>,
@@ -292,12 +296,21 @@ impl Command for StyleApply {
     type Output = ();
     const ID: &'static str = "style.apply";
     const LABEL: &'static str = "Apply style";
-    const DESCRIPTION: &'static str = "Makes layers use a style in a slot, taking its value and following its changes. Returns nothing.";
+    const DESCRIPTION: &'static str = "Makes layers use a style in a slot, taking its value and following its changes. With `library`, uses a linked library's style. Returns nothing.";
     const CATEGORY: Category = Category::Library;
     const KIND: CommandKind = CommandKind::Edit;
     const NEEDS_SELECTION: bool = true;
 
-    fn run(self, context: &mut Context) -> Result<(), CommandError> {
+    fn run(mut self, context: &mut Context) -> Result<(), CommandError> {
+        let layers = context.targets(&self.layers)?;
+        if let Some(library) = self.library {
+            let asset = misketch_core::LibraryAsset::Style(self.style);
+            if let misketch_core::LibraryAsset::Style(local) =
+                super::linked_library::import(context, library, asset)?
+            {
+                self.style = local;
+            }
+        }
         let kind = context
             .document()
             .library()
@@ -321,7 +334,6 @@ impl Command for StyleApply {
                 .find(|slot| slot.kind() == kind)
                 .expect("every kind has a slot"),
         };
-        let layers = context.targets(&self.layers)?;
         context.edit(|edit| {
             for id in layers {
                 edit.set_style(id, slot, Some(self.style));
@@ -697,20 +709,34 @@ pub struct VariableBind {
     /// `padding/left`, `stroke_weight`, `characters`, `font_size`,
     /// `font_weight`, `effects/0/color`, `effects/0/blur`, ...
     pub property: BoundProperty,
-    /// The variable to take the value from.
+    /// The variable to take the value from. With `library`, a variable of
+    /// that library (from library.assets).
     pub variable: VariableId,
+    /// A linked library (from library.list) whose variable to bind: it is
+    /// copied into this file first (with its collection) and follows the
+    /// library's updates.
+    pub library: Option<misketch_core::LinkedLibraryId>,
 }
 
 impl Command for VariableBind {
     type Output = ();
     const ID: &'static str = "variable.bind";
     const LABEL: &'static str = "Bind variable";
-    const DESCRIPTION: &'static str = "Makes a property of layers take its value from a variable (of the matching type), following it in every mode. Returns nothing.";
+    const DESCRIPTION: &'static str = "Makes a property of layers take its value from a variable (of the matching type), following it in every mode. With `library`, binds a linked library's variable. Returns nothing.";
     const CATEGORY: Category = Category::Library;
     const KIND: CommandKind = CommandKind::Edit;
     const NEEDS_SELECTION: bool = true;
 
-    fn run(self, context: &mut Context) -> Result<(), CommandError> {
+    fn run(mut self, context: &mut Context) -> Result<(), CommandError> {
+        let layers = context.targets(&self.layers)?;
+        if let Some(library) = self.library {
+            let asset = misketch_core::LibraryAsset::Variable(self.variable);
+            if let misketch_core::LibraryAsset::Variable(local) =
+                super::linked_library::import(context, library, asset)?
+            {
+                self.variable = local;
+            }
+        }
         variable_exists(context, self.variable)?;
         let kind = context
             .document()
@@ -725,7 +751,6 @@ impl Command for VariableBind {
                 kind.expect("checked above")
             )));
         }
-        let layers = context.targets(&self.layers)?;
         context.edit(|edit| {
             for id in layers {
                 edit.bind(id, self.property, Some(self.variable));

@@ -37,7 +37,8 @@ pub fn run(folder: Option<PathBuf>) -> ExitCode {
 
 fn serve_headless(project: Project) -> Result<(), String> {
     text::fonts::register_folder(&project.fonts_folder());
-    let editor = Editor::new(project.document().clone(), project.assets().clone());
+    let editor = Editor::new(project.document().clone(), project.assets().clone())
+        .with_project_folder(project.folder());
     let access = Headless(Arc::new(Mutex::new((editor, project))));
     serve_stdio(EditorTools::new(access)).map_err(|error| error.to_string())
 }

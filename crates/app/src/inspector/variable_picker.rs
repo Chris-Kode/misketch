@@ -95,6 +95,7 @@ impl VariablePicker {
                     layers: Targets::selection(),
                     property,
                     variable,
+                    library: None,
                 });
                 edits.commit(write, cx);
             }

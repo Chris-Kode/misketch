@@ -1745,6 +1745,7 @@ impl CanvasView {
             let _ = session.run(
                 InstanceCreate {
                     component,
+                    library: None,
                     parent,
                     index: None,
                     x: Some(origin.x),

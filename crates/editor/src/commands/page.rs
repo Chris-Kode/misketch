@@ -28,7 +28,7 @@ pub(super) fn register(registry: &mut Registry) {
 fn page_or_current(context: &Context, page: Option<NodeId>) -> Result<NodeId, CommandError> {
     let page = page.unwrap_or(context.actor().page);
     match context.document().node(page) {
-        Some(node) if node.kind == NodeKind::Page => Ok(page),
+        Some(node) if node.kind == NodeKind::Page && !node.library_page => Ok(page),
         _ => Err(CommandError::failed(format!(
             "{page} is not a page. List pages with page.list to get their ids."
         ))),
@@ -67,7 +67,7 @@ impl Command for PageCreate {
         let mut page = Node::new(NodeKind::Page);
         page.name = self
             .name
-            .unwrap_or_else(|| format!("Page {}", context.document().pages().len() + 1));
+            .unwrap_or_else(|| format!("Page {}", context.document().canvas_pages().len() + 1));
         let root = context.document().root();
         let id = context
             .edit(|edit| edit.append(page, root))
@@ -151,7 +151,7 @@ impl Command for PageDelete {
 
     fn run(self, context: &mut Context) -> Result<(), CommandError> {
         let page = page_or_current(context, self.page)?;
-        if context.document().pages().len() <= 1 {
+        if context.document().canvas_pages().len() <= 1 {
             return Err(CommandError::failed(
                 "This is the only page, and a file needs at least one. Add another page first.",
             ));
@@ -181,8 +181,19 @@ impl Command for PageMove {
 
     fn run(self, context: &mut Context) -> Result<(), CommandError> {
         let page = page_or_current(context, self.page)?;
-        let root = context.document().root();
-        context.edit(|edit| edit.move_to(page, root, self.index));
+        let document = context.document();
+        let root = document.root();
+        // `index` counts listed pages; the hidden library page is not one.
+        let mut order: Vec<NodeId> = document.pages().to_vec();
+        order.retain(|other| *other != page);
+        let index = document
+            .canvas_pages()
+            .into_iter()
+            .filter(|other| *other != page)
+            .nth(self.index)
+            .and_then(|before| order.iter().position(|other| *other == before))
+            .unwrap_or(usize::MAX);
+        context.edit(|edit| edit.move_to(page, root, index));
         Ok(())
     }
 }

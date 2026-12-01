@@ -168,8 +168,13 @@ impl Command for ComponentSetDescription {
 /// Places an instance of a component.
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 pub struct InstanceCreate {
-    /// The component (a variant for component sets) to place.
+    /// The component (a variant for component sets) to place. With
+    /// `library`, a component, variant or component set of that library
+    /// (from library.assets; a set places its first variant).
     pub component: NodeId,
+    /// A linked library (from library.list) whose component to place: it
+    /// is copied into this file first and follows the library's updates.
+    pub library: Option<misketch_core::LinkedLibraryId>,
     /// The frame, group, section or page to place it in. Defaults to the
     /// current page.
     pub parent: Option<NodeId>,
@@ -187,13 +192,18 @@ impl Command for InstanceCreate {
     type Output = CreatedLayer;
     const ID: &'static str = "instance.create";
     const LABEL: &'static str = "Create instance";
-    const DESCRIPTION: &'static str = "Places an instance of a component (which follows the component's changes) in a container, and selects it. Returns its id.";
+    const DESCRIPTION: &'static str = "Places an instance of a component (which follows the component's changes) in a container, and selects it. With `library`, places a linked library's component. Returns its id.";
     const CATEGORY: Category = Category::Component;
     const KIND: CommandKind = CommandKind::Edit;
 
     fn run(self, context: &mut Context) -> Result<CreatedLayer, CommandError> {
-        let main = component(context, self.component)?;
         let parent = container(context, self.parent)?;
+        let main = match self.library {
+            Some(library) => {
+                super::linked_library::import_component(context, library, self.component)?
+            }
+            None => component(context, self.component)?,
+        };
         let center = default_center(context, parent);
         let index = self.index.unwrap_or(usize::MAX);
         let id = context
@@ -395,7 +405,7 @@ impl Command for ComponentList {
     type Output = Value;
     const ID: &'static str = "component.list";
     const LABEL: &'static str = "List components";
-    const DESCRIPTION: &'static str = "Lists the file's main components, as the assets panel shows them. Returns each component's id, name, description, page, component set, variant properties and instance count.";
+    const DESCRIPTION: &'static str = "Lists the file's main components, as the assets panel shows them. Returns each component's id, name, description, page, component set, variant properties and instance count, and `library` for copies of a linked library's components (place those with instance.create).";
     const CATEGORY: Category = Category::Read;
     const KIND: CommandKind = CommandKind::Query;
 
@@ -429,6 +439,9 @@ impl Command for ComponentList {
                 let object = entry.as_object_mut()?;
                 if !node.description.is_empty() {
                     object.insert("description".into(), json!(node.description));
+                }
+                if let Some(key) = node.library_key {
+                    object.insert("library".into(), json!(key.library));
                 }
                 if let Some(set) = set {
                     object.insert("set".into(), json!(set));

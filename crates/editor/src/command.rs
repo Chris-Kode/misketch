@@ -481,6 +481,12 @@ impl<'a> Context<'a> {
     }
 
     /// The file's comments.
+    /// The project folder linked libraries' relative paths resolve
+    /// against, if the editor knows it.
+    pub(crate) fn project_folder(&self) -> Option<&std::path::Path> {
+        self.state.project_folder.as_deref()
+    }
+
     pub(crate) fn comments(&self) -> &crate::Comments {
         &self.state.comments
     }
