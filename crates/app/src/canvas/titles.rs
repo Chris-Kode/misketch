@@ -79,12 +79,13 @@ impl Cache {
 
 impl FrameTitles {
     /// Paints the titles of the top-level frames visible in `projection`,
-    /// skipping `hidden` (the title being renamed in place).
+    /// skipping `hidden` (the title being renamed in place, frames whose
+    /// title another actor's name tag covers).
     pub fn paint(
         &mut self,
         document: &Document,
         projection: &Projection,
-        hidden: Option<NodeId>,
+        hidden: &[NodeId],
         window: &mut Window,
         cx: &mut App,
     ) {
@@ -123,7 +124,7 @@ impl FrameTitles {
             let origin = point(corner.x, corner.y - font.line_height - metrics::SPACE_1);
             let rect = Bounds::new(origin, size(width, font.line_height));
             self.painted.push((frame, rect));
-            if Some(frame) == hidden {
+            if hidden.contains(&frame) {
                 continue;
             }
             let name: SharedString = node.name.clone().into();

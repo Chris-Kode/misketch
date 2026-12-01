@@ -55,7 +55,7 @@ impl PixelGrid {
             zoom: projection.zoom().to_bits(),
             phase: start as i64,
             width,
-            color: premultiplied_bgra(color),
+            color: bgra(color),
         };
         let image = match &self.row {
             Some((current, image)) if *current == key => image.clone(),
@@ -94,9 +94,10 @@ fn row_image(key: RowKey, spacing: f64, start: f64) -> RenderImage {
     RenderImage::new(vec![ImageFrame::new(buffer)])
 }
 
-fn premultiplied_bgra(color: Hsla) -> [u8; 4] {
+/// A color as straight-alpha BGRA, as GPUI's sprites take it.
+fn bgra(color: Hsla) -> [u8; 4] {
     let rgba: Rgba = color.into();
-    let channel = |value: f32| (value * rgba.a * 255.0).round() as u8;
+    let channel = |value: f32| (value * 255.0).round() as u8;
     [
         channel(rgba.b),
         channel(rgba.g),

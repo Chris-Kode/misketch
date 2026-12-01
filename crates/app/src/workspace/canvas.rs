@@ -22,15 +22,16 @@ use gpui::{
     EventEmitter, ExternalPaths, FocusHandle, Focusable, Hitbox, HitboxBehavior, IntoElement,
     KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent, Pixels, Point as ScreenPoint,
-    ScrollEvent, Subscription, UTF16Selection, Window, canvas, div, prelude::*,
+    ScrollEvent, Subscription, Task, UTF16Selection, Window, canvas, div, prelude::*,
 };
 use misketch_core::NodeId;
 use misketch_editor::commands::{
-    CommentCreate, CommentReply, CommentResolve, LayerRename, SelectionChildren, SelectionParent,
-    SelectionSet, ViewFollow, ViewSet,
+    CommentCreate, CommentReply, CommentResolve, InstanceCreate, LayerRename, SelectionChildren,
+    SelectionParent, SelectionSet, ViewFollow, ViewSet,
 };
 use misketch_editor::{CommentId, Targets};
 
+use super::assets::DraggedComponent;
 use crate::{
     actor::Actor,
     canvas::{
@@ -38,6 +39,7 @@ use crate::{
         grid::PixelGrid,
         import,
         overlay::Overlay,
+        picking::Picker,
         presence::Presence,
         rulers,
         selection_box::SelectionBox,
@@ -68,6 +70,25 @@ pub enum CanvasEvent {
     /// A creation tool finished its shape: the toolbar returns to move.
     ToolFinished,
 }
+
+/// The text selected while editing a text layer in place, in character
+/// indices (as `text.set_style` takes them). Emitted by the canvas as a
+/// [`TextSelectionChanged`] whenever it changes, so the inspector can style
+/// the selected range.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextSelection {
+    /// The text layer being edited.
+    pub layer: NodeId,
+    /// First selected character.
+    pub start: usize,
+    /// One past the last selected character; equal to `start` at a caret.
+    pub end: usize,
+}
+
+/// In-place text editing started, ended or moved its selection: the new
+/// selection, or `None` when editing ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextSelectionChanged(pub Option<TextSelection>);
 
 /// The canvas region's view. See the module documentation.
 pub struct CanvasView {
@@ -102,15 +123,20 @@ pub struct CanvasView {
     presence: Presence,
     list_hover: Option<NodeId>,
     renaming: Option<Renaming>,
+    /// The text selection last announced.
+    text_selection: Option<TextSelection>,
     /// The open comment popover.
     comment: Option<CommentPopover>,
     /// A popover to open on the next render, where a window is at hand.
     pending_comment: Option<CommentTarget>,
     stats: PaintStats,
+    /// Redraws when a finished run's outline or status is due to clear.
+    presence_timer: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl EventEmitter<CanvasEvent> for CanvasView {}
+impl EventEmitter<TextSelectionChanged> for CanvasView {}
 
 impl Focusable for CanvasView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -173,9 +199,11 @@ impl CanvasView {
             presence: Presence::default(),
             list_hover: None,
             renaming: None,
+            text_selection: None,
             comment: None,
             pending_comment: None,
             stats: PaintStats::default(),
+            presence_timer: None,
             _subscriptions: vec![subscription],
         };
         #[cfg(debug_assertions)]
@@ -241,11 +269,28 @@ impl CanvasView {
         Projection::new(page, self.current_view(), self.region, self.scale_factor)
     }
 
+    /// Redraws after `wait`, then again until no finished run's outline or
+    /// status is left to clear.
+    fn presence_timer(wait: Duration, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            let _ = this.update(cx, |this, cx| {
+                this.presence_timer = this
+                    .presence
+                    .next_change()
+                    .map(|wait| Self::presence_timer(wait, cx));
+                cx.notify();
+            });
+        })
+    }
+
     /// Picks up changes to your actor made by commands: page switches cut,
     /// viewport moves animate. Also follows other actors' cursors.
     fn follow_editor(&mut self, session: &Entity<Session>, cx: &mut Context<Self>) {
         let editor = session.read(cx).editor();
-        self.presence.update(editor, cx);
+        let wait = self.presence.update(editor, cx);
+        self.presence_timer = wait.map(|wait| Self::presence_timer(wait, cx));
+        let editor = session.read(cx).editor();
         let Some(you) = editor.actor(editor.you()) else {
             return;
         };
@@ -840,9 +885,19 @@ impl CanvasView {
             let editor = session.editor();
             let document = editor.document().clone();
             let overlay = self.overlay(&projection, cx);
-            let renamed = self.renaming.as_ref().map(|renaming| renaming.frame);
+            // Other actors' name tags sit where a selected frame's title is;
+            // the tag names the same thing, so the title steps aside.
+            let mut untitled: Vec<NodeId> = {
+                let editor = self.session.read(cx).editor();
+                editor
+                    .actors()
+                    .filter(|actor| actor.id != editor.you() && actor.page == self.page)
+                    .flat_map(|actor| actor.selection.iter().copied())
+                    .collect()
+            };
+            untitled.extend(self.renaming.as_ref().map(|renaming| renaming.frame));
             self.titles
-                .paint(&document, &projection, renamed, window, cx);
+                .paint(&document, &projection, &untitled, window, cx);
             if options.layout_grids {
                 rulers::paint_layout_grids(&document, &projection, self.titles.frames(), window);
             }
@@ -1001,6 +1056,11 @@ impl Render for CanvasView {
         if let Some(target) = self.pending_comment.take() {
             self.open_comment(target, window, cx);
         }
+        let selection = self.text_selection(cx);
+        if selection != self.text_selection {
+            self.text_selection = selection;
+            cx.emit(TextSelectionChanged(selection));
+        }
         let colors = *Theme::of(cx).colors();
         let entity = cx.entity();
         let projection = self.projection();
@@ -1055,6 +1115,10 @@ impl Render for CanvasView {
             .on_key_down(cx.listener(Self::key_down))
             .on_key_up(cx.listener(Self::key_up))
             .on_action(cx.listener(Self::command))
+            .on_drop(cx.listener(|this, dragged: &DraggedComponent, window, cx| {
+                let at = this.projection().to_page(window.mouse_position());
+                this.place_component(dragged.component, at, cx);
+            }))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 let at = this.projection().to_page(window.mouse_position());
                 import::drop_files(&this.session.clone(), paths.paths(), Some(at), cx);
@@ -1261,11 +1325,66 @@ fn range_to_utf16(text: &str, range: &Range<usize>) -> Range<usize> {
 }
 
 impl CanvasView {
+    /// Places an instance of `component` centered on `at` (page
+    /// coordinates), inside the frame there, and selects it.
+    fn place_component(
+        &mut self,
+        component: NodeId,
+        at: misketch_core::geometry::Point,
+        cx: &mut Context<Self>,
+    ) {
+        let (parent, origin) = {
+            let editor = self.session.read(cx).editor();
+            let document = editor.document();
+            let size = document
+                .node(component)
+                .map(|node| node.size)
+                .unwrap_or_default();
+            let page = self.page;
+            let target = Picker::new(document, page, &[], 0.0).drop_target(at, &[]);
+            let corner = misketch_core::geometry::Point::new(
+                (at.x - size.width / 2.0).round(),
+                (at.y - size.height / 2.0).round(),
+            );
+            let parent = (target != page).then_some(target);
+            let origin = parent.map_or(corner, |parent| document.page_to_local(parent, corner));
+            (parent, origin)
+        };
+        self.session.update(cx, |session, cx| {
+            let _ = session.run(
+                InstanceCreate {
+                    component,
+                    parent,
+                    index: None,
+                    x: Some(origin.x),
+                    y: Some(origin.y),
+                },
+                cx,
+            );
+        });
+    }
+
     /// The page point under the pointer, if the pointer is over the canvas.
     fn pointer_on_canvas(&self) -> Option<misketch_core::geometry::Point> {
         self.pointer
             .filter(|pointer| self.region.contains(&pointer.position))
             .map(|pointer| pointer.page)
+    }
+
+    /// The text selected while editing a text layer in place, if editing.
+    pub fn text_selection(&self, cx: &App) -> Option<TextSelection> {
+        let editing = self.editing.as_ref()?;
+        let text = editing.characters(self.session.read(cx).editor().document());
+        let range = editing.selection();
+        let characters = |offset: usize| {
+            text.get(..offset)
+                .map_or(0, |prefix| prefix.chars().count())
+        };
+        Some(TextSelection {
+            layer: editing.layer(),
+            start: characters(range.start),
+            end: characters(range.end),
+        })
     }
 
     /// Your view options (rulers, grids, pixel grid, …).
