@@ -1,0 +1,820 @@
+//! The project window (DESIGN.md §6): top bar, left panel (Layers above,
+//! History below), canvas, right panel (Inspector above, Thread below), the
+//! floating toolbar and the command bar.
+//!
+//! The workspace owns layout state (panel sizes, collapse, focus regions)
+//! and turns every control into a command id: host commands (panels, zoom,
+//! theme, command bar) run here, everything else goes to the
+//! [`CommandSource`]. The editor replaces the placeholder document by
+//! feeding the panels the same data types.
+
+mod canvas;
+mod dialogs;
+mod history;
+mod inspector;
+mod layers;
+mod thread;
+mod top_bar;
+
+use std::{rc::Rc, time::Instant};
+
+use gpui::{
+    App, Context, DismissEvent, Entity, FocusHandle, Focusable, IntoElement, Pixels, SharedString,
+    Subscription, Window, div, prelude::*, px, relative,
+};
+
+use self::{
+    canvas::{CanvasEvent, CanvasView},
+    history::{HistoryEvent, HistoryPanel},
+    inspector::{InspectorEvent, InspectorPanel},
+    layers::LayersPanel,
+    thread::{ThreadEvent, ThreadPanel},
+};
+use crate::{
+    actor::Actor,
+    app::{self, FocusNext, FocusPrevious},
+    command_bar::{CommandBar, CommandBarEvent},
+    commands,
+    components::{ButtonKind, Dialog, Menu, MenuSlot, PanelSection, Splitter},
+    keymap::{self, RunCommand},
+    menu_bar,
+    placeholder::{self, PlaceholderCanvas, PlaceholderCommands},
+    seams::{CommandInfo, CommandSource, Layer, LayerAction},
+    theme::{AppearancePreference, Theme, ThemeStyled, metrics, motion},
+    toolbar::{Tool, Toolbar},
+    window_state,
+};
+
+/// Binds the workspace's own keys (layer navigation). Call once at startup.
+pub fn bind_keys(cx: &mut App) {
+    layers::bind_keys(cx);
+}
+
+/// Opens a project window for `project` with placeholder data.
+pub fn open(project: SharedString, cx: &mut App) {
+    let bounds = window_state::restore(
+        gpui::size(
+            metrics::WINDOW_DEFAULT_WIDTH,
+            metrics::WINDOW_DEFAULT_HEIGHT,
+        ),
+        cx,
+    );
+    let options = app::window_options(&project, bounds);
+    cx.open_window(options, move |window, cx| {
+        Theme::follow_system(window, cx);
+        cx.new(|cx| Workspace::new(project, window, cx))
+    })
+    .expect("the project window should open");
+}
+
+const ZOOM_STEPS: [f32; 11] = [0.1, 0.25, 0.5, 0.75, 1., 1.5, 2., 4., 8., 16., 32.];
+
+/// The keyboard regions `F6` cycles through, in order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Region {
+    Layers,
+    History,
+    Canvas,
+    Inspector,
+    Thread,
+}
+
+impl Region {
+    const ALL: [Region; 5] = [
+        Region::Layers,
+        Region::History,
+        Region::Canvas,
+        Region::Inspector,
+        Region::Thread,
+    ];
+
+    fn in_panel(self) -> bool {
+        self != Region::Canvas
+    }
+}
+
+/// Collapsing or expanding the side panels over `--duration-2`.
+#[derive(Clone, Copy)]
+struct PanelTransition {
+    started: Instant,
+    showing: bool,
+}
+
+/// The project window's root view.
+pub struct Workspace {
+    focus_handle: FocusHandle,
+    project: SharedString,
+    pages: Vec<SharedString>,
+    page: usize,
+    tool: Tool,
+    remembered_tools: Vec<Tool>,
+    panels_visible: bool,
+    transition: Option<PanelTransition>,
+    left_width: Pixels,
+    layers_share: f32,
+    layers: Entity<LayersPanel>,
+    history: Entity<HistoryPanel>,
+    inspector: Entity<InspectorPanel>,
+    thread: Entity<ThreadPanel>,
+    canvas: Entity<CanvasView>,
+    command_bar: Option<(Entity<CommandBar>, Subscription)>,
+    dialog: Option<(Entity<Dialog>, Subscription)>,
+    page_menu: MenuSlot,
+    zoom_menu: MenuSlot,
+    tool_menu: MenuSlot,
+    source: Rc<dyn CommandSource>,
+    keyboard_region: Option<Region>,
+    document: Vec<Layer>,
+    actors: Vec<Actor>,
+}
+
+impl Focusable for Workspace {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl Workspace {
+    /// A workspace for `project`, showing placeholder data until the editor
+    /// is wired in.
+    pub fn new(project: SharedString, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let source: Rc<dyn CommandSource> = Rc::new(PlaceholderCommands);
+        let layers = cx.new(LayersPanel::new);
+        cx.subscribe_in(
+            &layers,
+            window,
+            |this, _, action: &LayerAction, window, cx| {
+                this.apply_layer_action(action.clone(), window, cx)
+            },
+        )
+        .detach();
+        let history = cx.new(HistoryPanel::new);
+        cx.subscribe_in(
+            &history,
+            window,
+            |this, _, event: &HistoryEvent, window, cx| {
+                let HistoryEvent::RevertRun(run) = event;
+                this.run_command(&format!("history.revert_run:{run}"), window, cx)
+            },
+        )
+        .detach();
+        let inspector = cx.new(InspectorPanel::new);
+        cx.subscribe_in(
+            &inspector,
+            window,
+            |this, _, event: &InspectorEvent, window, cx| match event {
+                InspectorEvent::Command(id) => this.run_command(id, window, cx),
+                InspectorEvent::Field { property, event } => {
+                    eprintln!("misketch: field {property} {event:?} (no editor yet)")
+                }
+            },
+        )
+        .detach();
+        let thread = cx.new(|cx| ThreadPanel::new(window, cx));
+        cx.subscribe_in(
+            &thread,
+            window,
+            |this, _, event: &ThreadEvent, window, cx| match event {
+                ThreadEvent::Send(text) => this.source.ask_agent(text, window, cx),
+                ThreadEvent::ViewChanges(_) => this.focus_region(Region::History, window, cx),
+            },
+        )
+        .detach();
+        let canvas = cx.new(|cx| CanvasView::new(Rc::new(PlaceholderCanvas), cx));
+        cx.subscribe(&canvas, |_, _, _: &CanvasEvent, cx| cx.notify())
+            .detach();
+
+        let document = placeholder::layers();
+        layers.update(cx, |panel, cx| {
+            panel.set_layers(document.clone(), cx);
+            for id in placeholder::expanded_layers() {
+                panel.expand(id, cx);
+            }
+        });
+        history.update(cx, |panel, cx| panel.set_items(placeholder::history(), cx));
+        inspector.update(cx, |panel, cx| {
+            panel.set_sections(placeholder::inspector(), window, cx)
+        });
+        thread.update(cx, |panel, cx| {
+            panel.set_messages(placeholder::thread(), cx)
+        });
+        canvas.update(cx, |canvas, cx| {
+            canvas.set_presence(placeholder::presence(), cx)
+        });
+
+        commands::bind_shortcuts(source.commands(cx), cx);
+        let all: Vec<CommandInfo> = commands::host_commands()
+            .chain(source.commands(cx))
+            .collect();
+        menu_bar::install(&all, cx);
+        cx.observe_window_bounds(window, |_, window, _| window_state::remember(window))
+            .detach();
+        let focus_handle = cx.focus_handle();
+        window.focus(&canvas.focus_handle(cx), cx);
+        Self {
+            focus_handle,
+            project,
+            pages: placeholder::pages(),
+            page: 0,
+            tool: Tool::Move,
+            remembered_tools: Vec::new(),
+            panels_visible: true,
+            transition: None,
+            left_width: metrics::LEFT_PANEL_WIDTH,
+            layers_share: 0.62,
+            layers,
+            history,
+            inspector,
+            thread,
+            canvas,
+            command_bar: None,
+            dialog: None,
+            page_menu: MenuSlot::default(),
+            zoom_menu: MenuSlot::default(),
+            tool_menu: MenuSlot::default(),
+            source,
+            keyboard_region: None,
+            document,
+            actors: placeholder::actors(),
+        }
+    }
+
+    /// Runs a command by id: host commands here, the rest through the
+    /// command source.
+    fn run_command(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(tool) = Tool::from_command(id) {
+            self.select_tool(tool, cx);
+            return;
+        }
+        if commands::is_app_command(id) {
+            let id = id.to_string();
+            cx.defer(move |cx| commands::run_app_command(&id, cx));
+            return;
+        }
+        if commands::run_window_command(id, window, cx) {
+            return;
+        }
+        match id {
+            "app.preferences" => self.open_preferences(window, cx),
+            "app.about" => self.open_about(window, cx),
+            "help.shortcuts" => self.open_shortcuts(window, cx),
+            "view.command_bar" => self.open_command_bar(window, cx),
+            "view.toggle_panels" => self.toggle_panels(window, cx),
+            "view.next_region" => self.cycle_region(1, window, cx),
+            "view.previous_region" => self.cycle_region(-1, window, cx),
+            "view.zoom_in" => self.step_zoom(1, cx),
+            "view.zoom_out" => self.step_zoom(-1, cx),
+            "view.zoom_reset" => self.set_zoom(1., cx),
+            "view.zoom_fit" => self.canvas.update(cx, |canvas, cx| canvas.reset_view(cx)),
+            "view.stop_following" if self.canvas.read(cx).is_following() => {
+                self.canvas.update(cx, |canvas, cx| canvas.follow(None, cx))
+            }
+            "view.stop_following" => {}
+            "view.theme_system" => Theme::set_preference(AppearancePreference::System, cx),
+            "view.theme_light" => Theme::set_preference(AppearancePreference::Light, cx),
+            "view.theme_dark" => Theme::set_preference(AppearancePreference::Dark, cx),
+            "view.share" => self.open_share_dialog(window, cx),
+            _ => self.source.run(id, window, cx),
+        }
+    }
+
+    fn on_run_command(&mut self, action: &RunCommand, window: &mut Window, cx: &mut Context<Self>) {
+        if commands::is_app_command(&action.id) {
+            cx.propagate();
+            return;
+        }
+        self.run_command(&action.id, window, cx);
+    }
+
+    fn all_commands(&self, cx: &App) -> Vec<CommandInfo> {
+        // The editor's commands first: they are what the command bar is for.
+        self.source
+            .commands(cx)
+            .into_iter()
+            .chain(commands::host_commands())
+            .collect()
+    }
+
+    fn select_tool(&mut self, tool: Tool, cx: &mut Context<Self>) {
+        self.remembered_tools
+            .retain(|remembered| remembered.name() != tool.name());
+        self.remembered_tools.push(self.tool);
+        self.tool = tool;
+        cx.notify();
+    }
+
+    fn zoom(&self, cx: &App) -> f32 {
+        self.canvas.read(cx).viewport().zoom
+    }
+
+    fn set_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
+        self.canvas
+            .update(cx, |canvas, cx| canvas.zoom_to(zoom, cx));
+    }
+
+    fn step_zoom(&mut self, direction: isize, cx: &mut Context<Self>) {
+        let current = self.zoom(cx);
+        let next = if direction > 0 {
+            ZOOM_STEPS
+                .iter()
+                .copied()
+                .find(|step| *step > current + f32::EPSILON)
+        } else {
+            ZOOM_STEPS
+                .iter()
+                .rev()
+                .copied()
+                .find(|step| *step < current - f32::EPSILON)
+        };
+        if let Some(zoom) = next {
+            self.set_zoom(zoom, cx);
+        }
+    }
+
+    fn zoom_label(&self, cx: &App) -> SharedString {
+        format!("{}%", (self.zoom(cx) * 100.).round()).into()
+    }
+
+    fn toggle_panels(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.panels_visible = !self.panels_visible;
+        self.transition = Some(PanelTransition {
+            started: Instant::now(),
+            showing: self.panels_visible,
+        });
+        if !self.panels_visible
+            && self
+                .focused_region(window, cx)
+                .is_some_and(Region::in_panel)
+        {
+            self.focus_region(Region::Canvas, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// How open the side panels are, from 0 (hidden) to 1 (shown).
+    fn panel_openness(&mut self, window: &mut Window, cx: &App) -> f32 {
+        let Some(transition) = self.transition else {
+            return if self.panels_visible { 1. } else { 0. };
+        };
+        let duration = Theme::of(cx).duration(motion::DURATION_2);
+        let progress = if duration.is_zero() {
+            1.
+        } else {
+            transition.started.elapsed().as_secs_f32() / duration.as_secs_f32()
+        };
+        if progress >= 1. {
+            self.transition = None;
+            return if self.panels_visible { 1. } else { 0. };
+        }
+        window.request_animation_frame();
+        let eased = motion::ease(progress);
+        if transition.showing {
+            eased
+        } else {
+            1. - eased
+        }
+    }
+
+    fn region_handle(&self, region: Region, cx: &App) -> FocusHandle {
+        match region {
+            Region::Layers => self.layers.focus_handle(cx),
+            Region::History => self.history.focus_handle(cx),
+            Region::Canvas => self.canvas.focus_handle(cx),
+            Region::Inspector => self.inspector.focus_handle(cx),
+            Region::Thread => self.thread.focus_handle(cx),
+        }
+    }
+
+    fn focused_region(&self, window: &Window, cx: &App) -> Option<Region> {
+        Region::ALL
+            .into_iter()
+            .find(|region| self.region_handle(*region, cx).contains_focused(window, cx))
+    }
+
+    fn focus_region(&self, region: Region, window: &mut Window, cx: &mut App) {
+        let handle = self.region_handle(region, cx);
+        window.focus(&handle, cx);
+    }
+
+    fn cycle_region(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let available: Vec<Region> = Region::ALL
+            .into_iter()
+            .filter(|region| self.panels_visible || !region.in_panel())
+            .collect();
+        let current = self
+            .focused_region(window, cx)
+            .and_then(|region| available.iter().position(|candidate| *candidate == region));
+        let next = match current {
+            Some(index) => (index as isize + step).rem_euclid(available.len() as isize) as usize,
+            None => 0,
+        };
+        self.focus_region(available[next], window, cx);
+        self.keyboard_region = Some(available[next]);
+        cx.notify();
+    }
+
+    fn open_command_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.command_bar.is_some() {
+            return;
+        }
+        let mut commands = self.all_commands(cx);
+        commands.retain(|command| command.id != "view.command_bar");
+        let source: Rc<dyn CommandSource> = Rc::new(CommandsWithHost { commands });
+        let restore = window.focused(cx);
+        let bar = cx.new(|cx| CommandBar::new(source, window, cx));
+        let subscription = cx.subscribe_in(&bar, window, move |this, _, event, window, cx| {
+            this.command_bar = None;
+            if let Some(focus) = restore.as_ref() {
+                window.focus(focus, cx);
+            }
+            match event {
+                CommandBarEvent::Run(id) => this.run_command(id, window, cx),
+                CommandBarEvent::Ask(request) => this.source.ask_agent(request, window, cx),
+                CommandBarEvent::Dismissed => {}
+            }
+            cx.notify();
+        });
+        let focus = bar.focus_handle(cx);
+        window.focus(&focus, cx);
+        self.command_bar = Some((bar, subscription));
+        cx.notify();
+    }
+
+    fn open_dialog(&mut self, dialog: Entity<Dialog>, window: &mut Window, cx: &mut Context<Self>) {
+        let restore = window.focused(cx);
+        let subscription = cx.subscribe_in(
+            &dialog,
+            window,
+            move |this, _, _: &DismissEvent, window, cx| {
+                this.dialog = None;
+                if let Some(focus) = restore.as_ref() {
+                    window.focus(focus, cx);
+                }
+                cx.notify();
+            },
+        );
+        dialog.update(cx, |dialog, cx| dialog.focus(window, cx));
+        self.dialog = Some((dialog, subscription));
+        cx.notify();
+    }
+
+    fn open_share_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let people = cx.new(|cx| top_bar::ShareList::new(self.actors.clone(), cx));
+        let dialog = cx.new(|cx| {
+            Dialog::new(format!("Share {}", self.project), cx)
+                .body("Everyone in this file, the agent included, has a role.")
+                .content(people)
+                .action("Done", ButtonKind::Primary, |_, _| {}, cx)
+        });
+        self.open_dialog(dialog, window, cx);
+    }
+
+    fn apply_layer_action(&mut self, action: LayerAction, _: &mut Window, cx: &mut Context<Self>) {
+        fn visit(layers: &mut [Layer], f: &mut impl FnMut(&mut Layer)) {
+            for layer in layers {
+                f(layer);
+                visit(&mut layer.children, f);
+            }
+        }
+        match &action {
+            LayerAction::Select { id, extend } => visit(&mut self.document, &mut |layer| {
+                if layer.id == *id {
+                    layer.selected = !(*extend && layer.selected);
+                } else if !extend {
+                    layer.selected = false;
+                }
+            }),
+            LayerAction::Rename { id, name } => visit(&mut self.document, &mut |layer| {
+                if layer.id == *id {
+                    layer.name = name.clone();
+                }
+            }),
+            LayerAction::ToggleVisible(id) => visit(&mut self.document, &mut |layer| {
+                if layer.id == *id {
+                    layer.visible = !layer.visible;
+                }
+            }),
+            LayerAction::ToggleLocked(id) => visit(&mut self.document, &mut |layer| {
+                if layer.id == *id {
+                    layer.locked = !layer.locked;
+                }
+            }),
+        }
+        let document = self.document.clone();
+        self.layers
+            .update(cx, |panel, cx| panel.set_layers(document, cx));
+    }
+
+    fn open_tool_variants(&mut self, tool: Tool, window: &mut Window, cx: &mut Context<Self>) {
+        let variants: Vec<Tool> = Tool::ALL
+            .into_iter()
+            .filter(|candidate| candidate.shares_slot_with(tool))
+            .collect();
+        if variants.len() < 2 {
+            return;
+        }
+        let entity = cx.entity();
+        let active = self.tool;
+        let menu = Menu::build(window, cx, move |mut menu| {
+            for variant in &variants {
+                let entity = entity.clone();
+                let variant = *variant;
+                menu = menu
+                    .item(variant.name(), move |_, cx| {
+                        entity.update(cx, |workspace, cx| workspace.select_tool(variant, cx))
+                    })
+                    .icon(variant.icon())
+                    .checked(variant == active);
+                if let Some(keys) = variant.shortcut() {
+                    menu = menu.shortcut(keys);
+                }
+            }
+            menu
+        });
+        let position = window.mouse_position();
+        self.tool_menu.open(
+            menu,
+            Some(position),
+            window,
+            cx,
+            |workspace: &mut Workspace| &mut workspace.tool_menu,
+        );
+    }
+
+    fn render_left_panel(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = *Theme::of(cx).colors();
+        let share = self.layers_share;
+        div()
+            .flex()
+            .flex_col()
+            .w(self.left_width)
+            .h_full()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .h(relative(share))
+                    .min_h(metrics::ROW_HEIGHT * 3.)
+                    .relative()
+                    .child(PanelSection::new("Layers").first().flush())
+                    .child(div().flex_1().min_h_0().child(self.layers.clone()))
+                    .children(self.render_region_ring(Region::Layers, window, cx)),
+            )
+            .child(Splitter::horizontal("layers-history").on_drag(cx.listener(
+                |this, y: &Pixels, window, cx| {
+                    let top = metrics::TOP_BAR_HEIGHT;
+                    let height = window.viewport_size().height - top;
+                    this.layers_share = ((*y - top) / height).clamp(0.2, 0.85);
+                    cx.notify();
+                },
+            )))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .relative()
+                    .flex_1()
+                    .min_h(metrics::ROW_HEIGHT * 3.)
+                    .child(
+                        PanelSection::new("History")
+                            .first()
+                            .flush()
+                            .action(
+                                crate::components::IconButton::new(
+                                    "undo",
+                                    crate::icons::Icon::Undo,
+                                    "Undo",
+                                )
+                                .shortcut("cmd-z")
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        this.run_command("history.undo", window, cx)
+                                    },
+                                )),
+                            )
+                            .action(
+                                crate::components::IconButton::new(
+                                    "redo",
+                                    crate::icons::Icon::Redo,
+                                    "Redo",
+                                )
+                                .shortcut("cmd-shift-z")
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        this.run_command("history.redo", window, cx)
+                                    },
+                                )),
+                            ),
+                    )
+                    .child(div().flex_1().min_h_0().child(self.history.clone()))
+                    .children(self.render_region_ring(Region::History, window, cx)),
+            )
+            .bg(colors.surface)
+    }
+
+    fn render_right_panel(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = *Theme::of(cx).colors();
+        div()
+            .flex()
+            .flex_col()
+            .w(metrics::RIGHT_PANEL_WIDTH)
+            .h_full()
+            .bg(colors.surface)
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.inspector.clone())
+                    .children(self.render_region_ring(Region::Inspector, window, cx)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .h(relative(0.42))
+                    .border_t(metrics::HAIRLINE)
+                    .border_color(colors.rule)
+                    .relative()
+                    .child(PanelSection::new("Thread").first().flush())
+                    .child(div().flex_1().min_h_0().child(self.thread.clone()))
+                    .children(self.render_region_ring(Region::Thread, window, cx)),
+            )
+    }
+
+    fn render_region_ring(
+        &self,
+        region: Region,
+        window: &Window,
+        cx: &App,
+    ) -> Option<impl IntoElement> {
+        let handle = self.region_handle(region, cx);
+        // Only a region reached with F6 shows the ring, until the pointer is
+        // used or focus moves elsewhere.
+        if self.keyboard_region != Some(region) || !handle.is_focused(window) {
+            return None;
+        }
+        let colors = Theme::of(cx).colors();
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .border(metrics::HAIRLINE)
+                .border_color(colors.accent)
+                .child(
+                    div()
+                        .size_full()
+                        .border(metrics::FOCUS_RING)
+                        .border_color(colors.accent_wash),
+                ),
+        )
+    }
+}
+
+/// The command bar's view of every command: host commands first, then the
+/// source's. Running is routed back through the workspace by the bar's
+/// events, so this source only lists.
+struct CommandsWithHost {
+    commands: Vec<CommandInfo>,
+}
+
+impl CommandSource for CommandsWithHost {
+    fn commands(&self, _: &App) -> Vec<CommandInfo> {
+        self.commands.clone()
+    }
+
+    fn run(&self, _: &str, _: &mut Window, _: &mut App) {}
+
+    fn ask_agent(&self, _: &str, _: &mut Window, _: &mut App) {}
+}
+
+impl Render for Workspace {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = *Theme::of(cx).colors();
+        let openness = self.panel_openness(window, cx);
+        let overlay = window.viewport_size().width < metrics::OVERLAY_BREAKPOINT;
+        let left_width = self.left_width * openness;
+        let right_width = metrics::RIGHT_PANEL_WIDTH * openness;
+
+        let left = div()
+            .relative()
+            .flex_none()
+            .h_full()
+            .w(left_width)
+            .overflow_hidden()
+            .child(self.render_left_panel(window, cx));
+        let left_edge =
+            Splitter::vertical("left-edge").on_drag(cx.listener(|this, x: &Pixels, _, cx| {
+                this.left_width = (*x).clamp(metrics::LEFT_PANEL_MIN, metrics::LEFT_PANEL_MAX);
+                cx.notify();
+            }));
+        let right = div()
+            .flex()
+            .flex_none()
+            .h_full()
+            .w(right_width
+                + if openness > 0. {
+                    metrics::HAIRLINE
+                } else {
+                    px(0.)
+                })
+            .overflow_hidden()
+            .when(openness > 0., |this| {
+                this.child(
+                    div()
+                        .flex_none()
+                        .w(metrics::HAIRLINE)
+                        .h_full()
+                        .bg(colors.rule),
+                )
+            })
+            .child(
+                div()
+                    .relative()
+                    .h_full()
+                    .child(self.render_right_panel(window, cx)),
+            );
+
+        let toolbar = Toolbar::new(self.tool, self.remembered_tools.clone())
+            .on_select(cx.listener(|this, tool: &Tool, _, cx| this.select_tool(*tool, cx)))
+            .on_variants(cx.listener(|this, tool: &Tool, window, cx| {
+                this.open_tool_variants(*tool, window, cx)
+            }));
+        let canvas_region = div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .child(self.canvas.clone())
+            .children(self.render_region_ring(Region::Canvas, window, cx))
+            .child(
+                div()
+                    .absolute()
+                    .bottom(metrics::SPACE_4)
+                    .left_0()
+                    // Over a narrow window the right panel covers part of the
+                    // canvas; center on what stays visible.
+                    .right(if overlay { right_width } else { px(0.) })
+                    .flex()
+                    .justify_center()
+                    .child(toolbar),
+            );
+
+        let body = div()
+            .relative()
+            .flex()
+            .flex_1()
+            .min_h_0()
+            .child(left)
+            .when(openness > 0., |this| this.child(left_edge))
+            .child(canvas_region)
+            .map(|this| {
+                if overlay {
+                    this.child(div().absolute().top_0().right_0().bottom_0().child(right))
+                } else {
+                    this.child(right)
+                }
+            });
+
+        div()
+            .id("workspace")
+            .key_context(keymap::ROOT_CONTEXT)
+            .track_focus(&self.focus_handle)
+            .on_action(cx.listener(Self::on_run_command))
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.keyboard_region = None))
+            .on_action(cx.listener(|_, _: &FocusNext, window, cx| window.focus_next(cx)))
+            .on_action(cx.listener(|_, _: &FocusPrevious, window, cx| window.focus_prev(cx)))
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(colors.surface)
+            .text_color(colors.text)
+            .docked(Theme::of(cx))
+            .child(self.render_top_bar(window, cx))
+            .child(body)
+            .children(self.command_bar.as_ref().map(|(bar, _)| {
+                let bar = bar.clone();
+                div()
+                    .absolute()
+                    .top(metrics::SPACE_7)
+                    .left_0()
+                    .right_0()
+                    .flex()
+                    .justify_center()
+                    .child(div().child(bar).on_mouse_down_out(cx.listener(
+                        |this, _, window, cx| {
+                            if this.command_bar.take().is_some() {
+                                window.focus(&this.canvas.focus_handle(cx), cx);
+                                cx.notify();
+                            }
+                        },
+                    )))
+            }))
+            .children(
+                self.tool_menu
+                    .render(cx, |workspace: &mut Workspace| &mut workspace.tool_menu),
+            )
+            .children(self.dialog.as_ref().map(|(dialog, _)| dialog.clone()))
+    }
+}

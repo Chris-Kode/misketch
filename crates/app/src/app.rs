@@ -1,0 +1,75 @@
+//! Application setup shared by every window: assets, fonts, theme, key
+//! bindings and the platform window chrome.
+
+use gpui::{
+    App, KeyBinding, Pixels, Point, TitlebarOptions, WindowBounds, WindowOptions, actions, point,
+    px,
+};
+
+use crate::{
+    assets::Assets,
+    commands,
+    components::{dialog, field, popover, text_input::TextInput},
+    menu_bar,
+    theme::{Theme, metrics},
+};
+
+actions!(misketch, [FocusNext, FocusPrevious]);
+
+/// Prepares the application: fonts, theme, key bindings, host commands and
+/// the menu bar. Call once, first thing inside `Application::run`.
+pub fn init(cx: &mut App) {
+    Assets::load_fonts(cx);
+    Theme::init(cx);
+    TextInput::bind_keys(cx);
+    field::bind_keys(cx);
+    popover::bind_keys(cx);
+    dialog::bind_keys(cx);
+    cx.bind_keys([
+        KeyBinding::new("tab", FocusNext, None),
+        KeyBinding::new("shift-tab", FocusPrevious, None),
+    ]);
+    commands::init(cx);
+    let host: Vec<_> = commands::host_commands().collect();
+    menu_bar::install(&host, cx);
+}
+
+/// Where the macOS traffic lights sit: panel padding from the left edge,
+/// centered vertically in the top bar.
+fn traffic_lights() -> Point<Pixels> {
+    point(
+        metrics::PANEL_PADDING,
+        (metrics::TOP_BAR_HEIGHT - metrics::TRAFFIC_LIGHT) / 2.,
+    )
+}
+
+/// Room the top bar leaves at its left for the traffic lights on macOS; none
+/// elsewhere, where the platform draws its own title bar.
+pub fn title_bar_inset() -> Pixels {
+    if cfg!(target_os = "macos") {
+        metrics::SPACE_7 + metrics::SPACE_5
+    } else {
+        px(0.)
+    }
+}
+
+/// Window options for a top-level window opening at `bounds` (see
+/// [`crate::window_state`]): on macOS the title bar is transparent with the
+/// traffic lights inside the top bar; on Linux the platform's own
+/// decorations frame the window.
+pub fn window_options(title: &str, bounds: WindowBounds) -> WindowOptions {
+    WindowOptions {
+        window_bounds: Some(bounds),
+        window_min_size: Some(gpui::size(
+            metrics::WINDOW_MIN_WIDTH,
+            metrics::WINDOW_MIN_HEIGHT,
+        )),
+        titlebar: Some(TitlebarOptions {
+            title: Some(title.to_string().into()),
+            appears_transparent: cfg!(target_os = "macos"),
+            traffic_light_position: cfg!(target_os = "macos").then(traffic_lights),
+        }),
+        app_id: Some("misketch".into()),
+        ..Default::default()
+    }
+}

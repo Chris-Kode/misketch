@@ -1,27 +1,59 @@
 //! The misketch desktop client.
+//!
+//! `misketch` opens the start screen; `misketch <project>` opens a project
+//! window; `misketch --gallery` opens the design-system gallery.
 
-use gpui::{
-    App, Bounds, Context, Window, WindowBounds, WindowOptions, div, prelude::*, px, rgb, size,
-};
+mod actor;
+mod app;
+mod assets;
+mod command_bar;
+mod commands;
+mod components;
+mod fuzzy;
+mod gallery;
+mod icons;
+mod keymap;
+mod menu_bar;
+mod placeholder;
+mod seams;
+mod start_screen;
+mod theme;
+mod toolbar;
+mod window_state;
+mod workspace;
 
-struct Workspace;
+use gpui::App;
 
-impl Render for Workspace {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().bg(rgb(0xECEBE6))
-    }
-}
+use crate::assets::Assets;
 
 fn main() {
-    gpui_platform::application().run(|cx: &mut App| {
-        let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(960.), px(600.))),
-            ..Default::default()
-        };
-        cx.open_window(options, |_, cx| cx.new(|_| Workspace))
-            .expect("the main window should open");
-        cx.activate(true);
-    });
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let gallery = arguments.iter().any(|argument| argument == "--gallery");
+    let project = arguments
+        .iter()
+        .find(|argument| !argument.starts_with("--"))
+        .map(|path| project_name(path));
+    gpui_platform::application()
+        .with_assets(Assets)
+        .run(move |cx: &mut App| {
+            app::init(cx);
+            command_bar::bind_keys(cx);
+            workspace::bind_keys(cx);
+            if gallery {
+                gallery::open(cx);
+            } else if let Some(project) = project.clone() {
+                workspace::open(project.into(), cx);
+            } else {
+                start_screen::open(placeholder::recent_projects(), cx);
+            }
+            cx.activate(true);
+        });
+}
+
+/// The display name of the project at `path`: its folder name.
+pub(crate) fn project_name(path: &str) -> String {
+    std::path::Path::new(path)
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.to_string())
 }
