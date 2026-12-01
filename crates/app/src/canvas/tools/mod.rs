@@ -6,6 +6,7 @@
 //! changes. Adding a tool (pen, pencil, comment) is adding a file here that
 //! implements [`Tool`] and a line in [`for_toolbar`].
 
+mod comment;
 mod create;
 mod hand;
 mod move_tool;
@@ -19,6 +20,7 @@ use misketch_core::geometry::Point;
 use misketch_core::{Document, NodeId};
 use misketch_editor::{Command, Editor};
 
+pub use self::comment::CommentTool;
 pub use self::create::ShapeTool;
 pub use self::hand::HandTool;
 pub use self::move_tool::{MoveTool, number};
@@ -26,6 +28,7 @@ pub use self::pen::PenTool;
 pub use self::pencil::PencilTool;
 pub use self::text::{TextEditing, TextTool, is_text};
 pub use self::vector_edit::VectorEditing;
+use super::comments::CommentTarget;
 use super::overlay::Overlay;
 use super::viewport::{Projection, View};
 use crate::session::Session;
@@ -55,6 +58,8 @@ pub struct Requests {
     pub edit_vector: Option<NodeId>,
     /// Stop editing text or points.
     pub stop_editing: bool,
+    /// Open the comment popover on a draft or a thread.
+    pub comment: Option<CommentTarget>,
     /// Move the view (the hand tool).
     pub view: Option<View>,
 }
@@ -158,6 +163,11 @@ impl<'a> ToolContext<'a> {
         self.requests.edit_vector = Some(layer);
     }
 
+    /// Opens the comment popover once this event is handled.
+    pub fn open_comment(&mut self, target: CommentTarget) {
+        self.requests.comment = Some(target);
+    }
+
     /// Ends text or point editing once this event is handled.
     pub fn stop_editing(&mut self) {
         self.requests.stop_editing = true;
@@ -255,8 +265,8 @@ pub fn command_held(modifiers: &Modifiers) -> bool {
     }
 }
 
-/// The tool behind a toolbar choice. Tools that are not built yet (comment,
-/// scale) fall back to the move tool.
+/// The tool behind a toolbar choice. The scale tool is not built yet and
+/// falls back to the move tool.
 pub fn for_toolbar(kind: ToolKind) -> Box<dyn Tool> {
     match kind {
         ToolKind::Frame
@@ -271,6 +281,7 @@ pub fn for_toolbar(kind: ToolKind) -> Box<dyn Tool> {
         ToolKind::Hand => Box::new(HandTool::default()),
         ToolKind::Pen => Box::new(PenTool::default()),
         ToolKind::Pencil => Box::new(PencilTool::default()),
-        ToolKind::Move | ToolKind::Scale | ToolKind::Comment => Box::new(MoveTool::default()),
+        ToolKind::Comment => Box::new(CommentTool),
+        ToolKind::Move | ToolKind::Scale => Box::new(MoveTool::default()),
     }
 }
