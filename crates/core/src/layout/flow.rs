@@ -332,19 +332,48 @@ impl Solver<'_, '_> {
 
     /// Distance from the top of an entry to its first text baseline; the
     /// bottom of its box when it has none.
-    fn baseline(&self, entry: &Entry) -> f64 {
-        let bottom = entry.outset[1][0] + entry.size[1];
-        let Some(node) = self.node(entry.id) else {
-            return bottom;
-        };
-        if node.kind != NodeKind::Text || orientation(node.transform) != Orientation::Upright {
-            return bottom;
-        }
+    fn baseline(&mut self, entry: &Entry) -> f64 {
+        let top = entry.outset[1][0];
         let size = Size::new(entry.size[0], entry.size[1]);
-        text::layout(&node.text, size)
-            .lines
-            .first()
-            .map_or(bottom, |line| entry.outset[1][0] + line.baseline)
+        let upright = self
+            .node(entry.id)
+            .is_some_and(|node| orientation(node.transform) == Orientation::Upright);
+        let baseline = if upright {
+            self.first_baseline(entry.id, size)
+        } else {
+            None
+        };
+        top + baseline.unwrap_or(entry.size[1])
+    }
+
+    /// The first baseline of node `id` laid out at `size`, from its top: a
+    /// text's first line, or for an auto layout container the first
+    /// baseline of the first child in its flow that has one (as Figma
+    /// aligns nested auto layout by the first text inside).
+    fn first_baseline(&mut self, id: NodeId, size: Size) -> Option<f64> {
+        let node = self.node(id)?;
+        if node.kind == NodeKind::Text {
+            return text::layout(&node.text, size)
+                .lines
+                .first()
+                .map(|line| line.baseline);
+        }
+        if !flows(node) {
+            return None;
+        }
+        let arrangement = self.arrange(id, [Extent::Fixed(size.width), Extent::Fixed(size.height)]);
+        arrangement
+            .placements
+            .into_iter()
+            .find_map(|(child, rect)| {
+                let upright = self
+                    .node(child)
+                    .is_some_and(|node| orientation(node.transform) == Orientation::Upright);
+                if !upright {
+                    return None;
+                }
+                Some(rect.y0 + self.first_baseline(child, rect.size())?)
+            })
     }
 
     /// The children of container `id` that take part in its flow.

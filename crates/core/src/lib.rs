@@ -11,6 +11,7 @@
 mod assets;
 mod bounds;
 mod color;
+mod component;
 mod derived;
 mod document;
 mod effect;
@@ -23,6 +24,7 @@ mod project;
 pub mod shape;
 mod stroke;
 pub mod text;
+mod touch;
 mod transform;
 mod vector;
 mod vector_shape;

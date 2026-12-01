@@ -137,8 +137,10 @@ pub(crate) fn skia_blend(mode: BlendMode) -> tiny_skia::BlendMode {
 pub(crate) fn plus_darker(target: &mut Pixmap, source: &Pixmap) {
     for (target, source) in target
         .data_mut()
-        .chunks_exact_mut(4)
-        .zip(source.data().chunks_exact(4))
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(source.data().as_chunks::<4>().0)
     {
         let source_alpha = i32::from(source[3]);
         if source_alpha == 0 {

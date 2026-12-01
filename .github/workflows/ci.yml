@@ -1,11 +1,17 @@
-# Formatting, lints and a compile check on every push and pull request. macOS on Apple
-# silicon is the product's platform; the Linux job keeps the workspace building where
-# development sessions run. The project has no tests (AGENTS.md), so there is no test step.
+# Formatting, lints and a compile check. macOS on Apple silicon is the product's
+# platform; the Linux job keeps the workspace building where development sessions run.
+# The project has no tests (AGENTS.md), so there is no test step.
+#
+# Runs on pull requests, on pushes to main, by hand (Actions > CI > Run workflow), and
+# on a push to any other branch whose last commit message contains "[ci]". It does not
+# run on every branch push: macOS runner minutes are billed at ten times the Linux rate
+# while the repository is private.
 name: CI
 
 on:
   push:
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -21,6 +27,7 @@ env:
 jobs:
   macos:
     name: macOS (fmt, clippy, check)
+    if: github.event_name != 'push' || github.ref == 'refs/heads/main' || contains(github.event.head_commit.message, '[ci]')
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v6
@@ -38,6 +45,7 @@ jobs:
 
   linux:
     name: Linux (clippy, check)
+    if: github.event_name != 'push' || github.ref == 'refs/heads/main' || contains(github.event.head_commit.message, '[ci]')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6

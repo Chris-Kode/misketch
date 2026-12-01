@@ -176,27 +176,36 @@ fn upsample(
     channels: usize,
     factor: usize,
 ) {
-    let scale = 1.0 / factor as f32;
+    // Bilinear interpolation in 8-bit fixed point: weights in 0..=256.
+    let scale = 1.0 / factor as f64;
     let sample_axis = |position: usize, size: usize| {
-        let center = (position as f32 + 0.5) * scale - 0.5;
+        let center = (position as f64 + 0.5) * scale - 0.5;
         let floor = center.floor();
-        let fraction = center - floor;
+        let weight = ((center - floor) * 256.0).round() as u32;
         let low = (floor as i64).clamp(0, size as i64 - 1) as usize;
         let high = (floor as i64 + 1).clamp(0, size as i64 - 1) as usize;
-        (low, high, fraction)
+        (low, high, weight)
     };
-    let columns: Vec<_> = (0..width).map(|x| sample_axis(x, small_width)).collect();
+    let columns: Vec<_> = (0..width)
+        .map(|x| {
+            let (left, right, weight) = sample_axis(x, small_width);
+            (left * channels, right * channels, weight)
+        })
+        .collect();
     for y in 0..height {
         let (top, bottom, fy) = sample_axis(y, small_height);
+        let upper_row = &small[top * small_width * channels..(top + 1) * small_width * channels];
+        let lower_row =
+            &small[bottom * small_width * channels..(bottom + 1) * small_width * channels];
+        let out = &mut target[y * width * channels..(y + 1) * width * channels];
         for (x, &(left, right, fx)) in columns.iter().enumerate() {
             for channel in 0..channels {
-                let at = |row: usize, column: usize| {
-                    f32::from(small[(row * small_width + column) * channels + channel])
+                let horizontal = |row: &[u8]| {
+                    u32::from(row[left + channel]) * (256 - fx)
+                        + u32::from(row[right + channel]) * fx
                 };
-                let upper = at(top, left) * (1.0 - fx) + at(top, right) * fx;
-                let lower = at(bottom, left) * (1.0 - fx) + at(bottom, right) * fx;
-                let value = upper * (1.0 - fy) + lower * fy;
-                target[(y * width + x) * channels + channel] = (value + 0.5) as u8;
+                let value = horizontal(upper_row) * (256 - fy) + horizontal(lower_row) * fy;
+                out[x * channels + channel] = ((value + 32_768) >> 16) as u8;
             }
         }
     }

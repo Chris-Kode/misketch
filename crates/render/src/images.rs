@@ -149,7 +149,7 @@ fn decode(assets: &Assets, hash: &str, filters: &ImageFilters) -> Option<Decoded
     }
     let (width, height) = rgba.dimensions();
     let mut data = rgba.into_raw();
-    for pixel in data.chunks_exact_mut(4) {
+    for pixel in data.as_chunks_mut::<4>().0 {
         let alpha = u16::from(pixel[3]);
         for channel in &mut pixel[..3] {
             *channel = ((u16::from(*channel) * alpha + 127) / 255) as u8;
