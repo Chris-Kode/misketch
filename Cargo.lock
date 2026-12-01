@@ -3167,9 +3167,13 @@ name = "misketch"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-channel",
  "gpui-pre",
  "gpui-pre-platform",
  "misketch-core",
+ "misketch-editor",
+ "misketch-render",
+ "serde_json",
  "unicode-segmentation",
 ]
 
