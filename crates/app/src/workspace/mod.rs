@@ -247,8 +247,9 @@ impl Workspace {
         // handles.
         let paint_canvas = canvas.clone();
         cx.subscribe(&inspector, move |_, _, event: &InspectorEvent, cx| {
-            let InspectorEvent::EditingPaint(paint) = *event;
-            paint_canvas.update(cx, |canvas, cx| canvas.set_edited_paint(paint, cx));
+            if let InspectorEvent::EditingPaint(paint) = *event {
+                paint_canvas.update(cx, |canvas, cx| canvas.set_edited_paint(paint, cx));
+            }
         })
         .detach();
 
