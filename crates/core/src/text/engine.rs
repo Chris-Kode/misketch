@@ -131,7 +131,14 @@ struct Engine<'a> {
 
 impl<'a> Engine<'a> {
     fn new(worker: &'a mut Worker, text: &'a TextData, box_size: Size) -> Self {
-        let runs = text.style_runs();
+        let mut runs = text.style_runs();
+        if runs.is_empty() {
+            // Empty text still needs the base style's metrics for its line.
+            runs.push(StyleRun {
+                range: 0..0,
+                span: None,
+            });
+        }
         let mut engine = Self {
             worker,
             text,
@@ -313,22 +320,40 @@ impl<'a> Engine<'a> {
         if visible >= lines.len() {
             return lines;
         }
-        let last_piece = lines[visible - 1].piece;
-        let kept_in_piece = lines[..visible]
+        // Ellipsize only the last visible line, laid out on its own from
+        // where it starts, so the lines above keep their wrapping.
+        let last = &lines[visible - 1];
+        let original = &self.pieces[last.piece];
+        let line_start = last
+            .layout
+            .glyphs
             .iter()
-            .filter(|line| line.piece == last_piece)
-            .count();
-        let piece_lines = lines.iter().filter(|line| line.piece == last_piece).count();
-        if kept_in_piece == piece_lines {
-            self.pieces[last_piece].appended_ellipsis = true;
-        }
-        let ellipsized = self.shape_piece(
-            last_piece,
+            .map(|glyph| glyph.start)
+            .min()
+            .unwrap_or(0)
+            .min(original.display.len());
+        let ends_piece = lines
+            .get(visible)
+            .is_none_or(|next| next.piece != last.piece);
+        let wrapped_before = last.wrapped;
+        self.pieces.push(Piece {
+            display: original.display.start + line_start..original.display.end,
+            paragraph_start: original.paragraph_start,
+            ends_paragraph: original.ends_paragraph,
+            appended_ellipsis: ends_piece,
+        });
+        let index = self.pieces.len() - 1;
+        let mut ellipsized = self.shape_piece(
+            index,
             Some(width),
-            Ellipsize::End(EllipsizeHeightLimit::Lines(kept_in_piece)),
+            Ellipsize::End(EllipsizeHeightLimit::Lines(1)),
         );
-        lines.truncate(visible - kept_in_piece);
-        lines.extend(ellipsized.into_iter().take(kept_in_piece));
+        ellipsized.truncate(1);
+        if let Some(line) = ellipsized.first_mut() {
+            line.wrapped = wrapped_before;
+        }
+        lines.truncate(visible - 1);
+        lines.extend(ellipsized);
         lines
     }
 
@@ -591,9 +616,13 @@ impl<'a> Engine<'a> {
             if first_of_piece {
                 lines[index].range.start = self.source_offset(piece.display.start);
             }
-            let next_in_piece = shaped
-                .get(index + 1)
-                .is_some_and(|next| next.piece == shaped[index].piece);
+            // A truncated last line is a piece of its own that continues
+            // the piece before it.
+            let next_in_piece = shaped.get(index + 1).is_some_and(|next| {
+                let next_start = self.pieces[next.piece].display.start;
+                next.piece == shaped[index].piece
+                    || (piece.display.start < next_start && next_start <= piece.display.end)
+            });
             let has_ellipsis = shaped[index]
                 .layout
                 .glyphs

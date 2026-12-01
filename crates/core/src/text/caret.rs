@@ -277,7 +277,17 @@ impl TextLayout {
         else {
             return Caret::new(line.range.start);
         };
-        let offset = if cluster.source.is_empty() {
+        let logical_end = line.clusters.iter().map(|cluster| cluster.source.end).max();
+        let beyond_end_side = if cluster.right_to_left {
+            x < cluster.left
+        } else {
+            x >= cluster.right
+        };
+        let offset = if beyond_end_side && Some(cluster.source.end) == logical_end {
+            // Past the end of the line, including whitespace hanging at a
+            // wrap that has no glyphs.
+            line.range.end
+        } else if cluster.source.is_empty() {
             cluster.source.start
         } else {
             let boundaries = grapheme_boundaries(&self.characters, cluster.source.clone());
@@ -405,7 +415,10 @@ impl TextLayout {
     /// `offset` limited to the text and moved back to a grapheme boundary.
     fn clamp_offset(&self, offset: usize) -> usize {
         let text = &*self.characters;
-        let offset = offset.min(text.len());
+        let mut offset = offset.min(text.len());
+        while !text.is_char_boundary(offset) {
+            offset -= 1;
+        }
         let mut cursor = GraphemeCursor::new(offset, text.len(), true);
         match cursor.is_boundary(text, 0) {
             Ok(true) => offset,
