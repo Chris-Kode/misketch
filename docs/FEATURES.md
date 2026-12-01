@@ -8,11 +8,11 @@ A study of Figma Design's feature set, mapped onto misketch. Every feature here 
 
 ## Where things stand
 
-Everything in tiers 1 and 2 below is built, and a feature counts as `done` only when a person can use it in the client *and* the agent can use it through the same command (the editor has 203 commands; every one is reachable by the agent).
+Everything in tiers 1 and 2 below is built, and a feature counts as `done` only when a person can use it in the client *and* the agent can use it through the same command (the editor has more than 250 commands; every one is reachable by the agent).
 
 How it was checked: each feature was exercised in the running client on Linux under a virtual display (screenshots and simulated input), and the engine pieces with measurements. The macOS build is checked by CI on an Apple silicon runner (format, lints, compile) and by a release dry run that produces the `.dmg` and the updater archive. **Nothing has been driven by hand on a real Mac yet**: the list of things to walk through there is in the README's companion checklist in `docs/MAC-CHECKLIST.md`.
 
-Still open after this pass: prototyping, libraries across files, component properties, grid auto layout, rich typography (lists, links, OpenType features), newer effects, code snippets, and tabs. They are marked `later` below.
+Tier 3 followed: prototyping with a presentation window, component properties, grid auto layout, rich typography, the newer effects, native tabs. What is still open is marked `later` or `partial` below.
 
 ## 1. Files and projects
 
@@ -86,7 +86,7 @@ Still open after this pass: prototyping, libraries across files, component prope
 | Strokes | Weight, inside/center/outside, per-side, dashes, caps, joins, arrowheads | 1 | done |
 | Effects | Drop shadow, inner shadow, layer blur, background blur | 2 | done |
 | Layer opacity and blend mode | Including pass through | 1 | done |
-| Noise, texture, glass, progressive blur | Newer effects | 3 | later |
+| Noise, texture, glass, progressive blur | Newer effects | 3 | done — in the effect list of the inspector and in `effect.add`; vector exports embed these layers as images |
 
 ## 6. Text
 
@@ -97,7 +97,7 @@ Still open after this pass: prototyping, libraries across files, component prope
 | Resizing modes | Auto width, auto height, fixed, truncate with max lines | 1 | done |
 | Mixed styles in one layer | Per-range styling and fills | 2 | done |
 | Fonts | System fonts, font picker with preview, missing-font handling | 1 | done — plus fonts stored in the project folder |
-| Lists, links, OpenType features, variable font axes | Rich typography | 3 | later |
+| Lists, links, OpenType features, variable font axes | Rich typography | 3 | done — bulleted and numbered lists with levels (typed markers, Tab, ⇧⌘7/8), links, OpenType features and variable axes in Type details |
 
 ## 7. Auto layout
 
@@ -110,7 +110,7 @@ Still open after this pass: prototyping, libraries across files, component prope
 | Absolute position inside auto layout | Opt a child out of the flow | 2 | done |
 | Canvas stacking, strokes in layout | First on top; include strokes | 3 | done |
 | Reorder by dragging | Drag children within the flow | 2 | done |
-| Grid auto layout | Rows and columns tracks | 3 | later |
+| Grid auto layout | Rows and columns tracks | 3 | done — fixed, fill and hug tracks, gaps, cell placement and spans; drop into a cell on the canvas |
 
 ## 8. Components, styles and variables
 
@@ -118,7 +118,7 @@ Still open after this pass: prototyping, libraries across files, component prope
 |---|---|---|---|
 | Components and instances | Create, instance, overrides, reset, detach, swap, go to main | 2 | done |
 | Variants and component sets | Properties and values, variant switching | 2 | done — variant properties from names, variant switching; see component properties |
-| Component properties | Boolean, text, instance swap; nested instance exposure | 3 | later |
+| Component properties | Boolean, text, instance swap; nested instance exposure | 3 | done — boolean, text, instance swap and variant properties, exposed nested instances, preferred values |
 | Assets panel | Browse and insert components | 2 | done |
 | Styles | Color, text, effect, grid styles; create, apply, detach | 2 | done |
 | Variables | Color, number, string, boolean; collections, modes, aliases; bind to properties | 3 | done — collections, modes, aliases, binding from the inspector, a variables dialog |
@@ -128,10 +128,10 @@ Still open after this pass: prototyping, libraries across files, component prope
 
 | Feature | Figma behavior | Tier | Status |
 |---|---|---|---|
-| Interactions | Triggers (click, hover, drag, after delay), actions (navigate, overlay, scroll to, back) | 3 | later |
-| Transitions | Instant, dissolve, move, push, slide, smart animate, easing | 3 | later |
-| Flows and presentation | Starting points, device frames, play mode | 3 | later |
-| Scroll behavior | Overflow scrolling, fixed and sticky layers | 3 | later |
+| Interactions | Triggers (click, hover, drag, after delay), actions (navigate, overlay, scroll to, back) | 3 | done — click, hover, press, drag, key, mouse enter/leave, after delay; navigate, overlays, swap, scroll to, back, open link |
+| Transitions | Instant, dissolve, move, push, slide, smart animate, easing | 3 | done — instant, dissolve, move, push, slide, smart animate, with easing and duration |
+| Flows and presentation | Starting points, device frames, play mode | 3 | done — starting points, device presets, a presentation window (⌥⌘↩) with Back and Restart; the agent plays prototypes in its own player |
+| Scroll behavior | Overflow scrolling, fixed and sticky layers | 3 | done — overflow scrolling, fixed and sticky layers |
 
 ## 10. Handoff
 
