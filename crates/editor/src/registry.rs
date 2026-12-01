@@ -327,9 +327,13 @@ fn tags_match(branch: &Value, definitions: Option<&Value>, fields: &Map<String, 
                     .first()
             })
         });
-        match expected {
-            Some(expected) => fields.get(name) == Some(expected),
-            None => true,
+        let choices = schema.get("enum").and_then(Value::as_array);
+        match (expected, choices) {
+            (Some(expected), _) => fields.get(name) == Some(expected),
+            // A tag with several values (a branch for several field-less
+            // variants) matches when the given value is one of them.
+            (None, Some(choices)) => fields.get(name).is_none_or(|value| choices.contains(value)),
+            (None, None) => true,
         }
     })
 }

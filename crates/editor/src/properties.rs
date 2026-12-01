@@ -80,16 +80,58 @@ const PAINT_OBJECT: &str = "Solid: {\"type\": \"solid\", \"color\": \"#RRGGBB\"}
 /// The effect object grammar, written out for a language model.
 const EFFECT_OBJECT: &str = "Shadow: {\"type\": \"drop_shadow\" | \"inner_shadow\", \"color\": \"#RRGGBBAA\", \"x\": 0, \"y\": 4, \"blur\": 16, \"spread\": 0}. Blur: {\"type\": \"layer_blur\" | \"background_blur\", \"radius\": 8}; add \"progressive\": {\"start\": [0.5, 0], \"end\": [0.5, 1], \"start_radius\": 0} to ramp the radius from start_radius at start to radius at end (points in the layer's unit square). Noise: {\"type\": \"noise\", \"mode\": \"mono\" | \"duo\" | \"multi\", \"size\": 1, \"density\": 0.5, \"color\": \"#00000040\", \"second_color\": \"#FFFFFF40\" (duo), \"opacity\": 1 (multi)}. Texture: {\"type\": \"texture\", \"size\": 4, \"radius\": 2, \"clip_to_shape\": false}. Glass: {\"type\": \"glass\", \"light_angle\": 45, \"light_intensity\": 0.5, \"refraction\": 0.5, \"depth\": 12, \"dispersion\": 0, \"frost\": 0}. Every field but type is optional except a shadow's color and a blur's radius. Any effect may add \"visible\": false.";
 
+/// The effect argument's schema: the written grammar, plus one branch per
+/// shape of effect naming the fields it takes, so a misspelled field is
+/// caught by the argument check (serde checks the values). The branches
+/// are derived from [`Effect`]'s own schema, so they follow the model.
 fn effect_object() -> Value {
-    serde_json::json!({
-        "type": "object",
-        "description": EFFECT_OBJECT,
-        "properties": {
-            "type": { "enum": ["drop_shadow", "inner_shadow", "layer_blur", "background_blur", "noise", "texture", "glass"] }
-        },
-        "required": ["type"],
-                    "additionalProperties": true
-    })
+    static BRANCHES: std::sync::LazyLock<Value> = std::sync::LazyLock::new(effect_branches);
+    serde_json::json!({ "description": EFFECT_OBJECT, "oneOf": *BRANCHES })
+}
+
+fn effect_branches() -> Value {
+    let schema = serde_json::to_value(schemars::schema_for!(Effect)).unwrap_or_default();
+    let definitions = &schema["$defs"];
+    let resolve = |value: &Value| -> Value {
+        match value.get("$ref").and_then(Value::as_str) {
+            Some(reference) => {
+                let name = reference.rsplit('/').next().unwrap_or_default();
+                definitions[name].clone()
+            }
+            None => Value::Null,
+        }
+    };
+    // Effects of the same shape (drop and inner shadow, layer and
+    // background blur) share one branch.
+    let mut shapes: Vec<(Vec<String>, Vec<String>)> = Vec::new();
+    for branch in schema["oneOf"].as_array().into_iter().flatten() {
+        let Some(tag) = branch["properties"]["type"]["const"].as_str() else {
+            continue;
+        };
+        let mut fields: Vec<String> = [branch.clone(), resolve(branch)]
+            .iter()
+            .filter_map(|part| part["properties"].as_object())
+            .flat_map(|properties| properties.keys().cloned())
+            .filter(|name| name != "type")
+            .collect();
+        fields.sort();
+        fields.dedup();
+        match shapes.iter_mut().find(|(_, known)| *known == fields) {
+            Some((tags, _)) => tags.push(tag.to_owned()),
+            None => shapes.push((vec![tag.to_owned()], fields)),
+        }
+    }
+    shapes
+        .into_iter()
+        .map(|(tags, fields)| {
+            let mut properties = serde_json::Map::new();
+            properties.insert("type".into(), serde_json::json!({ "enum": tags }));
+            for field in fields {
+                properties.insert(field, serde_json::json!({}));
+            }
+            serde_json::json!({ "properties": properties, "additionalProperties": false })
+        })
+        .collect()
 }
 
 /// The schema of one [`Effect`] argument.
