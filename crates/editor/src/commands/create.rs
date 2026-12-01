@@ -10,6 +10,7 @@ use crate::build::{Created, LayerKind, LayerSpec};
 use crate::properties::{CornerRadius, PaintInput, Properties};
 use crate::registry::Registry;
 use crate::{Category, Command, CommandError, CommandKind, Context};
+use misketch_core::Color;
 
 pub(super) fn register(registry: &mut Registry) {
     registry.add::<LayerCreate>();
@@ -71,6 +72,11 @@ impl Placement {
     }
 }
 
+/// Solid paints from hex colors.
+fn solid(colors: Option<Vec<Color>>) -> Option<Vec<PaintInput>> {
+    colors.map(|colors| colors.into_iter().map(PaintInput::from).collect())
+}
+
 /// Creates a tree of layers in one call.
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 pub struct LayerCreate {
@@ -109,8 +115,8 @@ pub struct FrameCreate {
     /// Where the frame goes and its size.
     #[serde(flatten)]
     pub placement: Placement,
-    /// Fill paints; defaults to white. `[]` for none.
-    pub fills: Option<Vec<PaintInput>>,
+    /// Fill colors as hex, bottom first; defaults to white. `[]` for none.
+    pub fills: Option<Vec<Color>>,
 }
 
 impl Command for FrameCreate {
@@ -123,7 +129,7 @@ impl Command for FrameCreate {
 
     fn run(self, context: &mut Context) -> Result<CreatedLayer, CommandError> {
         let properties = Properties {
-            fills: self.fills,
+            fills: solid(self.fills),
             ..Properties::default()
         };
         let spec = self.placement.spec(LayerKind::Frame, properties);
@@ -161,8 +167,8 @@ pub struct RectangleCreate {
     /// Where the rectangle goes and its size.
     #[serde(flatten)]
     pub placement: Placement,
-    /// Fill paints; defaults to light grey.
-    pub fills: Option<Vec<PaintInput>>,
+    /// Fill colors as hex, bottom first; defaults to light grey.
+    pub fills: Option<Vec<Color>>,
     /// Corner radius: a number, or four for each corner.
     pub corner_radius: Option<CornerRadius>,
 }
@@ -177,7 +183,7 @@ impl Command for RectangleCreate {
 
     fn run(self, context: &mut Context) -> Result<CreatedLayer, CommandError> {
         let properties = Properties {
-            fills: self.fills,
+            fills: solid(self.fills),
             corner_radius: self.corner_radius,
             ..Properties::default()
         };
@@ -192,8 +198,8 @@ pub struct EllipseCreate {
     /// Where the ellipse goes and its size.
     #[serde(flatten)]
     pub placement: Placement,
-    /// Fill paints; defaults to light grey.
-    pub fills: Option<Vec<PaintInput>>,
+    /// Fill colors as hex, bottom first; defaults to light grey.
+    pub fills: Option<Vec<Color>>,
 }
 
 impl Command for EllipseCreate {
@@ -207,7 +213,7 @@ impl Command for EllipseCreate {
 
     fn run(self, context: &mut Context) -> Result<CreatedLayer, CommandError> {
         let properties = Properties {
-            fills: self.fills,
+            fills: solid(self.fills),
             ..Properties::default()
         };
         let spec = self.placement.spec(LayerKind::Ellipse, properties);
@@ -222,8 +228,8 @@ pub struct LineCreate {
     /// with `rotation` in layer.set.
     #[serde(flatten)]
     pub placement: Placement,
-    /// Stroke paints; defaults to black.
-    pub strokes: Option<Vec<PaintInput>>,
+    /// Stroke colors as hex; defaults to black.
+    pub strokes: Option<Vec<Color>>,
 }
 
 impl Command for LineCreate {
@@ -236,7 +242,7 @@ impl Command for LineCreate {
 
     fn run(self, context: &mut Context) -> Result<CreatedLayer, CommandError> {
         let properties = Properties {
-            strokes: self.strokes,
+            strokes: solid(self.strokes),
             ..Properties::default()
         };
         let spec = self.placement.spec(LayerKind::Line, properties);
@@ -250,8 +256,8 @@ pub struct ArrowCreate {
     /// Where the arrow starts (`x`, `y`) and its length (`width`).
     #[serde(flatten)]
     pub placement: Placement,
-    /// Stroke paints; defaults to black.
-    pub strokes: Option<Vec<PaintInput>>,
+    /// Stroke colors as hex; defaults to black.
+    pub strokes: Option<Vec<Color>>,
 }
 
 impl Command for ArrowCreate {
@@ -264,7 +270,7 @@ impl Command for ArrowCreate {
 
     fn run(self, context: &mut Context) -> Result<CreatedLayer, CommandError> {
         let properties = Properties {
-            strokes: self.strokes,
+            strokes: solid(self.strokes),
             ..Properties::default()
         };
         let spec = self.placement.spec(LayerKind::Arrow, properties);
@@ -280,8 +286,8 @@ pub struct PolygonCreate {
     pub placement: Placement,
     /// Number of corners, 3 or more. Defaults to 3.
     pub point_count: Option<u32>,
-    /// Fill paints; defaults to light grey.
-    pub fills: Option<Vec<PaintInput>>,
+    /// Fill colors as hex, bottom first; defaults to light grey.
+    pub fills: Option<Vec<Color>>,
 }
 
 impl Command for PolygonCreate {
@@ -295,7 +301,7 @@ impl Command for PolygonCreate {
 
     fn run(self, context: &mut Context) -> Result<CreatedLayer, CommandError> {
         let properties = Properties {
-            fills: self.fills,
+            fills: solid(self.fills),
             point_count: Some(self.point_count.unwrap_or(3)),
             ..Properties::default()
         };
@@ -314,8 +320,8 @@ pub struct StarCreate {
     pub point_count: Option<u32>,
     /// Inner radius as a fraction of the outer radius. Defaults to 0.382.
     pub star_ratio: Option<f64>,
-    /// Fill paints; defaults to light grey.
-    pub fills: Option<Vec<PaintInput>>,
+    /// Fill colors as hex, bottom first; defaults to light grey.
+    pub fills: Option<Vec<Color>>,
 }
 
 impl Command for StarCreate {
@@ -329,7 +335,7 @@ impl Command for StarCreate {
 
     fn run(self, context: &mut Context) -> Result<CreatedLayer, CommandError> {
         let properties = Properties {
-            fills: self.fills,
+            fills: solid(self.fills),
             point_count: self.point_count,
             star_ratio: self.star_ratio,
             ..Properties::default()
@@ -354,8 +360,8 @@ pub struct TextCreate {
     pub font_family: Option<String>,
     /// Weight from 100 to 900. Defaults to 400.
     pub font_weight: Option<u16>,
-    /// Text color paints; defaults to black.
-    pub fills: Option<Vec<PaintInput>>,
+    /// Text colors as hex; defaults to black.
+    pub fills: Option<Vec<Color>>,
 }
 
 impl Command for TextCreate {
@@ -368,27 +374,16 @@ impl Command for TextCreate {
 
     fn run(self, context: &mut Context) -> Result<CreatedLayer, CommandError> {
         let mut properties = Properties {
-            fills: self.fills,
+            fills: solid(self.fills),
             ..Properties::default()
         };
         properties.text_style.font_size = self.font_size;
         properties.text_style.font_family = self.font_family;
         properties.text_style.font_weight = self.font_weight;
-        let mut placement = self.placement;
-        placement.name = placement.name.or_else(|| Some(text_name(&self.characters)));
         properties.characters = Some(self.characters);
-        let spec = placement.spec(LayerKind::Text, properties);
-        placement.create(context, spec)
+        let spec = self.placement.spec(LayerKind::Text, properties);
+        self.placement.create(context, spec)
     }
-}
-
-/// A text layer's default name: its first line, shortened.
-fn text_name(characters: &str) -> String {
-    let line = characters.lines().next().unwrap_or_default().trim();
-    if line.is_empty() {
-        return "Text".to_owned();
-    }
-    line.chars().take(40).collect()
 }
 
 /// Creates a vector layer from SVG path data.
@@ -400,10 +395,10 @@ pub struct VectorCreate {
     pub placement: Placement,
     /// SVG path data, such as `M 0 0 L 24 12 L 0 24 Z`.
     pub path: String,
-    /// Fill paints; defaults to light grey. `[]` for none.
-    pub fills: Option<Vec<PaintInput>>,
-    /// Stroke paints; defaults to none.
-    pub strokes: Option<Vec<PaintInput>>,
+    /// Fill colors as hex, bottom first; defaults to light grey. `[]` for none.
+    pub fills: Option<Vec<Color>>,
+    /// Stroke colors as hex; defaults to none.
+    pub strokes: Option<Vec<Color>>,
 }
 
 impl Command for VectorCreate {
@@ -418,8 +413,8 @@ impl Command for VectorCreate {
     fn run(self, context: &mut Context) -> Result<CreatedLayer, CommandError> {
         let properties = Properties {
             path: Some(self.path),
-            fills: self.fills,
-            strokes: self.strokes,
+            fills: solid(self.fills),
+            strokes: solid(self.strokes),
             ..Properties::default()
         };
         let spec = self.placement.spec(LayerKind::Vector, properties);

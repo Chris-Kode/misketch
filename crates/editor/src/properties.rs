@@ -57,9 +57,47 @@ impl JsonSchema for PaintInput {
     fn json_schema(generator: &mut SchemaGenerator) -> Schema {
         json_schema!({
             "description": "A hex color such as \"#1F5EFF\" for a solid paint, or a paint object.",
-            "anyOf": [generator.subschema_for::<Color>(), generator.subschema_for::<Paint>()]
+            "anyOf": [
+                generator.subschema_for::<Color>(),
+                {
+                    "type": "object",
+                    "description": PAINT_OBJECT,
+                    "properties": { "type": { "enum": ["solid", "gradient", "image"] } },
+                    "required": ["type"],
+                    "additionalProperties": true
+                }
+            ]
         })
     }
+}
+
+/// The paint object grammar, written out for a language model: shorter
+/// and clearer than the generated schema of [`Paint`].
+const PAINT_OBJECT: &str = "Solid: {\"type\": \"solid\", \"color\": \"#RRGGBB\"}. Gradient: {\"type\": \"gradient\", \"gradient\": \"linear\" | \"radial\" | \"angular\" | \"diamond\", \"stops\": [{\"position\": 0, \"color\": \"#hex\"}, ...], \"start\": [x, y], \"end\": [x, y]}, points in the layer's unit square ([0, 0] top-left, [1, 1] bottom-right). Image: {\"type\": \"image\", \"asset\": \"<hash>\", \"mode\": \"fill\" | \"fit\" | \"crop\" | \"tile\"}. Any paint may add \"opacity\" (0 to 1), \"visible\" and \"blend_mode\".";
+
+/// The effect object grammar, written out for a language model.
+const EFFECT_OBJECT: &str = "Shadow: {\"type\": \"drop_shadow\" | \"inner_shadow\", \"color\": \"#RRGGBBAA\", \"x\": 0, \"y\": 4, \"blur\": 16, \"spread\": 0}. Blur: {\"type\": \"layer_blur\" | \"background_blur\", \"radius\": 8}. Any effect may add \"visible\": false.";
+
+fn effect_object() -> Value {
+    serde_json::json!({
+        "type": "object",
+        "description": EFFECT_OBJECT,
+        "properties": {
+            "type": { "enum": ["drop_shadow", "inner_shadow", "layer_blur", "background_blur"] }
+        },
+        "required": ["type"],
+                    "additionalProperties": true
+    })
+}
+
+/// The schema of one [`Effect`] argument.
+pub(crate) fn effect_schema(_: &mut SchemaGenerator) -> Schema {
+    Schema::try_from(effect_object()).expect("an object is a schema")
+}
+
+/// The schema of an optional list of [`Effect`]s.
+pub(crate) fn effects_schema(_: &mut SchemaGenerator) -> Schema {
+    json_schema!({ "type": ["array", "null"], "items": effect_object() })
 }
 
 /// Converts paint inputs to paints.
@@ -304,6 +342,8 @@ pub struct Properties {
     /// Corner smoothing from 0 (circular) to 1 (fully smoothed).
     pub corner_smoothing: Option<f64>,
     /// Shadows and blurs, applied in order; `[]` removes all effects.
+    #[serde(default)]
+    #[schemars(schema_with = "effects_schema")]
     pub effects: Option<Vec<Effect>>,
     /// Containers only: hide content outside the box.
     pub clips_content: Option<bool>,

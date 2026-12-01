@@ -110,7 +110,10 @@ impl LayerSpec {
     fn node(&self) -> Node {
         let kind = self.kind.node_kind();
         let mut node = new_node(kind);
-        node.name = self.kind.name().to_owned();
+        node.name = match (&self.properties.characters, self.kind) {
+            (Some(characters), LayerKind::Text) => text_name(characters),
+            _ => self.kind.name().to_owned(),
+        };
         match self.kind {
             LayerKind::Arrow => node.stroke.end_marker = StrokeMarker::LineArrow,
             LayerKind::Image => {
@@ -148,8 +151,8 @@ impl LayerSpec {
         let name = self.properties.name.as_deref().unwrap_or(self.kind.name());
         if !self.children.is_empty() && !self.kind.node_kind().is_container() {
             return Err(CommandError::failed(format!(
-                "Layer `{name}` at {path} is a {:?} and cannot hold children. Use a frame or group as the parent.",
-                self.kind
+                "Layer `{name}` at {path} is a {} and cannot hold children. Use a frame or group as the parent.",
+                self.kind.name().to_lowercase()
             )));
         }
         if self.kind == LayerKind::Image && self.image.is_none() {
@@ -163,6 +166,15 @@ impl LayerSpec {
         }
         Ok(())
     }
+}
+
+/// A text layer's default name, as in Figma: its first line, shortened.
+pub(crate) fn text_name(characters: &str) -> String {
+    let line = characters.lines().next().unwrap_or_default().trim();
+    if line.is_empty() {
+        return "Text".to_owned();
+    }
+    line.chars().take(40).collect()
 }
 
 /// The ids of created layers.

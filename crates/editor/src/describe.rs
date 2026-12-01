@@ -20,12 +20,11 @@ pub(crate) fn properties(document: &Document, id: NodeId) -> Option<Value> {
     object.insert("y".into(), json!(position.y));
     object.insert("width".into(), json!(node.size.width));
     object.insert("height".into(), json!(node.size.height));
-    let rotation = node.rotation();
-    if rotation != 0.0 {
-        object.insert("rotation".into(), json!(rotation));
-    }
     if transform.determinant() < 0.0 {
+        // A flipped layer has no plain rotation; give the full transform.
         object.insert("transform".into(), json!(transform.as_coeffs()));
+    } else if node.rotation() != 0.0 {
+        object.insert("rotation".into(), json!(node.rotation()));
     }
     if let Some(parent) = node.parent() {
         object.insert("parent".into(), json!(parent));
@@ -33,7 +32,6 @@ pub(crate) fn properties(document: &Document, id: NodeId) -> Option<Value> {
     if node.kind != NodeKind::Page {
         object.insert("bounds".into(), box_of(document.world_bounds(id)));
     }
-    rename_kind(object);
     Some(rounded(value))
 }
 
@@ -87,12 +85,6 @@ pub(crate) fn outline(document: &Document, id: NodeId, depth: usize) -> Option<V
 /// `[x, y, width, height]`.
 pub(crate) fn box_of(rect: Rect) -> Value {
     json!([rect.x0, rect.y0, rect.width(), rect.height()])
-}
-
-fn rename_kind(object: &mut Map<String, Value>) {
-    if let Some(kind) = object.remove("kind") {
-        object.insert("kind".into(), kind);
-    }
 }
 
 /// The first 60 characters of a text, with an ellipsis if cut.

@@ -22,6 +22,7 @@ pub struct EffectAdd {
     pub layers: Targets,
     /// The effect, such as `{"type": "drop_shadow", "color": "#00000040",
     /// "x": 0, "y": 4, "blur": 16}` or `{"type": "layer_blur", "radius": 8}`.
+    #[schemars(schema_with = "crate::properties::effect_schema")]
     pub effect: Effect,
 }
 
@@ -51,6 +52,7 @@ pub struct EffectSet {
     /// Position of the effect in the list, from 0.
     pub index: usize,
     /// The effect that replaces it.
+    #[schemars(schema_with = "crate::properties::effect_schema")]
     pub effect: Effect,
 }
 

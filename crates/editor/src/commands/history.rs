@@ -88,7 +88,7 @@ impl Command for HistoryRevertRun {
                 self.run.0
             )));
         }
-        context.revert_run(self.run);
+        context.revert_run(self.run, (Self::ID, Self::LABEL));
         Ok(())
     }
 }

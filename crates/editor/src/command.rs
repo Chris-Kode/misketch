@@ -83,6 +83,8 @@ pub enum Category {
     Layout,
     /// Copy and paste.
     Clipboard,
+    /// Export presets and exporting.
+    Export,
     /// Pages.
     Page,
     /// Undo, redo and reverting runs.
@@ -112,9 +114,12 @@ pub enum CommandKind {
     Host,
 }
 
-/// A default key binding, in platform-neutral notation: modifiers joined by
-/// `-`, with `cmd` for the primary modifier (⌘ on macOS, Ctrl elsewhere),
-/// such as `cmd-g`, `shift-a`, `alt-cmd-]` or `]`.
+/// A default key binding, in platform-neutral notation: modifiers (`cmd`,
+/// `ctrl`, `alt`, `shift`) and a key joined by `-`, such as `cmd-g`,
+/// `shift-a`, `cmd-alt-]` or `]`. `cmd` is the primary modifier (⌘ on
+/// macOS, Ctrl elsewhere). Keys are a character, a digit, or one of
+/// `escape`, `enter`, `tab`, `delete`, `backspace`, `left`, `right`, `up`,
+/// `down` and `minus` (for `-`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct Shortcut {
     /// The key combination.
@@ -428,12 +433,14 @@ impl<'a> Context<'a> {
         self.take_history_change(change);
     }
 
-    /// Reverts a whole run. The revert is this command's change, so it is
-    /// recorded and can be undone.
-    pub(crate) fn revert_run(&mut self, run: RunId) {
-        let change = self.state.history.revert_run(run, &mut self.state.document);
-        self.change.extend(change);
-        self.state.events.push(crate::Event::History);
+    /// Reverts a whole run as a new history entry of the acting actor,
+    /// recorded under `command` (id and label).
+    pub(crate) fn revert_run(&mut self, run: RunId, command: (&'static str, &'static str)) {
+        let change =
+            self.state
+                .history
+                .revert_run(run, self.actor, command, &mut self.state.document);
+        self.take_history_change(change);
     }
 
     fn take_history_change(&mut self, change: Change) {

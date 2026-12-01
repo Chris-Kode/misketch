@@ -77,8 +77,10 @@ pub struct Run {
     pub started: u64,
     /// How the run ended; `None` while it is in progress.
     pub outcome: Option<RunOutcome>,
-    /// Whether someone has reverted the run.
+    /// Whether the run is reverted (and the revert not undone).
     pub reverted: bool,
+    /// The entry that reverted the run, if any.
+    pub reverted_by: Option<EntryId>,
 }
 
 /// The file's history: every change, who made it, and the state needed to
@@ -170,23 +172,34 @@ impl History {
             entry.change.extend(change);
             entry.time = now();
         } else {
-            let id = EntryId(self.next_entry);
-            self.next_entry += 1;
-            self.entries.push_back(Entry {
-                id,
-                actor,
-                command,
-                label,
-                time: now(),
-                run: self.open_run(actor),
-                undone: false,
-                change,
-            });
+            let id = self.push_entry(actor, command, label, change);
             if let Some(gesture) = self.gestures.get_mut(&actor) {
                 *gesture = Some(id);
             }
         }
         self.forget_oldest();
+    }
+
+    fn push_entry(
+        &mut self,
+        actor: ActorId,
+        command: &'static str,
+        label: &'static str,
+        change: Change,
+    ) -> EntryId {
+        let id = EntryId(self.next_entry);
+        self.next_entry += 1;
+        self.entries.push_back(Entry {
+            id,
+            actor,
+            command,
+            label,
+            time: now(),
+            run: self.open_run(actor),
+            undone: false,
+            change,
+        });
+        id
     }
 
     /// Undoes the latest change of `actor` that still does something, and
@@ -206,9 +219,11 @@ impl History {
             // the change that redoing reverts.
             entry.change = document.revert(&entry.change);
             entry.undone = true;
-            self.redo.entry(actor).or_default().push(entry.id);
-            if !entry.change.is_empty() {
-                return entry.change.clone();
+            let (id, change) = (entry.id, entry.change.clone());
+            self.redo.entry(actor).or_default().push(id);
+            self.mark_reverts(id, false);
+            if !change.is_empty() {
+                return change;
             }
         }
     }
@@ -222,27 +237,54 @@ impl History {
             };
             entry.change = document.revert(&entry.change);
             entry.undone = false;
-            if !entry.change.is_empty() {
-                return entry.change.clone();
+            let change = entry.change.clone();
+            self.mark_reverts(id, true);
+            if !change.is_empty() {
+                return change;
             }
         }
         Change::default()
     }
 
     /// Reverts every change of a run that is not already undone, newest
-    /// first, and marks the run reverted. Returns what changed, which the
-    /// caller records as a new entry so the revert can itself be undone.
-    pub(crate) fn revert_run(&mut self, run: RunId, document: &mut Document) -> Change {
+    /// first, as one new entry of `actor` (so the revert can itself be
+    /// undone), and marks the run reverted. Returns what changed.
+    pub(crate) fn revert_run(
+        &mut self,
+        run: RunId,
+        actor: ActorId,
+        command: (&'static str, &'static str),
+        document: &mut Document,
+    ) -> Change {
         let mut reverted = Change::default();
         for entry in self.entries.iter().rev() {
             if entry.run == Some(run) && !entry.undone {
                 reverted.extend(document.revert(&entry.change));
             }
         }
-        if let Some(run) = self.runs.iter_mut().find(|candidate| candidate.id == run) {
-            run.reverted = true;
+        if reverted.is_empty() {
+            return reverted;
         }
+        self.operations += reverted.ops().len();
+        self.redo.remove(&actor);
+        let (id, label) = command;
+        let entry = self.push_entry(actor, id, label, reverted.clone());
+        if let Some(run) = self.runs.iter_mut().find(|candidate| candidate.id == run) {
+            run.reverted_by = Some(entry);
+        }
+        self.mark_reverts(entry, true);
+        self.forget_oldest();
         reverted
+    }
+
+    /// Keeps runs' `reverted` flags in step with the entries that reverted
+    /// them being undone and redone.
+    fn mark_reverts(&mut self, entry: EntryId, active: bool) {
+        for run in &mut self.runs {
+            if run.reverted_by == Some(entry) {
+                run.reverted = active;
+            }
+        }
     }
 
     /// Starts coalescing `actor`'s changes into one entry until
@@ -282,6 +324,7 @@ impl History {
             started: now(),
             outcome: None,
             reverted: false,
+            reverted_by: None,
         });
         self.open_runs.insert(actor, id);
         id

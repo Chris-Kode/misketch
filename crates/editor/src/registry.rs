@@ -144,7 +144,52 @@ fn arguments_schema<C: Command>() -> Value {
             object.remove(key);
         }
     }
+    compact(&mut schema);
     schema
+}
+
+/// Removes what a language model does not need from a generated schema:
+/// number formats, the bounds implied by integer types, and per-variant
+/// `oneOf` lists of plain string enums (the field descriptions already say
+/// what the values mean).
+fn compact(schema: &mut Value) {
+    match schema {
+        Value::Object(object) => {
+            // Only the keyword: a property named `format` holds an object.
+            if let Some(Value::String(format)) = object.get("format") {
+                if format.starts_with("uint") || format.starts_with("int") {
+                    object.remove("minimum");
+                    object.remove("maximum");
+                }
+                object.remove("format");
+            }
+            if let Some(values) = object.get("oneOf").and_then(string_choices) {
+                object.remove("oneOf");
+                object.insert("type".into(), Value::String("string".into()));
+                object.insert("enum".into(), Value::Array(values));
+            }
+            object.values_mut().for_each(compact);
+        }
+        Value::Array(items) => items.iter_mut().for_each(compact),
+        _ => {}
+    }
+}
+
+/// The values of a `oneOf` whose branches are all string constants or
+/// string enums.
+fn string_choices(branches: &Value) -> Option<Vec<Value>> {
+    let mut values = Vec::new();
+    for branch in branches.as_array()? {
+        if branch.get("type")? != "string" {
+            return None;
+        }
+        match (branch.get("const"), branch.get("enum")) {
+            (Some(value), None) => values.push(value.clone()),
+            (None, Some(Value::Array(choices))) => values.extend(choices.iter().cloned()),
+            _ => return None,
+        }
+    }
+    Some(values)
 }
 
 /// Collects the paths of object fields in `value` that `schema` does not
@@ -205,7 +250,6 @@ fn declared_properties<'a>(
     if schema
         .get("additionalProperties")
         .is_some_and(|extra| extra != &Value::Bool(false))
-        && schema.get("properties").is_none()
     {
         return None;
     }

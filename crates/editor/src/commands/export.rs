@@ -32,7 +32,7 @@ impl Command for ExportSettingAdd {
     const ID: &'static str = "export_setting.add";
     const LABEL: &'static str = "Add export setting";
     const DESCRIPTION: &'static str = "Saves an export preset (format, scale or size, file suffix) on layers, used by export.run. Returns nothing.";
-    const CATEGORY: Category = Category::App;
+    const CATEGORY: Category = Category::Export;
     const KIND: CommandKind = CommandKind::Edit;
     const NEEDS_SELECTION: bool = true;
 
@@ -61,7 +61,7 @@ impl Command for ExportSettingRemove {
     const LABEL: &'static str = "Remove export setting";
     const DESCRIPTION: &'static str =
         "Removes one export preset (by default the last) from layers. Returns nothing.";
-    const CATEGORY: Category = Category::App;
+    const CATEGORY: Category = Category::Export;
     const KIND: CommandKind = CommandKind::Edit;
     const NEEDS_SELECTION: bool = true;
 
@@ -92,7 +92,7 @@ impl Command for ExportRun {
     const ID: &'static str = "export.run";
     const LABEL: &'static str = "Export";
     const DESCRIPTION: &'static str = "Asks the application to export layers with their export settings (PNG at 1x when they have none) to a folder. Returns nothing; files are written after the call.";
-    const CATEGORY: Category = Category::App;
+    const CATEGORY: Category = Category::Export;
     const KIND: CommandKind = CommandKind::Host;
     const NEEDS_SELECTION: bool = true;
     const SHORTCUTS: &'static [Shortcut] = &[Shortcut::new("cmd-shift-e")];
