@@ -139,6 +139,7 @@ pub struct Workspace {
     zoom_menu: MenuSlot,
     tool_menu: MenuSlot,
     source: Rc<dyn CommandSource>,
+    keyboard_region: Option<Region>,
     document: Vec<Layer>,
     actors: Vec<Actor>,
 }
@@ -241,6 +242,7 @@ impl Workspace {
             zoom_menu: MenuSlot::default(),
             tool_menu: MenuSlot::default(),
             source,
+            keyboard_region: None,
             document,
             actors: placeholder::actors(),
         }
@@ -392,6 +394,7 @@ impl Workspace {
             None => 0,
         };
         self.focus_region(available[next], window, cx);
+        self.keyboard_region = Some(available[next]);
         cx.notify();
     }
 
@@ -523,7 +526,7 @@ impl Workspace {
         );
     }
 
-    fn render_left_panel(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_left_panel(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = *Theme::of(cx).colors();
         let share = self.layers_share;
         div()
@@ -537,8 +540,10 @@ impl Workspace {
                     .flex_col()
                     .h(relative(share))
                     .min_h(metrics::ROW_HEIGHT * 3.)
+                    .relative()
                     .child(PanelSection::new("Layers").first().flush())
-                    .child(div().flex_1().min_h_0().child(self.layers.clone())),
+                    .child(div().flex_1().min_h_0().child(self.layers.clone()))
+                    .children(self.render_region_ring(Region::Layers, window, cx)),
             )
             .child(Splitter::horizontal("layers-history").on_drag(cx.listener(
                 |this, y: &Pixels, window, cx| {
@@ -552,6 +557,7 @@ impl Workspace {
                 div()
                     .flex()
                     .flex_col()
+                    .relative()
                     .flex_1()
                     .min_h(metrics::ROW_HEIGHT * 3.)
                     .child(
@@ -585,12 +591,13 @@ impl Workspace {
                                 )),
                             ),
                     )
-                    .child(div().flex_1().min_h_0().child(self.history.clone())),
+                    .child(div().flex_1().min_h_0().child(self.history.clone()))
+                    .children(self.render_region_ring(Region::History, window, cx)),
             )
             .bg(colors.surface)
     }
 
-    fn render_right_panel(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_right_panel(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = *Theme::of(cx).colors();
         div()
             .flex()
@@ -598,7 +605,14 @@ impl Workspace {
             .w(metrics::RIGHT_PANEL_WIDTH)
             .h_full()
             .bg(colors.surface)
-            .child(div().flex_1().min_h_0().child(self.inspector.clone()))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.inspector.clone())
+                    .children(self.render_region_ring(Region::Inspector, window, cx)),
+            )
             .child(
                 div()
                     .flex()
@@ -606,8 +620,10 @@ impl Workspace {
                     .h(relative(0.42))
                     .border_t(metrics::HAIRLINE)
                     .border_color(colors.rule)
+                    .relative()
                     .child(PanelSection::new("Thread").first().flush())
-                    .child(div().flex_1().min_h_0().child(self.thread.clone())),
+                    .child(div().flex_1().min_h_0().child(self.thread.clone()))
+                    .children(self.render_region_ring(Region::Thread, window, cx)),
             )
     }
 
@@ -618,9 +634,9 @@ impl Workspace {
         cx: &App,
     ) -> Option<impl IntoElement> {
         let handle = self.region_handle(region, cx);
-        // Like focus-visible: regions reached by keyboard (F6) show the ring,
-        // a click into the canvas does not.
-        if !handle.is_focused(window) || !window.last_input_was_keyboard() {
+        // Only a region reached with F6 shows the ring, until the pointer is
+        // used or focus moves elsewhere.
+        if self.keyboard_region != Some(region) || !handle.is_focused(window) {
             return None;
         }
         let colors = Theme::of(cx).colors();
@@ -690,8 +706,7 @@ impl Render for Workspace {
             .h_full()
             .w(left_width)
             .overflow_hidden()
-            .child(self.render_left_panel(cx))
-            .children(self.render_region_ring(Region::Layers, window, cx));
+            .child(self.render_left_panel(window, cx));
         let left_edge =
             Splitter::vertical("left-edge").on_drag(cx.listener(|this, x: &Pixels, _, cx| {
                 this.left_width = (*x).clamp(metrics::LEFT_PANEL_MIN, metrics::LEFT_PANEL_MAX);
@@ -717,7 +732,12 @@ impl Render for Workspace {
                         .bg(colors.rule),
                 )
             })
-            .child(div().relative().child(self.render_right_panel(cx)));
+            .child(
+                div()
+                    .relative()
+                    .h_full()
+                    .child(self.render_right_panel(window, cx)),
+            );
 
         let toolbar = Toolbar::new(self.tool, self.remembered_tools.clone())
             .on_select(cx.listener(|this, tool: &Tool, _, cx| this.select_tool(*tool, cx)))
@@ -765,6 +785,7 @@ impl Render for Workspace {
             .key_context(keymap::ROOT_CONTEXT)
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::on_run_command))
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.keyboard_region = None))
             .on_action(cx.listener(|_, _: &FocusNext, window, cx| window.focus_next(cx)))
             .on_action(cx.listener(|_, _: &FocusPrevious, window, cx| window.focus_prev(cx)))
             .relative()
