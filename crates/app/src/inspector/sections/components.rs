@@ -99,7 +99,7 @@ pub struct ComponentsSection {
 impl Section for ComponentsSection {
     fn new(edits: &Edits, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let description =
-            cx.new(|cx| Field::text("", "", window, cx).placeholder("Add a description", cx));
+            cx.new(|cx| Field::text("", "", window, cx).placeholder("Description", cx));
         let events = cx.subscribe_in(
             &description,
             window,
@@ -471,8 +471,7 @@ impl ComponentsSection {
             .flex()
             .flex_col()
             .gap(metrics::GROUP_GAP)
-            .child(Self::label("Description", cx))
-            .child(self.description.clone())
+            .child(row([self.description.clone().into_any_element()]))
             .children(properties)
     }
 }

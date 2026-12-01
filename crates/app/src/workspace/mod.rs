@@ -231,6 +231,18 @@ impl Workspace {
             CanvasEvent::ToolFinished => this.select_tool(Tool::Move, cx),
         })
         .detach();
+        // The inspector styles the text selected while editing in place.
+        let text_inspector = inspector.clone();
+        cx.subscribe_in(
+            &canvas,
+            window,
+            move |_, _, event: &canvas::TextSelectionChanged, window, cx| {
+                text_inspector.update(cx, |panel, cx| {
+                    panel.set_text_selection(event.0, window, cx)
+                })
+            },
+        )
+        .detach();
 
         let session_events = cx.subscribe_in(&session, window, Self::on_session_event);
         cx.observe(&crate::updates::Updates::entity(cx), |_, _, cx| cx.notify())

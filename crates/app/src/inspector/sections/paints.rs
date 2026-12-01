@@ -223,6 +223,21 @@ impl<V: 'static> PaintsEditor<V> {
         }
     }
 
+    /// Opens or closes the paint popover, and tells the canvas which fill
+    /// is being edited so it can show that gradient's handles.
+    fn set_open(&mut self, open: Option<OpenPopover>, window: &mut Window) {
+        let editing = open.as_ref().and_then(|open| {
+            let layer = self.selection.as_ref()?.nodes().first()?.id();
+            (self.list == PaintList::Fills).then_some((layer, open.index))
+        });
+        self.open = open;
+        if editing != self.edits.editing_paint() {
+            self.edits.set_editing_paint(editing);
+            // The panel announces the change when it next draws.
+            window.refresh();
+        }
+    }
+
     /// Whether the list has paints (Stroke shows its settings only then).
     pub fn has_paints(&self) -> bool {
         match &self.listed {
@@ -268,7 +283,7 @@ impl<V: 'static> PaintsEditor<V> {
                     open.popover
                         .update(cx, |popover, cx| popover.show(paint, cx));
                 }
-                _ => self.open = None,
+                _ => self.set_open(None, window),
             }
         }
         !matches!(self.listed, Listed::Hidden)
@@ -345,7 +360,7 @@ impl<V: 'static> PaintsEditor<V> {
 
     fn toggle_popover(&mut self, index: usize, window: &mut Window, cx: &mut Context<V>) {
         if self.open.as_ref().is_some_and(|open| open.index == index) {
-            self.open = None;
+            self.set_open(None, window);
             cx.notify();
             return;
         }
@@ -366,7 +381,7 @@ impl<V: 'static> PaintsEditor<V> {
             .unwrap_or_default();
         let popover =
             cx.new(|cx| PaintPopover::new(list, index, paint, colors, &edits, window, cx));
-        self.open = Some(OpenPopover { index, popover });
+        self.set_open(Some(OpenPopover { index, popover }), window);
         cx.notify();
     }
 
@@ -497,8 +512,8 @@ impl<V: 'static> PaintsEditor<V> {
             side_popover(
                 ("paint-popover", index),
                 open.popover.clone(),
-                cx.listener(move |section, _, _, cx| {
-                    slot(section).open = None;
+                cx.listener(move |section, _, window, cx| {
+                    slot(section).set_open(None, window);
                     cx.notify();
                 }),
                 window,

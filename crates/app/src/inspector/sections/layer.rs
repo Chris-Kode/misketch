@@ -49,7 +49,7 @@ impl Section for LayerSection {
     fn new(edits: &Edits, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut controls = Controls::new(edits, window, cx);
         let opacity = controls.number_in(
-            "O",
+            "",
             "%",
             (0., 100.),
             Property::new(
