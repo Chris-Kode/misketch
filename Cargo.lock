@@ -3004,6 +3004,15 @@ dependencies = [
 [[package]]
 name = "misketch-agent"
 version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "base64",
+ "dirs",
+ "getrandom 0.3.4",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "misketch-core"
