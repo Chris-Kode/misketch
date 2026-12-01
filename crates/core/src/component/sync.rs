@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use super::properties::keeps_characters;
 use super::{follows_source, overridable};
 use crate::touch::{Origin, Touch, Touched};
-use crate::{Edit, NodeId, NodeKind, NodePatch};
+use crate::{Edit, LayoutMode, NodeId, NodeKind, NodePatch};
 
 /// Properties whose instance values may legitimately differ from the main
 /// component's without an override (resizing an instance moves its layers),
@@ -144,6 +144,42 @@ fn note_properties(
     }
 }
 
+/// Where the mirror of layer `source` goes when its parent is sized
+/// differently from `source`'s (an instance resized away from its main
+/// component): `source`'s box carried over by its constraints. `None` when
+/// the parents have the same size, or the mirror's parent lays it out
+/// itself (auto layout) or is not a frame.
+fn constrained_geometry(
+    edit: &Edit<'_>,
+    source: NodeId,
+    mirror: NodeId,
+) -> Option<(kurbo::Size, kurbo::Affine)> {
+    let source_node = edit.node(source)?;
+    let source_parent = edit.node(edit.parent(source)?)?;
+    let mirror_parent = edit.node(edit.parent(mirror)?)?;
+    let frame_like = matches!(
+        mirror_parent.kind,
+        NodeKind::Frame | NodeKind::Component | NodeKind::Instance
+    );
+    let differs = (source_parent.size.width - mirror_parent.size.width).abs() > 1e-6
+        || (source_parent.size.height - mirror_parent.size.height).abs() > 1e-6;
+    if !frame_like || mirror_parent.layout.mode != LayoutMode::None || !differs {
+        return None;
+    }
+    Some(crate::layout::constrained_box(
+        source_node,
+        source_parent.size,
+        mirror_parent.size,
+    ))
+}
+
+fn transforms_differ(a: kurbo::Affine, b: kurbo::Affine) -> bool {
+    a.as_coeffs()
+        .iter()
+        .zip(b.as_coeffs())
+        .any(|(a, b)| (a - b).abs() > 1e-6)
+}
+
 /// `patch` (which makes `target` like the layer it mirrors) without the
 /// text characters a component property controls on `target`.
 fn keep_bound_characters(target: &crate::Node, patch: &mut NodePatch) {
@@ -194,6 +230,20 @@ fn push(
         let mut patch = target.diff(source);
         patch.retain(|field| fields.contains(field) && follows_source(target, field));
         keep_bound_characters(target, &mut patch);
+        if (patch.transform.is_some() || patch.size.is_some())
+            && let Some((size, transform)) = constrained_geometry(edit, id, mirror)
+            && let Some(current) = edit.node(mirror)
+        {
+            // Keep only what the carried-over box actually changes.
+            patch.transform = patch
+                .transform
+                .and(Some(transform))
+                .filter(|transform| transforms_differ(*transform, current.transform));
+            patch.size = patch
+                .size
+                .and(Some(size))
+                .filter(|size| *size != current.size);
+        }
         if patch.is_empty() {
             continue;
         }
