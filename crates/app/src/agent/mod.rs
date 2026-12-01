@@ -81,6 +81,8 @@ struct Turn {
     /// Reply text of finished blocks; streaming deltas follow it.
     committed: String,
     stopping: bool,
+    /// Claude Code reported a login problem; the reply already says so.
+    authentication_failed: bool,
     started: Instant,
 }
 
@@ -247,7 +249,10 @@ impl Agent {
                 None
             }
         };
-        let discovery = cx.observe_global::<Discovery>(|agent, cx| agent.start_next_turn(cx));
+        let discovery = cx.observe_global::<Discovery>(|agent, cx| {
+            agent.start_next_turn(cx);
+            cx.notify();
+        });
         let session_events = cx.observe(session, |_, _, cx| cx.notify());
         Self {
             session: session.downgrade(),
@@ -308,6 +313,7 @@ impl Agent {
             reply: self.conversation.messages.len() - 1,
             committed: String::new(),
             stopping: false,
+            authentication_failed: false,
             started: Instant::now(),
         });
         if self.live.is_none() {
@@ -465,7 +471,16 @@ impl Agent {
             }
             Event::TurnFinished(summary) => self.turn_finished(summary, cx),
             Event::AuthenticationFailed { message } => {
-                self.conversation.messages.push(Message::problem(message));
+                match self.turn.as_mut() {
+                    Some(turn) => {
+                        turn.authentication_failed = true;
+                        if let Some(reply) = self.conversation.messages.get_mut(turn.reply) {
+                            reply.text = message;
+                            reply.problem = true;
+                        }
+                    }
+                    None => self.conversation.messages.push(Message::problem(message)),
+                }
                 self.save();
             }
             Event::Exited { code, stderr } => self.claude_exited(code, stderr, cx),
@@ -484,7 +499,12 @@ impl Agent {
             self.restart_fresh(cx);
             return;
         }
+        let authentication_failed = self
+            .turn
+            .as_ref()
+            .is_some_and(|turn| turn.authentication_failed);
         let end = match summary.outcome {
+            _ if authentication_failed => TurnEnd::Stopped(None),
             TurnOutcome::Success => TurnEnd::Done,
             TurnOutcome::Interrupted => TurnEnd::Stopped(None),
             TurnOutcome::MaxTurns => TurnEnd::Stopped(Some(
