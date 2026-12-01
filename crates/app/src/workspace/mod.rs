@@ -326,6 +326,8 @@ impl Workspace {
             "view.previous_region" => self.cycle_region(-1, window, cx),
             "view.share" => self.open_share_dialog(window, cx),
             "file.import" => self.open_import(cx),
+            "version.save_named" => self.open_save_version(window, cx),
+            "version.history" => self.open_version_history(window, cx),
             "find.open" => self.open_find(window, cx),
             "comments.list" => self.toggle_comments(window, cx),
             // The person's ⌘⇧E asks what and how to export; the agent runs
@@ -947,6 +949,7 @@ impl Render for Workspace {
             );
 
         let toolbar = Toolbar::new(self.tool, self.remembered_tools.clone())
+            .menu_open(self.tool_menu.is_open())
             // Read the current tool now, not at render time, so a quick
             // second click on the active slot still offers its variants.
             .on_click(cx.listener(|this, tool: &Tool, window, cx| {

@@ -191,6 +191,7 @@ pub struct Toolbar {
     active: Tool,
     remembered: Vec<Tool>,
     on_click: Option<Handler<Tool>>,
+    menu_open: bool,
 }
 
 impl Toolbar {
@@ -201,12 +202,19 @@ impl Toolbar {
             active,
             remembered: remembered.into_iter().collect(),
             on_click: None,
+            menu_open: false,
         }
     }
 
     /// A toolbar with the move tool active and no handlers (the gallery).
     pub fn preview() -> Self {
         Self::new(Tool::Move, [])
+    }
+
+    /// Marks the active slot's variants menu as open (its tooltip hides).
+    pub fn menu_open(mut self, open: bool) -> Self {
+        self.menu_open = open;
+        self
     }
 
     /// Runs with the tool a slot shows when the slot is clicked.
@@ -260,6 +268,7 @@ impl RenderOnce for Toolbar {
                 let mut button = IconButton::new(tool.name(), tool.icon(), tool.name())
                     .in_toolbar()
                     .active(active)
+                    .menu_open(active && self.menu_open)
                     .on_click(move |_, window, cx| {
                         if let Some(handler) = &on_click {
                             handler(&tool, window, cx);

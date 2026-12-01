@@ -59,6 +59,8 @@ const SHELL: &[(&str, &str, &str, Option<&str>)] = &[
     ),
     ("view.share", "Share…", NO_ARGUMENTS, None),
     ("file.import", "Import…", NO_ARGUMENTS, None),
+    ("version.save_named", "Save version…", NO_ARGUMENTS, None),
+    ("version.history", "Version history…", NO_ARGUMENTS, None),
     ("find.open", "Find…", NO_ARGUMENTS, Some("cmd-f")),
     ("comments.list", "Show comments", NO_ARGUMENTS, None),
     ("panels.layers", "Show layers", NO_ARGUMENTS, Some("alt-1")),

@@ -2,8 +2,8 @@
 //! left; the actor row, share and the zoom level in mono at the right.
 
 use gpui::{
-    App, Context, DismissEvent, Entity, Focusable, IntoElement, SharedString, Subscription, Window,
-    div, prelude::*, relative,
+    App, Context, Entity, IntoElement, SharedString, Subscription, Window, div, prelude::*,
+    relative,
 };
 use misketch_core::NodeId;
 use misketch_editor::{ActorId, Editor, Role};
@@ -13,10 +13,7 @@ use super::Workspace;
 use crate::{
     actor::{Actor, Avatar},
     app, commands,
-    components::{
-        Button, ButtonKind, Dialog, IconButton, Menu, Select, TextInput, TextInputEvent,
-        select::SelectEvent, tooltip::Tooltip,
-    },
+    components::{Button, IconButton, Menu, Select, select::SelectEvent, tooltip::Tooltip},
     icons::Icon,
     keymap::RunCommand,
     session::{Session, SessionEvent},
@@ -318,50 +315,21 @@ impl Workspace {
         let Some(page) = current_page(editor) else {
             return;
         };
-        let name = page_name(editor, page);
-        let input = cx.new(|cx| {
-            let mut input = TextInput::new(window, cx);
-            input.set_text(name.to_string(), cx);
-            input.select_all_on_focus();
-            input
-        });
-        let rename = {
-            let input = input.clone();
-            move |window: &mut Window, cx: &mut App| {
-                let name = input.read(cx).text().trim().to_string();
-                if !name.is_empty() {
-                    let rename = RunCommand::with_arguments(
-                        "page.rename",
-                        json!({ "page": page, "name": name }),
-                    );
-                    window.dispatch_action(Box::new(rename), cx);
-                }
-            }
-        };
-        let field = cx.new(|_| NameField {
-            input: input.clone(),
-        });
-        let dialog = cx.new(|cx| {
-            Dialog::new("Rename page", cx)
-                .content(field)
-                .action("Cancel", ButtonKind::Default, |_, _| {}, cx)
-                .action("Rename", ButtonKind::Primary, rename.clone(), cx)
-        });
-        cx.subscribe_in(&input, window, {
-            let dialog = dialog.downgrade();
-            move |_, _, event: &TextInputEvent, window, cx| {
-                if matches!(event, TextInputEvent::Submitted) {
-                    rename(window, cx);
-                }
-                if matches!(event, TextInputEvent::Submitted | TextInputEvent::Cancelled) {
-                    dialog.update(cx, |_, cx| cx.emit(DismissEvent)).ok();
-                }
-            }
-        })
-        .detach();
-        self.open_dialog(dialog, window, cx);
-        window.focus(&input.focus_handle(cx), cx);
-        input.update(cx, |input, cx| input.select_all_text(cx));
+        let name = page_name(editor, page).to_string();
+        self.ask_for_name(
+            "Rename page",
+            "Rename",
+            name,
+            move |name, window, cx| {
+                let rename = RunCommand::with_arguments(
+                    "page.rename",
+                    json!({ "page": page, "name": name }),
+                );
+                window.dispatch_action(Box::new(rename), cx);
+            },
+            window,
+            cx,
+        );
     }
 
     /// The zoom level's menu: the view commands with their shortcuts.
@@ -421,32 +389,6 @@ fn page_name(editor: &Editor, page: NodeId) -> SharedString {
 /// A menu handler that runs `command` through the window's handler.
 fn dispatch(command: RunCommand) -> impl Fn(&mut Window, &mut App) + 'static {
     move |window, cx| window.dispatch_action(Box::new(command.clone()), cx)
-}
-
-/// A single text field in a dialog.
-struct NameField {
-    input: Entity<TextInput>,
-}
-
-impl Render for NameField {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = Theme::of(cx);
-        let colors = *theme.colors();
-        let focused = self.input.read(cx).is_focused(window);
-        div()
-            .flex()
-            .items_center()
-            .h(metrics::CONTROL_HEIGHT)
-            .px(metrics::SPACE_2)
-            .rounded(radius::R2)
-            .bg(colors.surface_raised)
-            .border_1()
-            .border_color(colors.rule)
-            .when(focused, |this| this.focus_ring(theme))
-            .type_style(TypeStyle::Ui)
-            .text_color(colors.text)
-            .child(self.input.clone())
-    }
 }
 
 /// The share dialog's list: everyone in the file with their role, which
