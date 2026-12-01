@@ -119,6 +119,7 @@ impl ClaudeCode {
         let mut child = Command::new(&self.path)
             .args(arguments(options, &mcp.json, &mcp.server_names))
             .current_dir(&options.project_dir)
+            .env("PATH", &self.search_path)
             // Claude Code treats this as being nested inside another session.
             .env_remove("CLAUDECODE")
             .stdin(Stdio::piped())

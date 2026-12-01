@@ -93,8 +93,8 @@ impl McpConfigFile {
 
     /// The app-level list of servers the person wants in every project:
     /// `mcp.json` in misketch's folder of the platform's configuration
-    /// directory (`~/.config/misketch` on Linux, `~/Library/Application
-    /// Support/misketch` on macOS, `%APPDATA%\misketch` on Windows).
+    /// directory (`~/Library/Application Support/misketch` on macOS,
+    /// `~/.config/misketch` on Linux).
     pub fn app() -> Self {
         let base = dirs::config_dir()
             .or_else(dirs::home_dir)
