@@ -93,6 +93,8 @@ pub enum Category {
     Comment,
     /// Export presets and exporting.
     Export,
+    /// Prototype interactions, flows and presenting them.
+    Prototype,
     /// Pages.
     Page,
     /// Undo, redo and reverting runs.

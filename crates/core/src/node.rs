@@ -356,6 +356,18 @@ node_fields! {
     /// Pages and frames only: ruler guides.
     guides: Vec<Guide> = Vec::new(),
 
+    /// What the layer does in a prototype when it is clicked, hovered and
+    /// so on.
+    interactions: Vec<crate::prototype::Interaction> = Vec::new(),
+    /// Frames only: which way content larger than the frame scrolls in a
+    /// prototype.
+    overflow: crate::prototype::Overflow = crate::prototype::Overflow::None,
+    /// How the layer behaves when the frame it is in scrolls.
+    scroll_position: crate::prototype::ScrollPosition = crate::prototype::ScrollPosition::Scrolls,
+    /// Pages only: the prototype's flows, device and presentation
+    /// background.
+    prototype: crate::prototype::PrototypeSettings = crate::prototype::PrototypeSettings::default(),
+
     /// Ellipses only: the arc that is drawn.
     arc: ArcData = ArcData::default(),
     /// Polygons and stars only: number of corners or points.

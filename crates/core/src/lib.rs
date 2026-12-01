@@ -22,6 +22,7 @@ mod node;
 mod page_index;
 mod paint;
 mod project;
+pub mod prototype;
 mod restore;
 pub mod shape;
 mod stroke;
