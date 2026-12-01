@@ -308,7 +308,7 @@ pub struct ClipboardCopyAs {
 impl Command for ClipboardCopyAs {
     type Output = ();
     const ID: &'static str = "clipboard.copy_as";
-    const LABEL: &'static str = "Copy as image";
+    const LABEL: &'static str = "Copy as PNG or SVG";
     const DESCRIPTION: &'static str = "Puts layers on the system clipboard as a PNG image (several layers together, as they look on the canvas) or as SVG markup (one layer), for pasting into other apps. Returns nothing.";
     const CATEGORY: Category = Category::Clipboard;
     const KIND: CommandKind = CommandKind::Host;

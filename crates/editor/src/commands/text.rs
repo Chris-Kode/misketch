@@ -60,7 +60,7 @@ pub struct TextSetCharacters {
 impl Command for TextSetCharacters {
     type Output = ();
     const ID: &'static str = "text.set_characters";
-    const LABEL: &'static str = "Edit text";
+    const LABEL: &'static str = "Replace text";
     const DESCRIPTION: &'static str = "Replaces the whole text of text layers, keeping the layer's base style and dropping range styles. Returns nothing.";
     const CATEGORY: Category = Category::Text;
     const KIND: CommandKind = CommandKind::Edit;
@@ -358,7 +358,7 @@ pub struct TextAdjustFontSize {
 impl Command for TextAdjustFontSize {
     type Output = ();
     const ID: &'static str = "text.adjust_font_size";
-    const LABEL: &'static str = "Change font size";
+    const LABEL: &'static str = "Step font size";
     const DESCRIPTION: &'static str = "Adds `delta` pixels to every font size in a text range or whole layers (never below 1px), keeping mixed sizes mixed. Returns nothing.";
     const CATEGORY: Category = Category::Text;
     const KIND: CommandKind = CommandKind::Edit;

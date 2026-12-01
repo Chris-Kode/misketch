@@ -165,7 +165,7 @@ pub struct LayerResize {
 impl Command for LayerResize {
     type Output = ();
     const ID: &'static str = "layer.resize";
-    const LABEL: &'static str = "Resize";
+    const LABEL: &'static str = "Set size";
     const DESCRIPTION: &'static str = "Sets the width and/or height of layers, keeping their origin (top-left) in place; children follow their constraints. Returns nothing.";
     const CATEGORY: Category = Category::Arrange;
     const KIND: CommandKind = CommandKind::Edit;
@@ -205,10 +205,6 @@ impl Command for LayerRotate {
     const CATEGORY: Category = Category::Arrange;
     const KIND: CommandKind = CommandKind::Edit;
     const NEEDS_SELECTION: bool = true;
-    const SHORTCUTS: &'static [Shortcut] = &[
-        Shortcut::with("shift-alt-left", r#"{"degrees":90}"#),
-        Shortcut::with("shift-alt-right", r#"{"degrees":-90}"#),
-    ];
 
     fn run(self, context: &mut Context) -> Result<(), CommandError> {
         let layers = context.targets(&self.layers)?;
@@ -664,8 +660,8 @@ impl Command for LayerDistribute {
     const KIND: CommandKind = CommandKind::Edit;
     const NEEDS_SELECTION: bool = true;
     const SHORTCUTS: &'static [Shortcut] = &[
-        Shortcut::with("alt-shift-h", r#"{"axis":"horizontal"}"#),
-        Shortcut::with("alt-shift-v", r#"{"axis":"vertical"}"#),
+        Shortcut::with("ctrl-alt-h", r#"{"axis":"horizontal"}"#),
+        Shortcut::with("ctrl-alt-v", r#"{"axis":"vertical"}"#),
     ];
 
     fn run(self, context: &mut Context) -> Result<(), CommandError> {
