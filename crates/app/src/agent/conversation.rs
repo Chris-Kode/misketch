@@ -78,12 +78,17 @@ pub struct Conversation {
 
 impl Conversation {
     /// The conversation saved in `state_folder`, or an empty one if there is
-    /// none or it cannot be read.
+    /// none or it cannot be read. A reply cut off by quitting mid-run is
+    /// dropped.
     pub fn load(state_folder: &Path) -> Self {
-        fs::read_to_string(path(state_folder))
+        let mut conversation: Self = fs::read_to_string(path(state_folder))
             .ok()
             .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        conversation
+            .messages
+            .retain(|message| !message.text.trim().is_empty());
+        conversation
     }
 
     /// Writes the conversation to `state_folder`, atomically. A failure is
