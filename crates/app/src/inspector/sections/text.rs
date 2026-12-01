@@ -166,6 +166,10 @@ fn caret_style(node: &Node, caret: std::ops::Range<usize>) -> TextStyle {
         paragraph_spacing: pick(&style.paragraph_spacing, base.paragraph_spacing),
         decoration: pick(&style.decoration, base.decoration),
         case: pick(&style.case, base.case),
+        features: pick(&style.features, base.features.clone()),
+        variations: pick(&style.variations, base.variations.clone()),
+        paragraph_indent: pick(&style.paragraph_indent, base.paragraph_indent),
+        list_spacing: pick(&style.list_spacing, base.list_spacing),
     }
 }
 

@@ -6,8 +6,11 @@ use std::ops::Range;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use std::collections::BTreeMap;
+
 use super::{
-    LetterSpacing, LineHeight, TextCase, TextData, TextDecoration, TextSpan, TextStyle, fonts,
+    AxisTag, FontFeature, LetterSpacing, LineHeight, ListKind, ListStyle, MAX_LIST_LEVEL,
+    Paragraph, TextCase, TextData, TextDecoration, TextSpan, TextStyle, fonts,
 };
 use crate::Paint;
 
@@ -43,8 +46,16 @@ pub struct RangeStyle {
     pub paragraph_spacing: Mixed<f64>,
     pub decoration: Mixed<TextDecoration>,
     pub case: Mixed<TextCase>,
+    pub features: Mixed<BTreeMap<FontFeature, bool>>,
+    pub variations: Mixed<BTreeMap<AxisTag, f64>>,
+    pub paragraph_indent: Mixed<f64>,
+    pub list_spacing: Mixed<f64>,
     /// The range's own fills; `Same(None)` means the layer's fills.
     pub fills: Mixed<Option<Vec<Paint>>>,
+    /// The link over the range; `Same(None)` means no link.
+    pub link: Mixed<Option<String>>,
+    /// The list settings of the characters in the range.
+    pub list: Mixed<Option<ListStyle>>,
 }
 
 impl RangeStyle {
@@ -60,7 +71,13 @@ impl RangeStyle {
             paragraph_spacing: Mixed::Same(style.paragraph_spacing),
             decoration: Mixed::Same(style.decoration),
             case: Mixed::Same(style.case),
+            features: Mixed::Same(style.features.clone()),
+            variations: Mixed::Same(style.variations.clone()),
+            paragraph_indent: Mixed::Same(style.paragraph_indent),
+            list_spacing: Mixed::Same(style.list_spacing),
             fills: Mixed::Same(segment.fills.clone()),
+            link: Mixed::Same(segment.link.clone()),
+            list: Mixed::Same(segment.list),
         }
     }
 
@@ -75,7 +92,13 @@ impl RangeStyle {
         self.paragraph_spacing.merge(&style.paragraph_spacing);
         self.decoration.merge(&style.decoration);
         self.case.merge(&style.case);
+        self.features.merge(&style.features);
+        self.variations.merge(&style.variations);
+        self.paragraph_indent.merge(&style.paragraph_indent);
+        self.list_spacing.merge(&style.list_spacing);
         self.fills.merge(&segment.fills);
+        self.link.merge(&segment.link);
+        self.list.merge(&segment.list);
     }
 }
 
@@ -94,6 +117,23 @@ struct Segment {
     range: Range<usize>,
     style: TextStyle,
     fills: Option<Vec<Paint>>,
+    link: Option<String>,
+    list: Option<ListStyle>,
+}
+
+impl Segment {
+    /// Whether `other` is formatted exactly like this segment.
+    fn formatted_like(&self, other: &Segment) -> bool {
+        self.style == other.style
+            && self.fills == other.fills
+            && self.link == other.link
+            && self.list == other.list
+    }
+
+    /// Whether the segment carries anything beyond its style.
+    fn has_range_data(&self) -> bool {
+        self.fills.is_some() || self.link.is_some() || self.list.is_some()
+    }
 }
 
 impl TextData {
@@ -155,6 +195,120 @@ impl TextData {
     /// the layer's fills.
     pub fn set_fills(&mut self, range: Range<usize>, fills: Option<Vec<Paint>>) {
         self.edit_segments(range, |segment| segment.fills = fills.clone());
+    }
+
+    /// Links the characters in `range` to `url`, or with `None` removes
+    /// their link. The link is drawn with the range's own style.
+    pub fn set_link(&mut self, range: Range<usize>, url: Option<String>) {
+        self.edit_segments(range, |segment| segment.link = url.clone());
+    }
+
+    /// The URL linked from the character at `offset` (the one after a caret
+    /// placed there), if any. Offsets out of range have no link.
+    pub fn link_at(&self, offset: usize) -> Option<&str> {
+        let run = self
+            .style_runs()
+            .into_iter()
+            .find(|run| run.range.contains(&offset))?;
+        self.spans.get(run.span?)?.link.as_deref()
+    }
+
+    /// The text's paragraphs, in order. A text always has at least one; a
+    /// trailing `\n` starts an empty last paragraph. Each paragraph's list
+    /// settings are those of its first character, which for an empty
+    /// paragraph is the `\n` ending it (for an empty last paragraph, the one
+    /// before it, so a new line typed after a list item continues the list).
+    pub fn paragraphs(&self) -> Vec<Paragraph> {
+        let segments = self.segments();
+        // A paragraph's first character; an empty last paragraph has none,
+        // so the line break before it stands in.
+        let list_at = |offset: usize| {
+            let probe = offset.min(self.characters.len().saturating_sub(1));
+            segments
+                .iter()
+                .find(|segment| segment.range.contains(&probe))
+                .and_then(|segment| segment.list)
+        };
+        let mut paragraphs = Vec::new();
+        let mut start = 0;
+        for (index, character) in self.characters.char_indices() {
+            if character == '\n' {
+                paragraphs.push(Paragraph {
+                    range: start..index,
+                    list: list_at(start),
+                });
+                start = index + 1;
+            }
+        }
+        let end = self.characters.len();
+        paragraphs.push(Paragraph {
+            range: start..end,
+            list: list_at(start),
+        });
+        paragraphs
+    }
+
+    /// Makes every paragraph that `range` touches a list item of `kind`
+    /// (keeping each one's level), or with `None` a plain paragraph again.
+    /// Typing Enter at the end of a list item continues the list, since the
+    /// new paragraph takes the list of the character before it.
+    pub fn set_list(&mut self, range: Range<usize>, kind: Option<ListKind>) {
+        for paragraph in self.paragraphs_touching(range) {
+            let level = self
+                .paragraphs()
+                .into_iter()
+                .find(|candidate| candidate.range.start == paragraph.start)
+                .and_then(|candidate| candidate.list)
+                .map_or(0, |list| list.level);
+            let list = kind.map(|kind| ListStyle { kind, level });
+            self.set_paragraph_list(paragraph, list);
+        }
+    }
+
+    /// Changes the nesting level of the list items `range` touches by
+    /// `delta` (Tab is `+1`, Shift-Tab `-1`), between 0 and
+    /// [`MAX_LIST_LEVEL`]. Plain paragraphs are left alone.
+    pub fn change_list_level(&mut self, range: Range<usize>, delta: i32) {
+        for paragraph in self.paragraphs_touching(range) {
+            let current = self
+                .paragraphs()
+                .into_iter()
+                .find(|candidate| candidate.range.start == paragraph.start)
+                .and_then(|candidate| candidate.list);
+            if let Some(mut list) = current {
+                list.level = (i64::from(list.level) + i64::from(delta))
+                    .clamp(0, i64::from(MAX_LIST_LEVEL)) as u32;
+                self.set_paragraph_list(paragraph, Some(list));
+            }
+        }
+    }
+
+    /// The ranges of the paragraphs `range` touches, each including the
+    /// `\n` that ends it (so its list setting covers the whole paragraph).
+    fn paragraphs_touching(&self, range: Range<usize>) -> Vec<Range<usize>> {
+        let range = self.clamp(range);
+        self.paragraphs()
+            .into_iter()
+            .filter(|paragraph| {
+                paragraph.range.start <= range.end && range.start <= paragraph.range.end
+            })
+            .map(|paragraph| {
+                let end = (paragraph.range.end + 1).min(self.characters.len());
+                paragraph.range.start..end
+            })
+            .collect()
+    }
+
+    /// Sets the list of one paragraph. An empty last paragraph has no
+    /// characters to carry the setting, so its list comes from the line
+    /// break before it.
+    fn set_paragraph_list(&mut self, paragraph: Range<usize>, list: Option<ListStyle>) {
+        let range = if paragraph.is_empty() {
+            paragraph.start.saturating_sub(1)..paragraph.start
+        } else {
+            paragraph
+        };
+        self.edit_segments(range, |segment| segment.list = list);
     }
 
     /// The style of the characters in `range`, property by property. An
@@ -249,6 +403,8 @@ impl TextData {
                 range: 0..0,
                 style: self.style.clone(),
                 fills: None,
+                link: None,
+                list: None,
             })
     }
 
@@ -295,6 +451,8 @@ impl TextData {
                     range: run.range,
                     style: span.map_or_else(|| self.style.clone(), |span| span.style.clone()),
                     fills: span.and_then(|span| span.fills.clone()),
+                    link: span.and_then(|span| span.link.clone()),
+                    list: span.and_then(|span| span.list),
                 }
             })
             .collect()
@@ -311,9 +469,7 @@ impl TextData {
         {
             match merged.last_mut() {
                 Some(last)
-                    if last.range.end == segment.range.start
-                        && last.style == segment.style
-                        && last.fills == segment.fills =>
+                    if last.range.end == segment.range.start && last.formatted_like(&segment) =>
                 {
                     last.range.end = segment.range.end;
                 }
@@ -327,12 +483,14 @@ impl TextData {
         }
         self.spans = merged
             .into_iter()
-            .filter(|segment| segment.style != self.style || segment.fills.is_some())
+            .filter(|segment| segment.style != self.style || segment.has_range_data())
             .map(|segment| TextSpan {
                 start: segment.range.start,
                 end: segment.range.end,
                 style: segment.style,
                 fills: segment.fills,
+                link: segment.link,
+                list: segment.list,
             })
             .collect();
     }

@@ -19,18 +19,20 @@ use cosmic_text::FontSystem;
 use cosmic_text::fontdb::{self, Database, Source};
 use swash::scale::ScaleContext;
 
+use super::{AxisTag, FontAxis, FontFeature};
+
 /// The family used when a requested family is not available.
 pub const DEFAULT_FAMILY: &str = "Inter";
 
 const BUNDLED_FONTS: [&[u8]; 8] = [
-    include_bytes!("../../assets/fonts/inter/Inter-Regular.ttf"),
-    include_bytes!("../../assets/fonts/inter/Inter-Italic.ttf"),
-    include_bytes!("../../assets/fonts/inter/Inter-Medium.ttf"),
-    include_bytes!("../../assets/fonts/inter/Inter-MediumItalic.ttf"),
-    include_bytes!("../../assets/fonts/inter/Inter-SemiBold.ttf"),
-    include_bytes!("../../assets/fonts/inter/Inter-SemiBoldItalic.ttf"),
-    include_bytes!("../../assets/fonts/inter/Inter-Bold.ttf"),
-    include_bytes!("../../assets/fonts/inter/Inter-BoldItalic.ttf"),
+    include_bytes!("../../assets/fonts/inter/Inter-Regular.otf"),
+    include_bytes!("../../assets/fonts/inter/Inter-Italic.otf"),
+    include_bytes!("../../assets/fonts/inter/Inter-Medium.otf"),
+    include_bytes!("../../assets/fonts/inter/Inter-MediumItalic.otf"),
+    include_bytes!("../../assets/fonts/inter/Inter-SemiBold.otf"),
+    include_bytes!("../../assets/fonts/inter/Inter-SemiBoldItalic.otf"),
+    include_bytes!("../../assets/fonts/inter/Inter-Bold.otf"),
+    include_bytes!("../../assets/fonts/inter/Inter-BoldItalic.otf"),
 ];
 
 /// One face of a family, as offered in a font picker.
@@ -237,6 +239,98 @@ fn is_font_file(path: &Path) -> bool {
         })
 }
 
+/// The OpenType features the face used for `family` at `weight` and
+/// `italic` offers (missing families use the default family), in the order
+/// of [`FontFeature::all`]. Small caps are offered as [`super::TextCase`]
+/// values when the font has `smcp`; check with [`has_small_caps`].
+pub fn features(family: &str, weight: u16, italic: bool) -> Vec<FontFeature> {
+    let tags = feature_tags(family, weight, italic);
+    FontFeature::all()
+        .into_iter()
+        .filter(|feature| {
+            feature
+                .tags()
+                .iter()
+                .any(|tag| tags.contains(&swash::tag_from_bytes(tag)))
+        })
+        .collect()
+}
+
+/// Whether the face used for `family` at `weight` and `italic` has real
+/// small capitals (the `smcp` feature).
+pub fn has_small_caps(family: &str, weight: u16, italic: bool) -> bool {
+    feature_tags(family, weight, italic).contains(&swash::tag_from_bytes(b"smcp"))
+}
+
+fn feature_tags(family: &str, weight: u16, italic: bool) -> HashSet<u32> {
+    let resolved = resolve_family(family);
+    let catalog = service().read();
+    let Some(id) = catalog.face_of(&resolved, weight, italic) else {
+        return HashSet::new();
+    };
+    catalog
+        .database
+        .with_face_data(id, |data, index| {
+            let font = swash::FontRef::from_index(data, index as usize)?;
+            Some(font.features().map(|feature| feature.tag()).collect())
+        })
+        .flatten()
+        .unwrap_or_default()
+}
+
+/// The variable axes of `family` (missing families use the default
+/// family): every axis any of its faces has, by tag, with the widest
+/// range. Empty for families without variable fonts.
+pub fn axes(family: &str) -> Vec<FontAxis> {
+    let resolved = resolve_family(family);
+    let catalog = service().read();
+    let mut axes: Vec<FontAxis> = Vec::new();
+    let faces = catalog.database.faces().filter(|face| {
+        face.families
+            .first()
+            .is_some_and(|(name, _)| name.eq_ignore_ascii_case(&resolved))
+    });
+    for face in faces {
+        let found: Vec<FontAxis> = catalog
+            .database
+            .with_face_data(face.id, |data, index| {
+                let font = swash::FontRef::from_index(data, index as usize)?;
+                Some(
+                    font.variations()
+                        .map(|axis| FontAxis {
+                            tag: AxisTag(axis.tag().to_be_bytes()),
+                            name: axis
+                                .name(None)
+                                .map(|name| name.to_string())
+                                .unwrap_or_else(|| AxisTag(axis.tag().to_be_bytes()).to_string()),
+                            min: f64::from(axis.min_value()),
+                            default: f64::from(axis.default_value()),
+                            max: f64::from(axis.max_value()),
+                        })
+                        .collect(),
+                )
+            })
+            .flatten()
+            .unwrap_or_default();
+        for axis in found {
+            match axes.iter_mut().find(|known| known.tag == axis.tag) {
+                Some(known) => {
+                    known.min = known.min.min(axis.min);
+                    known.max = known.max.max(axis.max);
+                }
+                None => axes.push(axis),
+            }
+        }
+    }
+    axes
+}
+
+/// The family color emoji are drawn with, if one is installed or
+/// registered.
+pub fn emoji_family() -> Option<String> {
+    service().read().emoji_family.clone()
+}
+
 /// The family name text asking for `requested` is laid out with: the
 /// available family's own spelling, or [`DEFAULT_FAMILY`].
 pub(super) fn resolve_family(requested: &str) -> String {
@@ -331,6 +425,7 @@ fn service() -> &'static Service {
             family_index: HashMap::new(),
             revision: 0,
             registered_bytes: HashMap::new(),
+            emoji_family: None,
         };
         catalog.rebuild();
         Service {
@@ -358,9 +453,66 @@ struct Catalog {
     family_index: HashMap<String, usize>,
     revision: u64,
     registered_bytes: HashMap<blake3::Hash, Vec<String>>,
+    /// The family emoji are drawn with: an available family whose faces
+    /// carry color glyphs.
+    emoji_family: Option<String>,
 }
 
 impl Catalog {
+    /// The best available color emoji family: well-known ones first, then
+    /// any family named like an emoji font whose face has color glyphs.
+    fn find_emoji_family(&self) -> Option<String> {
+        const PREFERRED: [&str; 5] = [
+            "Apple Color Emoji",
+            "Noto Color Emoji",
+            "Segoe UI Emoji",
+            "Twemoji Mozilla",
+            "JoyPixels",
+        ];
+        let named_emoji = self
+            .families
+            .iter()
+            .filter(|family| family.name.to_lowercase().contains("emoji"))
+            .map(|family| family.name.as_str());
+        PREFERRED
+            .iter()
+            .copied()
+            .filter(|name| self.find_family(name).is_some())
+            .chain(named_emoji)
+            .find(|name| self.has_color_glyphs(name))
+            .map(str::to_owned)
+    }
+
+    fn has_color_glyphs(&self, family: &str) -> bool {
+        self.face_of(family, 400, false).is_some_and(|id| {
+            self.database
+                .with_face_data(id, |data, index| {
+                    let font = swash::FontRef::from_index(data, index as usize)?;
+                    Some(
+                        font.color_strikes().next().is_some()
+                            || font.color_palettes().next().is_some(),
+                    )
+                })
+                .flatten()
+                .unwrap_or(false)
+        })
+    }
+
+    /// The face text asking for `family`, `weight` and `italic` is drawn
+    /// with.
+    fn face_of(&self, family: &str, weight: u16, italic: bool) -> Option<fontdb::ID> {
+        self.database.query(&fontdb::Query {
+            families: &[fontdb::Family::Name(family)],
+            weight: fontdb::Weight(weight),
+            stretch: fontdb::Stretch::Normal,
+            style: if italic {
+                fontdb::Style::Italic
+            } else {
+                fontdb::Style::Normal
+            },
+        })
+    }
+
     fn find_family(&self, name: &str) -> Option<usize> {
         self.family_index.get(&name.to_lowercase()).copied()
     }
@@ -410,6 +562,7 @@ impl Catalog {
             .map(|(index, family)| (family.name.to_lowercase(), index))
             .collect();
         self.families = families.into();
+        self.emoji_family = self.find_emoji_family();
         self.revision += 1;
     }
 }

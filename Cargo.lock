@@ -3213,6 +3213,7 @@ dependencies = [
  "serde_json",
  "swash",
  "thiserror 2.0.21",
+ "unicode-properties",
  "unicode-segmentation",
 ]
 
