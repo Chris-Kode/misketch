@@ -294,6 +294,7 @@ impl Base {
             };
             let painter =
                 Painter::new(&self.snapshot.document, &self.snapshot.scene, images, scale)
+                    .sharing_layers()
                     .split(split);
             let offset = Vec2::new(f64::from(x), f64::from(y)) * f64::from(TILE_SIZE);
             let page_to_device = Affine::translate(-offset) * Affine::scale(scale);
@@ -379,7 +380,8 @@ impl Sprite {
         slot.get_or_init(|| {
             let scale = f64::from_bits(level);
             let painter =
-                Painter::new(&self.snapshot.document, &self.snapshot.scene, images, scale);
+                Painter::new(&self.snapshot.document, &self.snapshot.scene, images, scale)
+                    .sharing_layers();
             let tile = TILE_SIZE as i32;
             let mut surface = Surface::new(IntRect::from_xywh(
                 x * tile,

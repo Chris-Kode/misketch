@@ -105,6 +105,9 @@ pub(crate) struct Painter<'a> {
     pub zoom: f64,
     /// Draw only one side of lifted layers; `None` draws everything.
     split: Option<&'a Split>,
+    /// Whether layers with effects are kept for reuse (by other tiles of
+    /// the same snapshot); pointless for one-off renders.
+    shares_layers: bool,
     /// Whether drawing has reached the lifted layers.
     passed: Cell<bool>,
 }
@@ -147,11 +150,21 @@ impl<'a> Painter<'a> {
             images,
             zoom,
             split: None,
+            shares_layers: false,
             passed: Cell::new(false),
         }
     }
 
     /// The same painter drawing only one side of `split`.
+    /// The same painter keeping layers with effects for reuse by the other
+    /// tiles drawn from the same snapshot.
+    pub(crate) fn sharing_layers(self) -> Self {
+        Self {
+            shares_layers: true,
+            ..self
+        }
+    }
+
     pub(crate) fn split(self, split: &'a Split) -> Self {
         Self {
             split: Some(split),
@@ -311,7 +324,7 @@ impl Painter<'_> {
             && !effects.clone().any(Effect::reads_backdrop)
             && (!draws_children(node) || self.document.children(id).is_empty())
             && u64::from(device_bounds.width()) * u64::from(device_bounds.height()) <= LARGEST;
-        if !worth_it {
+        if !worth_it || !self.shares_layers {
             return None;
         }
         let [a, b, c, d, e, f] = to_device.as_coeffs();

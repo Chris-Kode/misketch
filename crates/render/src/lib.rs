@@ -84,12 +84,24 @@ impl Renderer {
         let Some(rect) = round_out(bounds.scale_from_origin(scale)) else {
             return Image::default();
         };
-        let Some(mut surface) = Surface::new(rect) else {
-            return Image::default();
-        };
-        self.painter(document, &scene, scale)
-            .draw_root(node, Affine::scale(scale), &mut surface);
-        Image::from_pixmap(surface.pixmap)
+        // Backdrop effects inside the layer read around each band.
+        let apron = (scene.backdrop_reach(document, node) * scale).ceil() as i32;
+        let pixmap = in_bands(rect, |band| {
+            let mut surface = Surface::new(outset(band, apron))?;
+            self.painter(document, &scene, scale).draw_root(
+                node,
+                Affine::scale(scale),
+                &mut surface,
+            );
+            let crop = tiny_skia::IntRect::from_xywh(
+                band.x() - surface.origin.0,
+                band.y() - surface.origin.1,
+                band.width(),
+                band.height(),
+            )?;
+            surface.pixmap.clone_rect(crop)
+        });
+        pixmap.map(Image::from_pixmap).unwrap_or_default()
     }
 
     /// Renders the part of `page` inside `area` (page coordinates) at
@@ -107,12 +119,12 @@ impl Renderer {
             return Image::default();
         };
         let page_to_device = Affine::scale(scale) * Affine::translate(-area.origin().to_vec2());
-        let pixmap = render_region(
-            &self.painter(document, &scene, scale),
-            page,
-            page_to_device,
-            rect,
-        );
+        let pixmap = in_bands(rect, |band| {
+            let painter = self.painter(document, &scene, scale);
+            let offset = Affine::translate((-f64::from(band.x()), -f64::from(band.y())));
+            let local = tiny_skia::IntRect::from_xywh(0, 0, band.width(), band.height())?;
+            render_region(&painter, page, offset * page_to_device, local)
+        });
         pixmap.map(Image::from_pixmap).unwrap_or_default()
     }
 
@@ -145,6 +157,54 @@ impl Renderer {
     fn painter<'a>(&'a self, document: &'a Document, scene: &'a Scene, zoom: f64) -> Painter<'a> {
         Painter::new(document, scene, &self.images, zoom)
     }
+}
+
+/// Draws `rect` (device pixels) with `draw`, which returns the pixels of
+/// the part of `rect` it is given. Large images are split into horizontal
+/// bands drawn on all cores; drawing is seamless across bands as it is
+/// across canvas tiles.
+fn in_bands(
+    rect: tiny_skia::IntRect,
+    draw: impl Fn(tiny_skia::IntRect) -> Option<tiny_skia::Pixmap> + Sync,
+) -> Option<tiny_skia::Pixmap> {
+    const SMALLEST_BAND: u32 = 128;
+    let threads = std::thread::available_parallelism().map_or(1, |count| count.get()) as u32;
+    let count = threads
+        .min(rect.height() / SMALLEST_BAND)
+        .min((u64::from(rect.width()) * u64::from(rect.height()) / (256 * 256)) as u32)
+        .max(1);
+    if count == 1 {
+        return draw(rect);
+    }
+    let step = rect.height().div_ceil(count);
+    let bands: Vec<tiny_skia::IntRect> = (0..count)
+        .filter_map(|index| {
+            let top = index * step;
+            let height = step.min(rect.height().saturating_sub(top));
+            (height > 0).then(|| {
+                tiny_skia::IntRect::from_xywh(rect.x(), rect.y() + top as i32, rect.width(), height)
+            })?
+        })
+        .collect();
+    let drawn: Vec<Option<tiny_skia::Pixmap>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = bands
+            .iter()
+            .map(|band| scope.spawn(|| draw(*band)))
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().ok().flatten())
+            .collect()
+    });
+    let mut image = tiny_skia::Pixmap::new(rect.width(), rect.height())?;
+    let row = rect.width() as usize * 4;
+    for (band, pixels) in bands.iter().zip(drawn) {
+        let pixels = pixels?;
+        let top = (band.y() - rect.y()) as usize;
+        image.data_mut()[top * row..(top + band.height() as usize) * row]
+            .copy_from_slice(pixels.data());
+    }
+    Some(image)
 }
 
 /// `scale`, reduced if needed so `bounds` stays within [`MAX_IMAGE_SIZE`].

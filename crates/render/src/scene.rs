@@ -115,20 +115,35 @@ impl Scenes {
     const KEPT: usize = 4;
 
     /// The scene of `root` in `document`. A page's scene is kept and brought
-    /// up to date on later calls; other subtrees are built each time, which
-    /// is cheap for them.
+    /// up to date on later calls; it is reused as is for an unchanged
+    /// document (same revision), also for any layer on that page. Other
+    /// subtrees are built each time, which is cheap for them and keeps
+    /// one-off documents (staged prototype frames, previews) from evicting
+    /// pages.
     pub(crate) fn of(&self, document: &Document, root: NodeId) -> Arc<Scene> {
+        let lock = || {
+            self.recent
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+        };
+        let page = document.page_of(root);
+        let unchanged = lock()
+            .iter()
+            .find(|(cached, old, scene)| {
+                Some(*cached) == page
+                    && old.revision() == document.revision()
+                    && !scene.fonts_changed()
+            })
+            .map(|(_, _, scene)| scene.clone());
+        if let Some(scene) = unchanged {
+            return scene;
+        }
         if document
             .node(root)
             .is_none_or(|node| node.kind != NodeKind::Page)
         {
             return Arc::new(Scene::build(document, root));
         }
-        let lock = || {
-            self.recent
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-        };
         let previous = {
             let recent = lock();
             recent
@@ -137,6 +152,11 @@ impl Scenes {
                 .map(|(_, old, scene)| (old.clone(), scene.clone()))
         };
         let scene = match previous {
+            Some((old, scene))
+                if !scene.fonts_changed() && old.revision() == document.revision() =>
+            {
+                scene
+            }
             Some((old, scene)) if !scene.fonts_changed() => {
                 let mut scene = Scene::clone(&scene);
                 scene.refresh(&old, document, root);
