@@ -10,6 +10,7 @@
 
 mod assets;
 mod canvas;
+mod comments;
 mod dialogs;
 mod find;
 mod history;
@@ -32,6 +33,7 @@ use gpui::{
 use self::{
     assets::{AssetsPanel, DraggedComponent},
     canvas::{CanvasEvent, CanvasView},
+    comments::{CommentsEvent, CommentsList},
     find::{FindBar, FindEvent},
     history::HistoryPanel,
     inspector::InspectorPanel,
@@ -179,6 +181,7 @@ pub struct Workspace {
     command_bar: Option<(Entity<CommandBar>, Subscription)>,
     dialog: Option<(Entity<Dialog>, Subscription)>,
     find: Option<(Entity<FindBar>, Subscription)>,
+    comments: Option<(Entity<CommentsList>, Subscription)>,
     page_menu: MenuSlot,
     zoom_menu: MenuSlot,
     tool_menu: MenuSlot,
@@ -257,6 +260,7 @@ impl Workspace {
             command_bar: None,
             dialog: None,
             find: None,
+            comments: None,
             page_menu: MenuSlot::default(),
             zoom_menu: MenuSlot::default(),
             tool_menu: MenuSlot::default(),
@@ -301,6 +305,7 @@ impl Workspace {
             "view.share" => self.open_share_dialog(window, cx),
             "file.import" => self.open_import(cx),
             "find.open" => self.open_find(window, cx),
+            "comments.list" => self.toggle_comments(cx),
             // The person's ⌘⇧E asks what and how to export; the agent runs
             // export.run with the layers' own settings.
             "export.run" if command.arguments().get("path").is_none() => {
@@ -564,6 +569,21 @@ impl Workspace {
                 .action("OK", ButtonKind::Primary, |_, _| {}, cx)
         });
         self.open_dialog(dialog, window, cx);
+    }
+
+    /// Opens or closes the list of the page's comments under the top bar.
+    fn toggle_comments(&mut self, cx: &mut Context<Self>) {
+        if self.comments.take().is_none() {
+            let list = cx.new(|cx| CommentsList::new(self.session.clone(), cx));
+            let events = cx.subscribe(&list, |this, _, event, cx| match event {
+                CommentsEvent::Closed => {
+                    this.comments = None;
+                    cx.notify();
+                }
+            });
+            self.comments = Some((list, events));
+        }
+        cx.notify();
     }
 
     /// Opens the find bar, or focuses it when it is open.
