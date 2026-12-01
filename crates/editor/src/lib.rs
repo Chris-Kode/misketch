@@ -23,11 +23,13 @@ mod clipboard;
 mod command;
 pub mod commands;
 mod comments;
+mod css;
 mod describe;
 mod editor;
 mod event;
 mod geometry;
 mod history;
+mod player;
 mod properties;
 mod registry;
 pub mod snap;
@@ -45,6 +47,7 @@ pub use comments::{Comment, CommentAnchor, CommentId, Comments, Message};
 pub use editor::Editor;
 pub use event::{Event, ExportFile, HostAction, Theme};
 pub use history::{Entry, EntryId, History, Run, RunId, RunOutcome};
+pub use player::{OpenOverlay, Player, PlayerError, RunningTransition};
 pub use properties::{
     ArcArgs, AutoLayoutArgs, ConstraintArgs, CornerRadius, MaskSetting, PaddingInput, PaintInput,
     Properties, SizingArgs, StrokeArgs, TextStyleArgs,

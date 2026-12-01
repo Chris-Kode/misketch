@@ -22,6 +22,7 @@ mod node;
 mod page_index;
 mod paint;
 mod project;
+pub mod prototype;
 mod restore;
 pub mod shape;
 mod stroke;
@@ -33,6 +34,9 @@ mod vector_shape;
 
 pub use assets::Assets;
 pub use color::Color;
+pub use component::{
+    ComponentProperty, ComponentPropertyKind, InstanceProperty, PropertyTarget, PropertyValue,
+};
 pub use document::{Change, Document, DocumentError, Edit, Op};
 pub use effect::{Blur, Effect, Shadow};
 pub use hit::{Hit, HitPart, RectHit};

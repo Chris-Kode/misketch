@@ -385,6 +385,12 @@ pub struct Properties {
     /// "gutter": 20, "margin": 24, "color": "#FF000019"}` or the same with
     /// `rows`.
     pub layout_grids: Option<Vec<LayoutGrid>>,
+    /// Frames only: which way content larger than the frame scrolls in a
+    /// prototype: `none`, `vertical`, `horizontal` or `both`.
+    pub overflow: Option<misketch_core::prototype::Overflow>,
+    /// How the layer moves when its frame scrolls in a prototype:
+    /// `scrolls`, `fixed` or `sticky`.
+    pub scroll_position: Option<misketch_core::prototype::ScrollPosition>,
     /// Containers only: hide content outside the box.
     pub clips_content: Option<bool>,
     /// Use the layer as a mask for the siblings above it.
@@ -476,6 +482,8 @@ impl Properties {
         );
         set(&mut node.effects, &self.effects);
         set(&mut node.layout_grids, &self.layout_grids);
+        set(&mut node.overflow, &self.overflow);
+        set(&mut node.scroll_position, &self.scroll_position);
         set(&mut node.clips_content, &self.clips_content);
         if let Some(mask) = self.mask {
             node.mask = mask.kind();

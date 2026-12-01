@@ -20,6 +20,7 @@ mod icons;
 mod inspector;
 mod keymap;
 mod menu_bar;
+mod presentation;
 mod recent_projects;
 mod seams;
 #[expect(

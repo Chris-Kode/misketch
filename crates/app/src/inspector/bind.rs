@@ -9,7 +9,7 @@
 //! changed, so another actor's edit never resets a field you are typing in
 //! unless it changes that very field.
 
-use std::rc::Rc;
+use std::{cell::RefCell, rc::Rc};
 
 use gpui::{
     AnyElement, App, Context, ElementId, Entity, IntoElement, SharedString, Subscription, Window,
@@ -450,7 +450,8 @@ enum Presentation {
 /// A choice among a few values bound to a property, shown as a select menu
 /// or as a segmented row of icons or labels.
 pub struct Choice<T> {
-    options: Rc<[Opt<T>]>,
+    /// Shared with the select's subscription, so options can change.
+    options: Rc<RefCell<Rc<[Opt<T>]>>>,
     property: Property<T>,
     edits: Edits,
     presentation: Presentation,
@@ -466,8 +467,12 @@ impl<T: Clone + PartialEq + 'static> Choice<T> {
         window: &mut Window,
         cx: &mut Context<V>,
     ) -> Self {
-        let options: Rc<[Opt<T>]> = options.into();
-        let names: Vec<SharedString> = options.iter().map(|option| option.name.clone()).collect();
+        let options: Rc<RefCell<Rc<[Opt<T>]>>> = Rc::new(RefCell::new(options.into()));
+        let names: Vec<SharedString> = options
+            .borrow()
+            .iter()
+            .map(|option| option.name.clone())
+            .collect();
         let select = cx.new(|cx| Select::new(names, None, cx));
         let events = {
             let options = options.clone();
@@ -475,8 +480,12 @@ impl<T: Clone + PartialEq + 'static> Choice<T> {
             let edits = edits.clone();
             cx.subscribe_in(&select, window, move |_, _, event, _, cx| {
                 let SelectEvent::Changed(index) = event;
-                if let Some(option) = options.get(*index) {
-                    edits.commit(property.set(option.value.clone()), cx);
+                let value = options
+                    .borrow()
+                    .get(*index)
+                    .map(|option| option.value.clone());
+                if let Some(value) = value {
+                    edits.commit(property.set(value), cx);
                 }
             })
         };
@@ -495,7 +504,7 @@ impl<T: Clone + PartialEq + 'static> Choice<T> {
     /// A segmented row of `options` bound to `property`.
     pub fn segmented(options: Vec<Opt<T>>, property: Property<T>, edits: &Edits) -> Self {
         Self {
-            options: options.into(),
+            options: Rc::new(RefCell::new(options.into())),
             property,
             edits: edits.clone(),
             presentation: Presentation::Segmented,
@@ -523,9 +532,24 @@ impl<T: Clone + PartialEq + 'static> Choice<T> {
         self.shown.value.as_ref()?.same()
     }
 
+    /// Replaces the options, for choices among things in the file (the
+    /// frames a prototype can lead to).
+    pub fn set_options(&mut self, options: Vec<Opt<T>>, cx: &mut App) {
+        let names: Vec<SharedString> = options.iter().map(|option| option.name.clone()).collect();
+        *self.options.borrow_mut() = options.into();
+        if let Presentation::Select { select, .. } = &self.presentation {
+            let index = self.index_of(self.shown.value.as_ref());
+            select.update(cx, |select, cx| {
+                select.set_options(names, cx);
+                select.set_selected(index, cx);
+            });
+        }
+    }
+
     fn index_of(&self, value: Option<&Shared<T>>) -> Option<usize> {
         let value = value?.same()?;
         self.options
+            .borrow()
             .iter()
             .position(|option| option.value == *value)
     }
@@ -542,7 +566,8 @@ impl<T: Clone + PartialEq + 'static> Choice<T> {
             Presentation::Segmented => {
                 let held = self.shown.holder.is_some();
                 let mut row = Segmented::new(id).selected(self.index_of(self.shown.value.as_ref()));
-                for option in self.options.iter() {
+                let options = self.options.borrow().clone();
+                for option in options.iter() {
                     row = match option.icon {
                         Some(icon) => row.icon(icon, option.name.clone()),
                         None => row.label(option.name.clone()),
@@ -551,7 +576,6 @@ impl<T: Clone + PartialEq + 'static> Choice<T> {
                 if held {
                     return row.disabled(true).into_any_element();
                 }
-                let options = self.options.clone();
                 let property = self.property.clone();
                 let edits = self.edits.clone();
                 row.on_change(move |index, _, cx| {
