@@ -560,7 +560,9 @@ impl Painter<'_> {
         let content = layer.pixmap.clone();
         let content_alpha: Vec<u8> = content
             .data()
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|pixel| pixel[3])
             .collect();
         let Some(mut result) = Pixmap::new(width, height) else {
@@ -663,7 +665,9 @@ impl Painter<'_> {
             pixmap.stroke_path(path, &paint, &stroke, transform, None);
             return pixmap
                 .data()
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .map(|pixel| pixel[3])
                 .collect();
         }
@@ -925,7 +929,13 @@ fn colorize(alpha: &[u8], width: u32, height: u32, shadow: &Shadow) -> Pixmap {
     let mut pixmap = Pixmap::new(width, height).expect("layer sizes are valid");
     let color = shadow.color;
     let premultiplied = [color.r, color.g, color.b].map(|channel| mul_u8(channel, color.a));
-    for (pixel, coverage) in pixmap.data_mut().chunks_exact_mut(4).zip(alpha) {
+    for (pixel, coverage) in pixmap
+        .data_mut()
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(alpha)
+    {
         for (channel, value) in pixel.iter_mut().zip(premultiplied) {
             *channel = mul_u8(value, *coverage);
         }
