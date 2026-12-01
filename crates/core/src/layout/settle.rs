@@ -51,16 +51,13 @@ enum Precedence {
 }
 
 /// Settles everything that `touches` could have affected, recording the
-/// changes in `edit`.
-///
-/// Component changes are mirrored into instances first, so the layout that
-/// follows sees (and settles) the instances as they now are.
-pub(crate) fn settle(edit: &mut Edit<'_>, mut touches: Vec<Touch>) {
+/// changes in `edit`. Runs after component sync and library resolution (see
+/// [`Edit::finish`]), so it sees instances and resolved values as they now
+/// are.
+pub(crate) fn settle(edit: &mut Edit<'_>, touches: Vec<Touch>) {
     if touches.is_empty() {
         return;
     }
-    crate::component::sync(edit, &touches);
-    touches.extend(edit.take_touches());
     edit.with_origin(Origin::Settled, |edit| Solver::new(edit).settle(touches));
 }
 

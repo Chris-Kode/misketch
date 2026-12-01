@@ -1,0 +1,1740 @@
+//! The canvas region: the only region with color (DESIGN.md §6).
+//!
+//! The view paints the session's tiles, the active tool's overlay, frame
+//! titles, the pixel grid and other actors, and routes input:
+//!
+//! - pointer moves are coalesced to one tool update per frame, so a drag
+//!   runs at most one command per frame however fast events arrive;
+//! - two-finger scroll pans, pinch and ⌘-scroll zoom around the pointer,
+//!   space-drag pans with any tool; these move the view at once, never
+//!   animated;
+//! - the view is your actor's viewport in the editor: direct gestures write
+//!   it with `view.set` once per frame, and moves made by commands (zoom to
+//!   fit, follow, zoom to selection) arrive as actor changes and animate
+//!   over `--duration-3`.
+
+use std::ops::Range;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use gpui::{
+    App, Bounds, Context, DispatchPhase, ElementInputHandler, Entity, EntityInputHandler,
+    EventEmitter, ExternalPaths, FocusHandle, Focusable, Hitbox, HitboxBehavior, IntoElement,
+    KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent, Pixels, Point as ScreenPoint,
+    ScrollEvent, Subscription, Task, UTF16Selection, Window, canvas, div, prelude::*,
+};
+use misketch_core::NodeId;
+use misketch_editor::commands::{
+    CommentCreate, CommentReply, CommentResolve, InstanceCreate, LayerRename, SelectionChildren,
+    SelectionParent, SelectionSet, ViewFollow, ViewSet,
+};
+use misketch_editor::{CommentId, Targets};
+
+use super::assets::DraggedComponent;
+use crate::{
+    actor::Actor,
+    canvas::{
+        comments::{self, CommentTarget, PopoverParts},
+        grid::PixelGrid,
+        import,
+        overlay::{Loupe, Overlay},
+        picking::Picker,
+        presence::Presence,
+        rulers,
+        selection_box::SelectionBox,
+        tiles::TileLayer,
+        titles::FrameTitles,
+        tools::{
+            self, EditedPaint, Eyedropper, GradientTool, GuideTool, HandTool, Pointer, Requests,
+            TextEditing, Tool, ToolContext, ToolView, VectorEditing,
+        },
+        viewport::{Projection, View, ViewMotion},
+    },
+    components::text_input::{self, TextInput, TextInputEvent},
+    keymap::RunCommand,
+    session::{Session, SessionEvent},
+    theme::{Theme, ThemeStyled, TypeStyle, metrics},
+    toolbar::Tool as ToolKind,
+};
+
+/// How much one pixel of vertical ⌘-scroll changes the zoom, as a factor
+/// exponent: scrolling 200px doubles or halves it.
+const SCROLL_ZOOM_RATE: f64 = std::f64::consts::LN_2 / 200.;
+/// How many frames the paint statistics cover.
+const STATS_WINDOW: usize = 60;
+
+/// What the canvas tells its owner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CanvasEvent {
+    /// A creation tool finished its shape: the toolbar returns to move.
+    ToolFinished,
+}
+
+/// The text selected while editing a text layer in place, in character
+/// indices (as `text.set_style` takes them). Emitted by the canvas as a
+/// [`TextSelectionChanged`] whenever it changes, so the inspector can style
+/// the selected range.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextSelection {
+    /// The text layer being edited.
+    pub layer: NodeId,
+    /// First selected character.
+    pub start: usize,
+    /// One past the last selected character; equal to `start` at a caret.
+    pub end: usize,
+}
+
+/// In-place text editing started, ended or moved its selection: the new
+/// selection, or `None` when editing ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextSelectionChanged(pub Option<TextSelection>);
+
+/// The canvas region's view. See the module documentation.
+pub struct CanvasView {
+    session: Entity<Session>,
+    focus_handle: FocusHandle,
+    /// The view shown when no animation runs.
+    view: View,
+    motion: Option<ViewMotion>,
+    /// The view the editor last held for you, to tell your own writes from
+    /// moves made by commands.
+    written: Option<View>,
+    page: NodeId,
+    following: bool,
+    region: Bounds<Pixels>,
+    scale_factor: f32,
+    tool_kind: ToolKind,
+    tool: Box<dyn Tool>,
+    editing: Option<TextEditing>,
+    /// Vector edit mode on a layer's points.
+    vector: Option<VectorEditing>,
+    /// The hand borrowed by space-drag or the middle button.
+    hand: Option<HandTool>,
+    /// The eyedropper, while picking a color.
+    eyedropper: Option<Eyedropper>,
+    /// A guide being dragged out of a ruler or moved.
+    guide: Option<GuideTool>,
+    /// A gradient handle being dragged.
+    gradient: Option<GradientTool>,
+    /// The fill whose paint popover is open in the inspector.
+    edited_paint: Option<EditedPaint>,
+    space_held: bool,
+    pointer: Option<Pointer>,
+    move_pending: bool,
+    view_dirty: bool,
+    tiles: TileLayer,
+    grid: PixelGrid,
+    titles: FrameTitles,
+    presence: Presence,
+    list_hover: Option<NodeId>,
+    renaming: Option<Renaming>,
+    /// The text selection last announced.
+    text_selection: Option<TextSelection>,
+    /// The open comment popover.
+    comment: Option<CommentPopover>,
+    /// A popover to open on the next render, where a window is at hand.
+    pending_comment: Option<CommentTarget>,
+    stats: PaintStats,
+    /// Redraws when a finished run's outline or status is due to clear.
+    presence_timer: Option<Task<()>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl EventEmitter<CanvasEvent> for CanvasView {}
+impl EventEmitter<TextSelectionChanged> for CanvasView {}
+
+impl Focusable for CanvasView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl CanvasView {
+    /// The canvas of `session`, showing your actor's page and viewport.
+    pub fn new(session: Entity<Session>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let subscription = cx.subscribe(&session, |this, session, event: &SessionEvent, cx| {
+            match event {
+                SessionEvent::Actor(_) => this.follow_editor(&session, cx),
+                SessionEvent::Hovered => {
+                    let hovered = session.read(cx).hovered_layer();
+                    this.set_hovered_layer(hovered, cx);
+                }
+                SessionEvent::Pixels
+                | SessionEvent::Document
+                | SessionEvent::Selection(_)
+                | SessionEvent::History
+                | SessionEvent::Comments
+                | SessionEvent::Mentioned { .. } => {}
+                SessionEvent::Host(_) | SessionEvent::Saved => return,
+            }
+            cx.notify();
+        });
+        let page = {
+            let editor = session.read(cx).editor();
+            editor
+                .actor(editor.you())
+                .map_or_else(|| editor.document().pages()[0], |you| you.page)
+        };
+        let mut this = Self {
+            session: session.clone(),
+            focus_handle: cx.focus_handle(),
+            view: View {
+                center: Default::default(),
+                zoom: 1.0,
+            },
+            motion: None,
+            written: None,
+            page,
+            following: false,
+            region: Bounds::default(),
+            scale_factor: 1.,
+            tool_kind: ToolKind::Move,
+            tool: tools::for_toolbar(ToolKind::Move),
+            editing: None,
+            vector: None,
+            hand: None,
+            eyedropper: None,
+            guide: None,
+            gradient: None,
+            edited_paint: None,
+            space_held: false,
+            pointer: None,
+            move_pending: false,
+            view_dirty: false,
+            tiles: TileLayer::default(),
+            grid: PixelGrid::default(),
+            titles: FrameTitles::default(),
+            presence: Presence::default(),
+            list_hover: None,
+            renaming: None,
+            text_selection: None,
+            comment: None,
+            pending_comment: None,
+            stats: PaintStats::default(),
+            presence_timer: None,
+            _subscriptions: vec![subscription],
+        };
+        #[cfg(debug_assertions)]
+        crate::canvas::demo::populate(&session, cx);
+        this.follow_editor(&session, cx);
+        this
+    }
+
+    /// Switches to the toolbar's `tool`, ending text editing. Selecting the
+    /// current tool again changes nothing.
+    pub fn set_tool(&mut self, tool: ToolKind, cx: &mut Context<Self>) {
+        if tool == self.tool_kind {
+            return;
+        }
+        self.with_tool(cx, |canvas, tcx| {
+            if let Some(mut editing) = canvas.editing.take() {
+                editing.end(tcx);
+            }
+            canvas.vector = None;
+            canvas.tool.cancel(tcx);
+        });
+        self.tool_kind = tool;
+        self.tool = tools::for_toolbar(tool);
+        cx.notify();
+    }
+
+    /// Outlines `layer` as hovered (the layer list's hover), or nothing.
+    pub fn set_hovered_layer(&mut self, layer: Option<NodeId>, cx: &mut Context<Self>) {
+        if self.list_hover != layer {
+            self.list_hover = layer;
+            cx.notify();
+        }
+    }
+
+    /// Follows `actor`'s viewport (matched by name), or stops following
+    /// with `None`.
+    pub fn follow(&mut self, actor: Option<Actor>, cx: &mut Context<Self>) {
+        let leader = actor.and_then(|actor| {
+            let editor = self.session.read(cx).editor();
+            editor
+                .actors()
+                .find(|candidate| {
+                    candidate.name == actor.name.as_ref() && candidate.id != editor.you()
+                })
+                .map(|candidate| candidate.id)
+        });
+        self.session.update(cx, |session, cx| {
+            let _ = session.run(ViewFollow { actor: leader }, cx);
+        });
+    }
+
+    /// Whether you follow another actor.
+    pub fn is_following(&self) -> bool {
+        self.following
+    }
+
+    fn current_view(&self) -> View {
+        self.motion.map_or(self.view, |motion| motion.current())
+    }
+
+    fn projection(&self) -> Projection {
+        let page = self.page;
+        Projection::new(page, self.current_view(), self.region, self.scale_factor)
+    }
+
+    /// Redraws after `wait`, then again until no finished run's outline or
+    /// status is left to clear.
+    fn presence_timer(wait: Duration, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            let _ = this.update(cx, |this, cx| {
+                this.presence_timer = this
+                    .presence
+                    .next_change()
+                    .map(|wait| Self::presence_timer(wait, cx));
+                cx.notify();
+            });
+        })
+    }
+
+    /// Picks up changes to your actor made by commands: page switches cut,
+    /// viewport moves animate. Also follows other actors' cursors.
+    fn follow_editor(&mut self, session: &Entity<Session>, cx: &mut Context<Self>) {
+        let editor = session.read(cx).editor();
+        let wait = self.presence.update(editor, cx);
+        self.presence_timer = wait.map(|wait| Self::presence_timer(wait, cx));
+        let editor = session.read(cx).editor();
+        let Some(you) = editor.actor(editor.you()) else {
+            return;
+        };
+        let target = View::of(&you.viewport);
+        let page = you.page;
+        self.following = you.following.is_some();
+        if self.page != page || self.written.is_none() {
+            self.page = page;
+            self.view = target;
+            self.motion = None;
+            self.written = Some(target);
+            return;
+        }
+        let moved = self
+            .written
+            .is_none_or(|written| !same_view(written, target));
+        if moved {
+            self.written = Some(target);
+            self.animate_to(target, cx);
+        }
+    }
+
+    fn animate_to(&mut self, target: View, cx: &mut Context<Self>) {
+        let duration = Theme::of(cx).duration(ViewMotion::DURATION);
+        self.motion = Some(ViewMotion::new(self.current_view(), target, duration));
+        self.view = target;
+        cx.notify();
+    }
+
+    /// Moves the view at once (direct manipulation) and writes it to the
+    /// editor on the next frame.
+    fn set_view_now(&mut self, view: View, window: &mut Window, cx: &mut Context<Self>) {
+        self.motion = None;
+        self.view = view;
+        self.view_dirty = true;
+        self.schedule_flush(window, cx);
+        cx.notify();
+    }
+
+    fn schedule_flush(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.move_pending {
+            return;
+        }
+        self.move_pending = true;
+        let entity = cx.entity().downgrade();
+        window.on_next_frame(move |_, cx| {
+            let _ = entity.update(cx, |this, cx| this.flush(cx));
+        });
+    }
+
+    /// Once per frame: hands the latest pointer to the tool and writes the
+    /// view to the editor.
+    fn flush(&mut self, cx: &mut Context<Self>) {
+        self.move_pending = false;
+        if let Some(pointer) = self.pointer {
+            let started = Instant::now();
+            self.with_tool(cx, |canvas, tcx| canvas.active_tool().moved(&pointer, tcx));
+            self.stats.record_input(started.elapsed());
+        }
+        self.flush_view(cx);
+        cx.notify();
+    }
+
+    fn flush_view(&mut self, cx: &mut Context<Self>) {
+        if !self.view_dirty || self.region.size.width <= Pixels::ZERO {
+            return;
+        }
+        self.view_dirty = false;
+        let viewport =
+            Projection::new(self.page, self.view, self.region, self.scale_factor).actor_viewport();
+        self.written = Some(self.view);
+        self.session.update(cx, |session, cx| {
+            let _ = session.run(
+                ViewSet {
+                    x: Some(viewport.center.x),
+                    y: Some(viewport.center.y),
+                    zoom: Some(viewport.zoom),
+                    screen_width: Some(viewport.size.width),
+                    screen_height: Some(viewport.size.height),
+                },
+                cx,
+            );
+        });
+    }
+
+    fn active_tool(&mut self) -> &mut dyn Tool {
+        if let Some(hand) = &mut self.hand {
+            hand
+        } else if let Some(eyedropper) = &mut self.eyedropper {
+            eyedropper
+        } else if let Some(guide) = &mut self.guide {
+            guide
+        } else if let Some(gradient) = &mut self.gradient {
+            gradient
+        } else if let Some(editing) = &mut self.editing {
+            editing
+        } else if let Some(vector) = &mut self.vector {
+            vector
+        } else {
+            self.tool.as_mut()
+        }
+    }
+
+    /// The tool that draws its overlay and picks the cursor: the borrowed
+    /// hand, an editing mode, or the toolbar's tool.
+    fn current_tool(&self) -> &dyn Tool {
+        if let Some(hand) = &self.hand {
+            hand
+        } else if let Some(eyedropper) = &self.eyedropper {
+            eyedropper
+        } else if let Some(guide) = &self.guide {
+            guide
+        } else if let Some(gradient) = &self.gradient {
+            gradient
+        } else if let Some(editing) = &self.editing {
+            editing
+        } else if let Some(vector) = &self.vector {
+            vector
+        } else {
+            self.tool.as_ref()
+        }
+    }
+
+    /// Runs `work` with a tool context, then carries out what the tool
+    /// asked for.
+    fn with_tool(
+        &mut self,
+        cx: &mut Context<Self>,
+        work: impl FnOnce(&mut Self, &mut ToolContext),
+    ) {
+        let session = self.session.clone();
+        let projection = self.projection();
+        let mut requests = Requests::default();
+        {
+            let mut tool_cx = ToolContext::new(&session, projection, &mut requests, cx);
+            work(self, &mut tool_cx);
+        }
+        self.carry_out(requests, cx);
+    }
+
+    fn carry_out(&mut self, requests: Requests, cx: &mut Context<Self>) {
+        if self.eyedropper.as_ref().is_some_and(Eyedropper::is_done) {
+            self.eyedropper = None;
+            cx.notify();
+        }
+        if let Some(view) = requests.view {
+            self.motion = None;
+            self.view = view;
+            self.view_dirty = true;
+        }
+        if (requests.stop_editing || requests.edit_text.is_some())
+            && let Some(mut editing) = self.editing.take()
+        {
+            let layer = editing.layer();
+            self.with_tool(cx, |_, tcx| editing.end(tcx));
+            if requests.edit_text.is_none() {
+                self.session.update(cx, |session, cx| {
+                    let _ = session.run(
+                        SelectionSet {
+                            layers: vec![layer],
+                        },
+                        cx,
+                    );
+                });
+            }
+        }
+        if (requests.stop_editing || requests.edit_vector.is_some())
+            && let Some(vector) = self.vector.take()
+        {
+            let layer = vector.layer();
+            self.session.update(cx, |session, cx| {
+                let _ = session.run(
+                    SelectionSet {
+                        layers: vec![layer],
+                    },
+                    cx,
+                );
+            });
+        }
+        if let Some(layer) = requests.edit_vector {
+            self.vector = Some(VectorEditing::new(layer));
+            self.tool = tools::for_toolbar(self.tool_kind);
+        }
+        if let Some(layer) = requests.edit_text {
+            let document = self.session.read(cx).editor().document();
+            self.editing = Some(TextEditing::new(layer, document));
+            // The press that started editing never reaches the tool's
+            // release (editing takes the pointer), so start it afresh.
+            self.tool = tools::for_toolbar(self.tool_kind);
+            if self.tool_kind != ToolKind::Move {
+                cx.emit(CanvasEvent::ToolFinished);
+                self.tool_kind = ToolKind::Move;
+                self.tool = tools::for_toolbar(ToolKind::Move);
+            }
+        }
+        if let Some(target) = requests.comment {
+            self.pending_comment = Some(target);
+        }
+        if requests.finished {
+            self.tool_kind = ToolKind::Move;
+            self.tool = tools::for_toolbar(ToolKind::Move);
+            cx.emit(CanvasEvent::ToolFinished);
+        }
+        cx.notify();
+    }
+
+    fn pointer_at(
+        &self,
+        position: ScreenPoint<Pixels>,
+        modifiers: Modifiers,
+        clicks: usize,
+    ) -> Pointer {
+        Pointer {
+            position,
+            page: self.projection().to_page(position),
+            modifiers,
+            clicks,
+        }
+    }
+
+    fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus_handle, cx);
+        if self.comment.take().is_some() {
+            cx.notify();
+        }
+        let mut pointer = self.pointer_at(event.position, event.modifiers, event.click_count);
+        self.pointer = Some(pointer);
+        if event.button == MouseButton::Middle || (self.space_held && self.editing.is_none()) {
+            let mut hand = HandTool::default();
+            self.with_tool(cx, |_, tcx| hand.press(&pointer, tcx));
+            self.hand = Some(hand);
+            return;
+        }
+        if event.button != MouseButton::Left {
+            return;
+        }
+        if self.eyedropper.is_some() {
+            self.with_tool(cx, |canvas, tcx| canvas.active_tool().press(&pointer, tcx));
+            return;
+        }
+        if let Some(mut gradient) = self.grab_gradient(event.position, cx) {
+            self.with_tool(cx, |_, tcx| gradient.press(&pointer, tcx));
+            self.gradient = Some(gradient);
+            return;
+        }
+        if let Some(mut guide) = self.grab_guide(event.position, cx) {
+            self.with_tool(cx, |_, tcx| guide.press(&pointer, tcx));
+            self.guide = Some(guide);
+            return;
+        }
+        if self.editing.is_none()
+            && self.tool_kind == ToolKind::Move
+            && let Some(frame) = self.titles.at(event.position)
+        {
+            if event.click_count >= 2 {
+                self.rename_frame(frame, window, cx);
+                return;
+            }
+            // A press on a title grabs the frame as if pressed inside it.
+            self.session.update(cx, |session, cx| {
+                let _ = session.run(
+                    SelectionSet {
+                        layers: vec![frame],
+                    },
+                    cx,
+                );
+            });
+            let document = self.session.read(cx).editor().document();
+            let corner = document.world_bounds(frame).origin();
+            pointer.page = corner + misketch_core::geometry::Vec2::new(0.5, 0.5);
+            pointer.clicks = 1;
+        }
+        self.with_tool(cx, |canvas, tcx| canvas.active_tool().press(&pointer, tcx));
+    }
+
+    fn mouse_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let clicks = self.pointer.map_or(1, |pointer| pointer.clicks);
+        self.pointer = Some(self.pointer_at(event.position, event.modifiers, clicks));
+        self.schedule_flush(window, cx);
+    }
+
+    fn mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let pointer = self.pointer_at(event.position, event.modifiers, event.click_count);
+        self.pointer = Some(pointer);
+        if let Some(mut hand) = self.hand.take() {
+            self.with_tool(cx, |_, tcx| {
+                hand.moved(&pointer, tcx);
+                hand.release(&pointer, tcx);
+            });
+            return;
+        }
+        if let Some(mut gradient) = self.gradient.take() {
+            self.with_tool(cx, |_, tcx| {
+                gradient.moved(&pointer, tcx);
+                gradient.release(&pointer, tcx);
+            });
+            return;
+        }
+        if let Some(mut guide) = self.guide.take() {
+            self.with_tool(cx, |_, tcx| {
+                guide.moved(&pointer, tcx);
+                guide.release(&pointer, tcx);
+            });
+            return;
+        }
+        if event.button != MouseButton::Left {
+            return;
+        }
+        self.with_tool(cx, |canvas, tcx| {
+            let tool = canvas.active_tool();
+            tool.moved(&pointer, tcx);
+            tool.release(&pointer, tcx);
+        });
+    }
+
+    fn scroll(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let delta = event.delta.pixel_delta(window.line_height());
+        let view = self.current_view();
+        let view = if event.modifiers.platform || event.modifiers.control {
+            let anchor = event.position - self.region.origin;
+            let zoom = view.zoom * (f64::from(delta.y) * SCROLL_ZOOM_RATE).exp();
+            view.zoomed_at(zoom, anchor, self.region.size)
+        } else {
+            view.panned(delta)
+        };
+        self.set_view_now(view, window, cx);
+        if let Some(pointer) = &mut self.pointer {
+            pointer.page = Projection::new(self.page, view, self.region, self.scale_factor)
+                .to_page(pointer.position);
+        }
+    }
+
+    fn pinch(&mut self, event: &PinchEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let anchor = event.position - self.region.origin;
+        let view = self.current_view();
+        let view = view.zoomed_at(
+            view.zoom * f64::from(1. + event.delta),
+            anchor,
+            self.region.size,
+        );
+        self.set_view_now(view, window, cx);
+    }
+
+    fn modifiers_changed(
+        &mut self,
+        event: &ModifiersChangedEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(pointer) = &mut self.pointer
+            && pointer.modifiers != event.modifiers
+        {
+            pointer.modifiers = event.modifiers;
+            self.schedule_flush(window, cx);
+        }
+    }
+
+    fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.editing.is_some() {
+            let keystroke = event.keystroke.clone();
+            let mut handled = false;
+            self.with_tool(cx, |canvas, tcx| {
+                handled = canvas.active_tool().key(&keystroke, tcx);
+            });
+            if handled {
+                cx.stop_propagation();
+            }
+            return;
+        }
+        if event.keystroke.key == "space" && !event.is_held {
+            self.space_held = true;
+            cx.notify();
+        }
+        let plain = event.keystroke.modifiers == Modifiers::default();
+        if event.keystroke.key == "i" && plain && !event.is_held && !self.is_busy() {
+            self.start_picking(Eyedropper::for_selection(), cx);
+            cx.stop_propagation();
+        }
+    }
+
+    /// Picks a color from the canvas with the eyedropper: a loupe follows the
+    /// pointer until a click picks the color under it, which `picked`
+    /// receives; Esc (or another pick) cancels and `picked` receives `None`.
+    /// The canvas takes focus so Esc reaches it.
+    pub fn pick_color(
+        &mut self,
+        picked: impl FnOnce(Option<misketch_core::Color>, &mut App) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus_handle, cx);
+        self.start_picking(Eyedropper::for_callback(Box::new(picked)), cx);
+    }
+
+    fn start_picking(&mut self, eyedropper: Eyedropper, cx: &mut Context<Self>) {
+        if let Some(mut previous) = self.eyedropper.take() {
+            self.with_tool(cx, |_, tcx| {
+                previous.cancel(tcx);
+            });
+        }
+        self.eyedropper = Some(eyedropper);
+        if let Some(pointer) = self.pointer {
+            self.with_tool(cx, |canvas, tcx| canvas.active_tool().moved(&pointer, tcx));
+        }
+        cx.notify();
+    }
+
+    fn key_up(&mut self, event: &KeyUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.key == "space" {
+            self.space_held = false;
+            cx.notify();
+        }
+    }
+
+    /// Commands bound to keys reach the canvas before the workspace runs
+    /// them: the canvas takes the ones that mean something else here.
+    fn command(&mut self, action: &RunCommand, window: &mut Window, cx: &mut Context<Self>) {
+        let id = action.id.as_ref();
+        if self.editing.is_some() {
+            let key = match id {
+                "clipboard.copy" => Some("c"),
+                "clipboard.cut" => Some("x"),
+                "clipboard.paste" => Some("v"),
+                "selection.all" => Some("a"),
+                _ => None,
+            };
+            if let Some(key) = key {
+                let keystroke = Keystroke {
+                    modifiers: Modifiers::secondary_key(cx),
+                    key: key.into(),
+                    key_char: None,
+                };
+                self.with_tool(cx, |canvas, tcx| {
+                    canvas.active_tool().key(&keystroke, tcx);
+                });
+                return;
+            }
+        }
+        // Keys bound to commands that mean something else to the tool in
+        // use (enter finishes a pen path, delete removes vector points).
+        let key = match id {
+            "selection.children" => Some("enter"),
+            "layer.delete" => Some("backspace"),
+            _ => None,
+        };
+        if let Some(key) = key {
+            let keystroke = Keystroke {
+                modifiers: Modifiers::default(),
+                key: key.into(),
+                key_char: None,
+            };
+            let mut handled = false;
+            self.with_tool(cx, |canvas, tcx| {
+                handled = canvas.active_tool().key(&keystroke, tcx);
+            });
+            if handled {
+                return;
+            }
+        }
+        if id == "clipboard.paste"
+            && let Some(item) = cx.read_from_clipboard()
+        {
+            let at = self.pointer_on_canvas();
+            if import::paste(&self.session.clone(), &item, at, cx) {
+                return;
+            }
+        }
+        match id {
+            "selection.clear" | "view.stop_following" => {
+                let mut cancelled = false;
+                self.with_tool(cx, |canvas, tcx| {
+                    cancelled = canvas.active_tool().cancel(tcx)
+                });
+                if cancelled {
+                    return;
+                }
+                if self.following {
+                    self.follow(None, cx);
+                    return;
+                }
+                if self.step_out(cx) {
+                    return;
+                }
+                cx.propagate();
+            }
+            "selection.children" => {
+                let text = {
+                    let editor = self.session.read(cx).editor();
+                    let selection = editor
+                        .actor(editor.you())
+                        .map(|actor| actor.selection.clone());
+                    match selection.as_deref() {
+                        Some([single]) if tools::is_text(editor.document(), *single) => {
+                            Some(*single)
+                        }
+                        _ => None,
+                    }
+                };
+                match text {
+                    Some(layer) => self.carry_out(
+                        Requests {
+                            edit_text: Some(layer),
+                            ..Requests::default()
+                        },
+                        cx,
+                    ),
+                    None => {
+                        self.session.update(cx, |session, cx| {
+                            let _ = session.run(SelectionChildren::default(), cx);
+                        });
+                    }
+                }
+            }
+            _ => {
+                let _ = window;
+                cx.propagate();
+            }
+        }
+    }
+
+    /// Esc with a nested selection selects its parent. Returns whether it
+    /// did.
+    fn step_out(&mut self, cx: &mut Context<Self>) -> bool {
+        let nested = {
+            let editor = self.session.read(cx).editor();
+            let document = editor.document();
+            editor.actor(editor.you()).is_some_and(|actor| {
+                actor
+                    .selection
+                    .first()
+                    .and_then(|first| document.parent(*first))
+                    .is_some_and(|parent| parent != actor.page)
+            })
+        };
+        if nested {
+            self.session.update(cx, |session, cx| {
+                let _ = session.run(SelectionParent::default(), cx);
+            });
+        }
+        nested
+    }
+
+    /// Renames a frame in place: a field replaces its title until enter
+    /// or a click elsewhere commits (`layer.rename`) or esc cancels.
+    fn rename_frame(&mut self, frame: NodeId, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self
+            .session
+            .read(cx)
+            .editor()
+            .document()
+            .node(frame)
+            .map(|node| node.name.clone())
+            .unwrap_or_default();
+        let input = cx.new(|cx| {
+            let mut input = TextInput::new(window, cx);
+            input.set_text(name, cx);
+            input.select_all_on_focus();
+            input
+        });
+        let subscription = cx.subscribe_in(&input, window, |this, input, event, window, cx| {
+            let commit = match event {
+                TextInputEvent::Submitted | TextInputEvent::Blurred => true,
+                TextInputEvent::Cancelled => false,
+                TextInputEvent::Changed => return,
+            };
+            let Some(renaming) = this.renaming.take() else {
+                return;
+            };
+            let name = input.read(cx).text().trim().to_string();
+            if commit && !name.is_empty() {
+                this.session.update(cx, |session, cx| {
+                    let _ = session.run(
+                        LayerRename {
+                            layers: Targets::layers([renaming.frame]),
+                            name,
+                            find: None,
+                        },
+                        cx,
+                    );
+                });
+            }
+            window.focus(&this.focus_handle, cx);
+            cx.notify();
+        });
+        // The field exists once it is drawn; focus it then.
+        let field = input.clone();
+        window.on_next_frame(move |window, cx| {
+            window.focus(&field.focus_handle(cx), cx);
+            field.update(cx, |field, cx| field.select_all_text(cx));
+        });
+        self.renaming = Some(Renaming {
+            frame,
+            input,
+            _subscription: subscription,
+        });
+        cx.notify();
+    }
+
+    /// Paints pixels, grid, titles and overlay, and registers input
+    /// listeners. Runs once per frame.
+    fn paint_canvas(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        hitbox: Hitbox,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let started = Instant::now();
+        let scale_factor = window.scale_factor();
+        if bounds != self.region || scale_factor != self.scale_factor {
+            self.region = bounds;
+            self.scale_factor = scale_factor;
+            self.view_dirty = true;
+            self.schedule_flush(window, cx);
+        }
+        if let Some(motion) = self.motion {
+            if motion.is_finished() {
+                self.motion = None;
+            } else {
+                window.request_animation_frame();
+            }
+        }
+        if self.presence.is_moving() {
+            window.request_animation_frame();
+        }
+        // Modifier changes do not always reach a listener (the canvas may
+        // not be on the focus path), so the frame checks them too: alt shows
+        // distances, shift constrains a drag.
+        let modifiers = window.modifiers();
+        if let Some(pointer) = &mut self.pointer
+            && pointer.modifiers != modifiers
+        {
+            pointer.modifiers = modifiers;
+            self.schedule_flush(window, cx);
+        }
+        let projection = self.projection();
+        let frame = self.session.update(cx, |session, _| {
+            session.frame(&projection.render_viewport())
+        });
+        window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
+            let options = self.view_options(cx);
+            if options.outlines {
+                let document = self.session.read(cx).editor().document();
+                crate::canvas::outlines::paint(document, &projection, window, cx);
+            } else {
+                self.tiles.paint(&frame, &projection, window);
+            }
+            let rule = Theme::of(cx).colors().rule;
+            if options.pixel_grid {
+                self.grid.paint(&projection, rule, window);
+            }
+            let session = self.session.read(cx);
+            let editor = session.editor();
+            let document = editor.document().clone();
+            let overlay = self.overlay(&projection, cx);
+            // Other actors' name tags sit where a selected frame's title is;
+            // the tag names the same thing, so the title steps aside.
+            let mut untitled: Vec<NodeId> = {
+                let editor = self.session.read(cx).editor();
+                editor
+                    .actors()
+                    .filter(|actor| actor.id != editor.you() && actor.page == self.page)
+                    .flat_map(|actor| actor.selection.iter().copied())
+                    .collect()
+            };
+            untitled.extend(self.renaming.as_ref().map(|renaming| renaming.frame));
+            self.titles
+                .paint(&document, &projection, &untitled, window, cx);
+            if options.layout_grids {
+                rulers::paint_layout_grids(&document, &projection, self.titles.frames(), window);
+            }
+            if options.rulers {
+                let dragged = self.guide.as_ref().and_then(GuideTool::dragged);
+                rulers::paint_guides(&document, &projection, dragged, window, cx);
+            }
+            overlay.paint(&projection, window, cx);
+            if options.rulers {
+                let marked = {
+                    let editor = self.session.read(cx).editor();
+                    editor
+                        .actor(editor.you())
+                        .and_then(|you| editor.document().bounds_of(you.selection.iter().copied()))
+                };
+                rulers::paint_rulers(&projection, marked, window, cx);
+            }
+        });
+
+        let cursor = if self.hand.is_some() || (self.space_held && self.editing.is_none()) {
+            if self.hand.as_ref().is_some_and(|hand| hand.is_busy()) {
+                gpui::CursorStyle::ClosedHand
+            } else {
+                gpui::CursorStyle::OpenHand
+            }
+        } else {
+            let editor = self.session.read(cx).editor();
+            let view = ToolView {
+                editor,
+                projection: &projection,
+                pointer: self.pointer,
+            };
+            let over_guide = self.tool_kind == ToolKind::Move
+                && self.editing.is_none()
+                && self.vector.is_none()
+                && self.guide.is_none()
+                && self.view_options(cx).rulers;
+            let guide = over_guide
+                .then_some(self.pointer)
+                .flatten()
+                .and_then(|pointer| {
+                    rulers::guide_at(editor.document(), &projection, pointer.position)
+                });
+            match guide {
+                Some(guide) => tools::guide_cursor(guide.axis),
+                None => self.current_tool().cursor(&view),
+            }
+        };
+        window.set_cursor_style(cursor, &hitbox);
+        if self.editing.is_some() {
+            window.handle_input(
+                &self.focus_handle,
+                ElementInputHandler::new(bounds, cx.entity()),
+                cx,
+            );
+        }
+        self.listen(hitbox, window, cx);
+        self.stats.record(started.elapsed(), self.tiles.len());
+    }
+
+    fn overlay(&self, projection: &Projection, cx: &App) -> Overlay {
+        let editor = self.session.read(cx).editor();
+        let document = editor.document();
+        let view = ToolView {
+            editor,
+            projection,
+            pointer: self
+                .pointer
+                .filter(|pointer| self.region.contains(&pointer.position)),
+        };
+        let selection = view.selection();
+        let mut overlay = Overlay {
+            selection: SelectionBox::of(document, selection),
+            members: if selection.len() > 1 {
+                selection
+                    .iter()
+                    .filter_map(|layer| SelectionBox::of(document, &[*layer]))
+                    .map(|bounds| bounds.corners())
+                    .collect()
+            } else {
+                Vec::new()
+            },
+            ..Overlay::default()
+        };
+        if let Some(layer) = self.list_hover
+            && let Some(bounds) = SelectionBox::of(document, &[layer])
+        {
+            overlay.hover.push(bounds.corners());
+        }
+        self.current_tool().overlay(&mut overlay, &view);
+        if self.eyedropper.is_some()
+            && let Some(pointer) = view.pointer
+        {
+            overlay.loupe = Some(Loupe {
+                at: pointer.page,
+                pixels: self.tiles.pixels_around(
+                    pointer.position,
+                    projection,
+                    metrics::LOUPE_CELLS,
+                    tools::canvas_color(cx),
+                ),
+            });
+        }
+        if overlay.vector.is_none()
+            && let Some(paint) = self.edited_paint
+        {
+            overlay.vector = tools::gradient::marks(document, paint);
+        }
+        overlay
+    }
+
+    /// Registers this frame's input listeners. Moves and releases are heard
+    /// anywhere in the window while a gesture is in progress, so a drag
+    /// that leaves the canvas still ends.
+    fn listen(&mut self, hitbox: Hitbox, window: &mut Window, cx: &mut Context<Self>) {
+        let entity = cx.entity().downgrade();
+        let down_hitbox = hitbox.clone();
+        let target = entity.clone();
+        // While picking a color, presses over the canvas pick even under a
+        // popover's backdrop (the color picker that asked stays open): they
+        // are taken in the capture phase, before the backdrop sees them.
+        let picking = self.eyedropper.is_some();
+        let region = self.region;
+        window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+            let picks = picking
+                && phase == DispatchPhase::Capture
+                && event.button == MouseButton::Left
+                && region.contains(&event.position);
+            if picks {
+                cx.stop_propagation();
+                let _ = target.update(cx, |this, cx| this.mouse_down(event, window, cx));
+            } else if phase == DispatchPhase::Bubble && down_hitbox.is_hovered(window) {
+                let _ = target.update(cx, |this, cx| this.mouse_down(event, window, cx));
+            }
+        });
+        let move_hitbox = hitbox.clone();
+        let target = entity.clone();
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+            if phase != DispatchPhase::Bubble {
+                return;
+            }
+            let hovered =
+                move_hitbox.is_hovered(window) || (picking && region.contains(&event.position));
+            let _ = target.update(cx, |this, cx| {
+                if hovered || this.is_busy() {
+                    this.mouse_move(event, window, cx);
+                } else if this.pointer.take().is_some() {
+                    cx.notify();
+                }
+            });
+        });
+        let target = entity.clone();
+        window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+            if phase == DispatchPhase::Bubble {
+                let _ = target.update(cx, |this, cx| {
+                    if this.is_busy() {
+                        this.mouse_up(event, window, cx);
+                    }
+                });
+            }
+        });
+        let scroll_hitbox = hitbox.clone();
+        let target = entity.clone();
+        window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+            if phase == DispatchPhase::Bubble && scroll_hitbox.should_handle_scroll(window) {
+                let _ = target.update(cx, |this, cx| this.scroll(event, window, cx));
+            }
+        });
+        let target = entity.clone();
+        window.on_mouse_event(move |event: &PinchEvent, phase, window, cx| {
+            if phase == DispatchPhase::Bubble && hitbox.is_hovered(window) {
+                let _ = target.update(cx, |this, cx| this.pinch(event, window, cx));
+            }
+        });
+        window.on_modifiers_changed(move |event, window, cx| {
+            let _ = entity.update(cx, |this, cx| this.modifiers_changed(event, window, cx));
+        });
+    }
+
+    fn is_busy(&self) -> bool {
+        self.hand.is_some()
+            || self.guide.is_some()
+            || self.gradient.is_some()
+            || self.current_tool().is_busy()
+    }
+}
+
+impl Render for CanvasView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(target) = self.pending_comment.take() {
+            self.open_comment(target, window, cx);
+        }
+        let selection = self.text_selection(cx);
+        if selection != self.text_selection {
+            self.text_selection = selection;
+            cx.emit(TextSelectionChanged(selection));
+        }
+        let colors = *Theme::of(cx).colors();
+        let entity = cx.entity();
+        let projection = self.projection();
+        let editor = self.session.read(cx).editor();
+        let presence = self.presence.elements(editor, &projection);
+        let weak = cx.entity().downgrade();
+        let comment_pins = comments::pins(
+            editor,
+            &projection,
+            Rc::new(move |id, _, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    this.pending_comment = Some(CommentTarget::Thread(id));
+                    cx.notify();
+                });
+            }),
+        );
+        let weak = cx.entity().downgrade();
+        let comment_popover = self.comment.as_ref().and_then(|comment| {
+            comments::popover(
+                editor,
+                &projection,
+                PopoverParts {
+                    target: comment.target,
+                    input: comment.input.clone(),
+                    on_resolve: Rc::new(move |id, _, cx| {
+                        let _ = weak.update(cx, |this, cx| this.resolve_comment(id, cx));
+                    }),
+                },
+                cx,
+            )
+        });
+        let following = editor.actor(editor.you()).and_then(|you| {
+            let leader = editor.actor(you.following?)?;
+            Some(crate::canvas::presence::shown_actor(
+                leader.kind,
+                &leader.name,
+                leader.color,
+            ))
+        });
+        let _ = window;
+        div()
+            .id("canvas")
+            .key_context("Canvas")
+            .when(self.editing.is_some(), |this| {
+                this.key_context(text_input::KEY_CONTEXT)
+            })
+            .track_focus(&self.focus_handle)
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .bg(colors.canvas)
+            .on_key_down(cx.listener(Self::key_down))
+            .on_key_up(cx.listener(Self::key_up))
+            .on_action(cx.listener(Self::command))
+            .on_drop(cx.listener(|this, dragged: &DraggedComponent, window, cx| {
+                let at = this.projection().to_page(window.mouse_position());
+                this.place_component(dragged.component, at, cx);
+            }))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                let at = this.projection().to_page(window.mouse_position());
+                import::drop_files(&this.session.clone(), paths.paths(), Some(at), cx);
+            }))
+            .child(
+                canvas(
+                    |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+                    move |bounds, hitbox, window, cx| {
+                        entity.update(cx, |view, cx| view.paint_canvas(bounds, hitbox, window, cx))
+                    },
+                )
+                .absolute()
+                .size_full(),
+            )
+            .children(presence)
+            .children(self.rename_field(cx))
+            .children(comment_pins)
+            .children(comment_popover)
+            .when_some(following, |this, actor| {
+                this.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .border(metrics::FOLLOW_BORDER)
+                        .border_color(actor.fill())
+                        .child(
+                            div().absolute().top_0().left_0().child(
+                                crate::actor::NameTag::new(&actor)
+                                    .text(format!("following {} · esc to stop", actor.name)),
+                            ),
+                        ),
+                )
+            })
+    }
+}
+
+/// In-place text editing takes typed text through the platform's input
+/// handler, so input methods (accents, CJK) compose into the layer. Offsets
+/// cross this boundary in UTF-16, as platforms count them.
+impl EntityInputHandler for CanvasView {
+    fn text_for_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        actual: &mut Option<Range<usize>>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let text = self.editing_text(cx)?;
+        let range = range_from_utf16(&text, &range_utf16);
+        actual.replace(range_to_utf16(&text, &range));
+        text.get(range).map(str::to_string)
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _: bool,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        let text = self.editing_text(cx)?;
+        let editing = self.editing.as_ref()?;
+        Some(UTF16Selection {
+            range: range_to_utf16(&text, &editing.selection()),
+            reversed: editing.is_reversed(),
+        })
+    }
+
+    fn set_selected_text_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(text) = self.editing_text(cx)
+            && let Some(editing) = &mut self.editing
+        {
+            editing.select(range_from_utf16(&text, &range_utf16));
+            cx.notify();
+        }
+    }
+
+    fn marked_text_range(&self, _: &mut Window, cx: &mut Context<Self>) -> Option<Range<usize>> {
+        let text = self.editing_text(cx)?;
+        let marked = self.editing.as_ref()?.marked()?;
+        Some(range_to_utf16(&text, &marked))
+    }
+
+    fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(editing) = &mut self.editing {
+            editing.unmark();
+            cx.notify();
+        }
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        range_utf16: Option<Range<usize>>,
+        text: &str,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(current) = self.editing_text(cx) else {
+            return;
+        };
+        let range = range_utf16.map(|range| range_from_utf16(&current, &range));
+        let Some(mut editing) = self.editing.take() else {
+            return;
+        };
+        self.with_tool(cx, |_, tcx| editing.commit_text(range, text, tcx));
+        self.editing.get_or_insert(editing);
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        range_utf16: Option<Range<usize>>,
+        text: &str,
+        selected_utf16: Option<Range<usize>>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(current) = self.editing_text(cx) else {
+            return;
+        };
+        let range = range_utf16.map(|range| range_from_utf16(&current, &range));
+        let selected = selected_utf16.map(|range| range_from_utf16(text, &range));
+        let Some(mut editing) = self.editing.take() else {
+            return;
+        };
+        self.with_tool(cx, |_, tcx| {
+            editing.compose_text(range, text, selected, tcx)
+        });
+        self.editing.get_or_insert(editing);
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        _: Bounds<Pixels>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        let text = self.editing_text(cx)?;
+        let range = range_from_utf16(&text, &range_utf16);
+        let corners = self
+            .editing
+            .as_ref()?
+            .range_corners(self.session.read(cx).editor().document(), range)?;
+        let projection = self.projection();
+        let points = corners.map(|corner| projection.to_window(corner));
+        let origin = points.iter().fold(points[0], |low, at| {
+            gpui::point(low.x.min(at.x), low.y.min(at.y))
+        });
+        let far = points.iter().fold(points[0], |high, at| {
+            gpui::point(high.x.max(at.x), high.y.max(at.y))
+        });
+        Some(Bounds::from_corners(origin, far))
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        point: ScreenPoint<Pixels>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        let text = self.editing_text(cx)?;
+        let page = self.projection().to_page(point);
+        let offset = self
+            .editing
+            .as_ref()?
+            .offset_at(self.session.read(cx).editor().document(), page)?;
+        Some(range_to_utf16(&text, &(offset..offset)).start)
+    }
+}
+
+impl CanvasView {
+    fn editing_text(&self, cx: &App) -> Option<String> {
+        let editing = self.editing.as_ref()?;
+        Some(editing.characters(self.session.read(cx).editor().document()))
+    }
+}
+
+/// A UTF-16 range of `text` as byte offsets.
+fn range_from_utf16(text: &str, range: &Range<usize>) -> Range<usize> {
+    let offset = |target: usize| {
+        let mut units = 0;
+        for (index, character) in text.char_indices() {
+            if units >= target {
+                return index;
+            }
+            units += character.len_utf16();
+        }
+        text.len()
+    };
+    offset(range.start)..offset(range.end)
+}
+
+/// A byte range of `text` in UTF-16 units.
+fn range_to_utf16(text: &str, range: &Range<usize>) -> Range<usize> {
+    let units = |end: usize| {
+        text.get(..end.min(text.len()))
+            .map_or(0, |prefix| prefix.encode_utf16().count())
+    };
+    units(range.start)..units(range.end)
+}
+
+impl CanvasView {
+    /// Places an instance of `component` centered on `at` (page
+    /// coordinates), inside the frame there, and selects it.
+    fn place_component(
+        &mut self,
+        component: NodeId,
+        at: misketch_core::geometry::Point,
+        cx: &mut Context<Self>,
+    ) {
+        let (parent, origin) = {
+            let editor = self.session.read(cx).editor();
+            let document = editor.document();
+            let size = document
+                .node(component)
+                .map(|node| node.size)
+                .unwrap_or_default();
+            let page = self.page;
+            let target = Picker::new(document, page, &[], 0.0).drop_target(at, &[]);
+            let corner = misketch_core::geometry::Point::new(
+                (at.x - size.width / 2.0).round(),
+                (at.y - size.height / 2.0).round(),
+            );
+            let parent = (target != page).then_some(target);
+            let origin = parent.map_or(corner, |parent| document.page_to_local(parent, corner));
+            (parent, origin)
+        };
+        self.session.update(cx, |session, cx| {
+            let _ = session.run(
+                InstanceCreate {
+                    component,
+                    parent,
+                    index: None,
+                    x: Some(origin.x),
+                    y: Some(origin.y),
+                },
+                cx,
+            );
+        });
+    }
+
+    /// The page point under the pointer, if the pointer is over the canvas.
+    fn pointer_on_canvas(&self) -> Option<misketch_core::geometry::Point> {
+        self.pointer
+            .filter(|pointer| self.region.contains(&pointer.position))
+            .map(|pointer| pointer.page)
+    }
+
+    /// The text selected while editing a text layer in place, if editing.
+    pub fn text_selection(&self, cx: &App) -> Option<TextSelection> {
+        let editing = self.editing.as_ref()?;
+        let text = editing.characters(self.session.read(cx).editor().document());
+        let range = editing.selection();
+        let characters = |offset: usize| {
+            text.get(..offset)
+                .map_or(0, |prefix| prefix.chars().count())
+        };
+        Some(TextSelection {
+            layer: editing.layer(),
+            start: characters(range.start),
+            end: characters(range.end),
+        })
+    }
+
+    /// Shows the gradient handles of `paint` (a layer and the index of one
+    /// of its fills) while its paint popover is open in the inspector, or
+    /// hides them with `None`. Fills that are not gradients show nothing.
+    pub fn set_edited_paint(&mut self, paint: Option<EditedPaint>, cx: &mut Context<Self>) {
+        if self.edited_paint != paint {
+            self.edited_paint = paint;
+            cx.notify();
+        }
+    }
+
+    /// Opens the popover of comment thread `id` at its pin (from the
+    /// comments list). The view does not move.
+    pub fn open_comment_thread(
+        &mut self,
+        id: CommentId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_comment(CommentTarget::Thread(id), window, cx);
+    }
+
+    /// The gradient handle a press at `position` grabs, if a gradient's
+    /// handles are showing.
+    fn grab_gradient(&self, position: ScreenPoint<Pixels>, cx: &App) -> Option<GradientTool> {
+        let paint = self.edited_paint?;
+        let document = self.session.read(cx).editor().document();
+        let handle = tools::gradient::handle_at(document, paint, &self.projection(), position)?;
+        Some(GradientTool::new(paint, handle))
+    }
+
+    /// Your view options (rulers, grids, pixel grid, …).
+    fn view_options(&self, cx: &App) -> misketch_editor::ViewOptions {
+        let editor = self.session.read(cx).editor();
+        editor
+            .actor(editor.you())
+            .map(|you| you.view)
+            .unwrap_or_default()
+    }
+
+    /// The guide a press at `position` grabs: a new one from a ruler, or an
+    /// existing one under the pointer with the move tool. Only with rulers
+    /// shown.
+    fn grab_guide(&self, position: ScreenPoint<Pixels>, cx: &App) -> Option<GuideTool> {
+        if !self.view_options(cx).rulers || self.editing.is_some() || self.vector.is_some() {
+            return None;
+        }
+        let projection = self.projection();
+        if let Some(axis) = rulers::ruler_at(&projection, position) {
+            return Some(GuideTool::new_guide(axis));
+        }
+        if self.tool_kind != ToolKind::Move {
+            return None;
+        }
+        let document = self.session.read(cx).editor().document();
+        rulers::guide_at(document, &projection, position)
+            .map(|guide| GuideTool::existing(guide.axis, guide.index))
+    }
+}
+
+/// The comment popover's state: what it shows and its field.
+struct CommentPopover {
+    target: CommentTarget,
+    input: Entity<TextInput>,
+    _subscription: Subscription,
+}
+
+impl CanvasView {
+    /// Opens the popover of a draft or a thread, with its field focused.
+    fn open_comment(&mut self, target: CommentTarget, window: &mut Window, cx: &mut Context<Self>) {
+        let input = cx.new(|cx| {
+            let mut input = TextInput::new(window, cx);
+            input.set_placeholder(match target {
+                CommentTarget::Draft { .. } => "Add a comment",
+                CommentTarget::Thread(_) => "Reply",
+            });
+            input
+        });
+        let subscription =
+            cx.subscribe_in(
+                &input,
+                window,
+                |this, input, event, window, cx| match event {
+                    TextInputEvent::Submitted => {
+                        let body = input.read(cx).text().trim().to_string();
+                        if !body.is_empty() {
+                            this.post_comment(body, cx);
+                            input.update(cx, |input, cx| input.set_text("", cx));
+                        }
+                    }
+                    TextInputEvent::Cancelled => {
+                        this.comment = None;
+                        window.focus(&this.focus_handle, cx);
+                        cx.notify();
+                    }
+                    TextInputEvent::Changed | TextInputEvent::Blurred => {}
+                },
+            );
+        let field = input.clone();
+        window.on_next_frame(move |window, cx| window.focus(&field.focus_handle(cx), cx));
+        self.comment = Some(CommentPopover {
+            target,
+            input,
+            _subscription: subscription,
+        });
+        cx.notify();
+    }
+
+    /// Posts `body` as a new comment (the draft becomes its thread) or as a
+    /// reply to the open thread.
+    fn post_comment(&mut self, body: String, cx: &mut Context<Self>) {
+        let Some(target) = self.comment.as_ref().map(|comment| comment.target) else {
+            return;
+        };
+        let thread = self.session.update(cx, |session, cx| match target {
+            CommentTarget::Draft { at, layer } => session
+                .run(
+                    CommentCreate {
+                        body,
+                        layer,
+                        x: Some(at.x),
+                        y: Some(at.y),
+                    },
+                    cx,
+                )
+                .ok()
+                .map(|created| created.comment),
+            CommentTarget::Thread(id) => session
+                .run(CommentReply { comment: id, body }, cx)
+                .ok()
+                .map(|_| id),
+        });
+        if let (Some(thread), Some(comment)) = (thread, &mut self.comment) {
+            comment.target = CommentTarget::Thread(thread);
+            comment
+                .input
+                .update(cx, |input, _| input.set_placeholder("Reply"));
+        }
+        cx.notify();
+    }
+
+    /// Resolves an open thread (or reopens a resolved one) and closes it.
+    fn resolve_comment(&mut self, id: CommentId, cx: &mut Context<Self>) {
+        let resolved = self
+            .session
+            .read(cx)
+            .editor()
+            .comments()
+            .get(id)
+            .is_some_and(|comment| comment.resolved);
+        self.session.update(cx, |session, cx| {
+            let _ = session.run(
+                CommentResolve {
+                    comment: id,
+                    resolved: Some(!resolved),
+                },
+                cx,
+            );
+        });
+        self.comment = None;
+        cx.notify();
+    }
+}
+
+/// A frame title being renamed in place.
+struct Renaming {
+    frame: NodeId,
+    input: Entity<TextInput>,
+    _subscription: Subscription,
+}
+
+impl CanvasView {
+    /// The field over a title being renamed, placed where the title was.
+    fn rename_field(&self, cx: &App) -> Option<impl IntoElement> {
+        let renaming = self.renaming.as_ref()?;
+        let bounds = self.titles.bounds(renaming.frame)?;
+        let colors = Theme::of(cx).colors();
+        let origin = bounds.origin - self.region.origin;
+        Some(
+            div()
+                .absolute()
+                .left(origin.x - metrics::HAIRLINE)
+                .top(origin.y - metrics::HAIRLINE)
+                .min_w(metrics::SPACE_7 * 2.)
+                .w(bounds.size.width)
+                .bg(colors.surface_raised)
+                .border(metrics::HAIRLINE)
+                .border_color(colors.accent)
+                .text_color(colors.text)
+                .type_style(TypeStyle::Ui)
+                .child(renaming.input.clone()),
+        )
+    }
+}
+
+/// Whether two views are the same up to rounding in the editor.
+fn same_view(a: View, b: View) -> bool {
+    (a.zoom - b.zoom).abs() < 1e-9 && (a.center - b.center).hypot() < 1e-6
+}
+
+/// What the canvas costs per frame, printed every 60 frames when
+/// `MISKETCH_CANVAS_STATS` is set: its own painting, and the input work of
+/// a frame (the tool's update and the commands it runs).
+#[derive(Default)]
+struct PaintStats {
+    paint: Vec<Duration>,
+    input: Vec<Duration>,
+}
+
+impl PaintStats {
+    fn enabled() -> bool {
+        std::env::var_os("MISKETCH_CANVAS_STATS").is_some()
+    }
+
+    fn record_input(&mut self, cost: Duration) {
+        if Self::enabled() {
+            self.input.push(cost);
+        }
+    }
+
+    fn record(&mut self, cost: Duration, tiles: usize) {
+        if !Self::enabled() {
+            return;
+        }
+        self.paint.push(cost);
+        if self.paint.len() < STATS_WINDOW {
+            return;
+        }
+        let summary = |samples: &[Duration]| {
+            let total: Duration = samples.iter().sum();
+            let worst = samples.iter().max().copied().unwrap_or_default();
+            let average = total.as_secs_f64() * 1e6 / samples.len().max(1) as f64;
+            format!(
+                "avg {average:.0}µs worst {:.0}µs",
+                worst.as_secs_f64() * 1e6
+            )
+        };
+        eprintln!(
+            "misketch canvas: paint {} ({} frames, {tiles} tiles); input {} ({} updates)",
+            summary(&self.paint),
+            self.paint.len(),
+            summary(&self.input),
+            self.input.len(),
+        );
+        self.paint.clear();
+        self.input.clear();
+    }
+}

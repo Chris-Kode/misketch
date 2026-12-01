@@ -1,0 +1,95 @@
+//! The command set. Each module holds the commands of one theme and
+//! registers them; adding a feature (boolean operations, components,
+//! styles, comments, …) is adding a module here.
+//!
+//! Every command struct is both the typed call and the JSON arguments of
+//! its command; see [`crate::Command`].
+
+mod app;
+mod arrange;
+mod boolean;
+mod canvas;
+mod clipboard;
+mod comment;
+mod component;
+mod create;
+mod effect;
+mod export;
+mod guide;
+mod history;
+mod import;
+mod layer;
+mod layout;
+mod library;
+mod page;
+mod paint;
+mod presence;
+mod properties;
+mod query;
+mod selection;
+mod shared;
+pub use shared::{CreatedLayer, CreatedLayers};
+mod text;
+mod vector;
+mod version;
+mod view;
+
+pub use app::*;
+pub use arrange::*;
+pub use boolean::*;
+pub use canvas::*;
+pub use clipboard::*;
+pub use comment::*;
+pub use component::*;
+pub use create::*;
+pub use effect::*;
+pub use export::*;
+pub use guide::*;
+pub use history::*;
+pub use import::*;
+pub use layer::*;
+pub use layout::*;
+pub use library::*;
+pub use page::*;
+pub use paint::*;
+pub use presence::*;
+pub use properties::*;
+pub use query::*;
+pub use selection::*;
+pub use text::*;
+pub use vector::*;
+pub use version::*;
+pub use view::*;
+
+use crate::registry::Registry;
+
+/// Registers every command, in the order menus and the command bar list
+/// them.
+pub(crate) fn register(registry: &mut Registry) {
+    create::register(registry);
+    import::register(registry);
+    selection::register(registry);
+    layer::register(registry);
+    arrange::register(registry);
+    properties::register(registry);
+    paint::register(registry);
+    boolean::register(registry);
+    effect::register(registry);
+    layout::register(registry);
+    guide::register(registry);
+    component::register(registry);
+    library::register(registry);
+    text::register(registry);
+    vector::register(registry);
+    export::register(registry);
+    clipboard::register(registry);
+    page::register(registry);
+    comment::register(registry);
+    history::register(registry);
+    version::register(registry);
+    view::register(registry);
+    presence::register(registry);
+    query::register(registry);
+    canvas::register(registry);
+    app::register(registry);
+}

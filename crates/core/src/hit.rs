@@ -5,11 +5,11 @@
 //! fully enclosed by a marquee) belong to the editor, which gets enough
 //! information here to apply them.
 
-use kurbo::{Line, ParamCurve, ParamCurveNearest, Point, Rect, Shape};
+use kurbo::{Line, ParamCurve, Point, Rect};
 
 use crate::page_index::{Located, Placed, Role};
-use crate::shape::{OutlinePath, is_closed, side_weight_ring};
-use crate::{Document, NodeId, NodeKind, StrokeAlign, derived};
+use crate::shape::OutlinePath;
+use crate::{Document, NodeId, NodeKind, derived};
 
 /// A node under a point, from [`Document::hit_test`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,8 +61,11 @@ impl Document {
         let mut hits = Vec::new();
         if let Some(index) = derived::page_index(self, page) {
             let tolerance = tolerance.max(0.0);
-            for (child, mask) in index.page().children().rev() {
-                collect_hits(child, mask, point, tolerance, &mut hits);
+            let page = index.page();
+            if let Some(area) = point_area(page, point, tolerance) {
+                for (child, mask) in page.children_within(area).rev() {
+                    collect_hits(child, mask, point, tolerance, &mut hits);
+                }
             }
         }
         hits
@@ -81,8 +84,11 @@ impl Document {
         let mut hits = Vec::new();
         if let Some(index) = derived::page_index(self, page) {
             let rect = rect.abs();
-            for (child, _) in index.page().children().rev() {
-                collect_touching(child, rect, &mut hits);
+            let page = index.page();
+            if let Some(area) = rect_area(page, rect) {
+                for (child, _) in page.children_within(area).rev() {
+                    collect_touching(child, rect, &mut hits);
+                }
             }
         }
         hits
@@ -104,8 +110,10 @@ fn collect_hits(
     if !near(located.subtree_reach()) || mask.is_some_and(|mask| !mask.clip_contains(point)) {
         return;
     }
-    if !located.placed.clips() || located.clip_contains(point) {
-        for (child, mask) in located.children().rev() {
+    if (!located.placed.clips() || located.clip_contains(point))
+        && let Some(area) = point_area(located, point, tolerance)
+    {
+        for (child, mask) in located.children_within(area).rev() {
             collect_hits(child, mask, point, tolerance, hits);
         }
     }
@@ -129,8 +137,10 @@ fn collect_touching(located: Located, rect: Rect, hits: &mut Vec<RectHit>) -> bo
         return false;
     }
     let mut child_touches = false;
-    for (child, _) in located.children().rev() {
-        child_touches |= collect_touching(child, rect, hits);
+    if let Some(area) = rect_area(located, rect) {
+        for (child, _) in located.children_within(area).rev() {
+            child_touches |= collect_touching(child, rect, hits);
+        }
     }
     let touches = if located.placed.node.kind == NodeKind::Group {
         child_touches
@@ -181,46 +191,13 @@ fn part_at(located: Located, point: Point, tolerance: f64) -> Option<HitPart> {
 /// Whether `local` is on the node's stroke, widened by `tolerance` (both in
 /// local units).
 fn on_stroke(placed: &Placed, local: Point, tolerance: f64) -> bool {
-    let node = &placed.node;
-    if let Some((outer, inner)) = side_weight_ring(node) {
-        return contains(outer.inflate(tolerance, tolerance), local)
-            && !contains(inner.inset(tolerance), local);
-    }
-    let weight = node.stroke.weight;
-    if weight <= 0.0 {
-        return false;
-    }
-    placed.geometry.outline.paths.iter().any(|path| {
-        let closed = node.kind != NodeKind::Line && is_closed(&path.path);
-        let align = if closed {
-            node.stroke.align
-        } else {
-            StrokeAlign::Center
-        };
-        let reach = match align {
-            StrokeAlign::Center => weight / 2.0,
-            StrokeAlign::Inside | StrokeAlign::Outside => weight,
-        } + tolerance;
-        let Some(distance) = distance_within(path, local, reach) else {
-            return false;
-        };
-        match align {
-            StrokeAlign::Center => true,
-            StrokeAlign::Inside => distance <= tolerance || path.covers(local),
-            StrokeAlign::Outside => distance <= tolerance || !path.covers(local),
-        }
-    })
-}
-
-/// The distance from `point` to the nearest segment of `path`, if it is at
-/// most `reach`.
-fn distance_within(path: &OutlinePath, point: Point, reach: f64) -> Option<f64> {
-    path.path
-        .segments()
-        .filter(|segment| contains(segment.bounding_box().inflate(reach, reach), point))
-        .map(|segment| segment.nearest(point, 1e-6).distance_sq.sqrt())
-        .filter(|distance| *distance <= reach)
-        .reduce(f64::min)
+    let fill = &placed.geometry.fill;
+    placed
+        .geometry
+        .stroke
+        .contains(&placed.node, local, tolerance, || {
+            fill.paths.iter().any(|path| path.covers(local))
+        })
 }
 
 /// Whether the node's outline, or the region it encloses, overlaps `rect`
@@ -288,6 +265,24 @@ fn encloses(rect: Rect, located: Located) -> bool {
     ]
     .into_iter()
     .all(|corner| contains(rect, located.to_page * corner))
+}
+
+/// The square around `point` (page coordinates) widened by `tolerance` page
+/// pixels, in `located`'s local coordinates: where its children can be hit.
+fn point_area(located: Located, point: Point, tolerance: f64) -> Option<Rect> {
+    let local = located.to_local(point)?;
+    let tolerance = tolerance / located.scale();
+    Some(Rect::from_center_size(
+        local,
+        (2.0 * tolerance, 2.0 * tolerance),
+    ))
+}
+
+/// The box around `rect` (page coordinates) in `located`'s local
+/// coordinates.
+fn rect_area(located: Located, rect: Rect) -> Option<Rect> {
+    located.to_local(Point::ORIGIN)?;
+    Some(located.to_page.inverse().transform_rect_bbox(rect))
 }
 
 /// Whether `point` is inside `rect`, edges included.

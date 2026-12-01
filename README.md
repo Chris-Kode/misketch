@@ -1,0 +1,70 @@
+# misketch
+
+misketch is a local design tool with an infinite canvas, where a person and Claude work on the same file with the same abilities. Claude is another participant in the file: it has a cursor, a name tag, a selection and entries in the history, like anyone else. Every change is a named command, and menus, shortcuts, the command bar and the agent all call the same commands, so you can watch the agent work and undo or revert what it did. A project is a plain folder on your disk.
+
+![misketch](docs/screenshot.png)
+
+## Build and run (macOS)
+
+misketch is built for macOS 11 or later on Apple silicon. You need:
+
+- [rustup](https://rustup.rs). The repository pins its toolchain in `rust-toolchain.toml`, and rustup installs it on first build.
+- Xcode, for the Metal shader compiler that GPUI uses.
+
+```sh
+git clone https://github.com/Chris-Kode/misketch
+cd misketch
+cargo run --release -p misketch              # start screen, or the last project
+cargo run --release -p misketch -- ~/Designs/Site   # open or create a project
+```
+
+`scripts/package.sh` builds `misketch.app` and a disk image into `dist/`.
+
+Linux builds compile and run for development only (`scripts/setup-linux.sh` installs the libraries). There are no Linux releases.
+
+## The agent
+
+misketch uses the Claude Code you have installed, with your own login and settings. When you ask Claude from the thread or the command bar (`⌘K`), misketch runs Claude Code in the project folder and gives it misketch's commands as an MCP server. Each tool call runs as Claude, on the canvas, so its cursor, selection and changes appear as it works, and its run lands in the history as one group you can revert.
+
+- Install Claude Code and sign in once in a terminal (`claude`). If misketch cannot find it, the thread says what to do.
+- Extra MCP servers go in the project's `.mcp.json` (Claude Code's own format), or under Window › MCP servers….
+- `misketch mcp [project]` serves the same commands over stdio, so Claude Code in a terminal, or any MCP client, can work on a project or an open window.
+
+## Projects on disk
+
+A project is a folder you choose. Nothing about it is stored anywhere else.
+
+```
+<project>/
+  misketch.json        name and page order
+  pages/<id>.json      one file per page, diff-friendly JSON
+  assets/              images, named by content hash
+  fonts/               fonts that travel with the project
+  exports/             default export destination
+  .mcp.json            MCP servers for this project
+  .misketch/           local state: the conversation with Claude, saved versions (not for version control)
+```
+
+Preferences, recent projects and window placement live in `~/Library/Application Support/misketch`.
+
+## Updates and releases
+
+Release builds check GitHub releases at launch and download a new version in the background. The top bar then says "Version X is ready. Restart to update". misketch › Check for updates checks on demand. Development builds never update themselves. [docs/RELEASING.md](docs/RELEASING.md) explains how a release is cut and packaged.
+
+## Repository
+
+```
+crates/core     document model, edits, geometry, text, auto layout, project files
+crates/render   document to pixels, canvas tiles, export
+crates/import   SVG import
+crates/editor   actors, selection, the command set, per-actor history
+crates/agent    Claude Code driver and MCP server
+crates/update   self-update from GitHub releases
+crates/app      the macOS client (GPUI)
+```
+
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) is the map of the crates and their interfaces.
+- [docs/FEATURES.md](docs/FEATURES.md) tracks what is built.
+- [docs/MAC-CHECKLIST.md](docs/MAC-CHECKLIST.md) lists what to check by hand on a Mac before a release.
+- [DESIGN.md](DESIGN.md) is the design system for the interface.
+- [AGENTS.md](AGENTS.md) explains how code is written here.

@@ -1,27 +1,77 @@
 //! The misketch desktop client.
+//!
+//! `misketch` reopens the last project (or shows the start screen);
+//! `misketch <folder>` opens or creates the project in that folder;
+//! `misketch --gallery` opens the design-system gallery;
+//! `misketch mcp [folder]` serves the project's tools to an MCP client over
+//! stdio.
 
-use gpui::{
-    App, Bounds, Context, Window, WindowBounds, WindowOptions, div, prelude::*, px, rgb, size,
-};
+mod actor;
+mod agent;
+mod app;
+mod assets;
+mod canvas;
+mod command_bar;
+mod commands;
+mod components;
+mod fuzzy;
+mod gallery;
+mod icons;
+mod inspector;
+mod keymap;
+mod menu_bar;
+mod recent_projects;
+mod seams;
+#[expect(
+    dead_code,
+    reason = "frame, remote and gesture calls are for the canvas and agent views being wired in parallel"
+)]
+mod session;
+mod settings;
+mod start_screen;
+mod theme;
+mod toolbar;
+mod updates;
+mod window_state;
+mod workspace;
 
-struct Workspace;
+use gpui::App;
 
-impl Render for Workspace {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().bg(rgb(0xECEBE6))
+use crate::assets::Assets;
+
+fn main() -> std::process::ExitCode {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    if arguments.first().map(String::as_str) == Some("mcp") {
+        return agent::serve_mcp(arguments.get(1).map(std::path::PathBuf::from));
     }
-}
-
-fn main() {
-    gpui_platform::application().run(|cx: &mut App| {
-        let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(960.), px(600.))),
-            ..Default::default()
-        };
-        cx.open_window(options, |_, cx| cx.new(|_| Workspace))
-            .expect("the main window should open");
-        cx.activate(true);
-    });
+    let gallery = arguments.iter().any(|argument| argument == "--gallery");
+    let project = arguments
+        .iter()
+        .find(|argument| !argument.starts_with("--"))
+        .map(std::path::PathBuf::from);
+    gpui_platform::application()
+        .with_assets(Assets)
+        .run(move |cx: &mut App| {
+            app::init(cx);
+            command_bar::bind_keys(cx);
+            workspace::bind_keys(cx);
+            if gallery {
+                gallery::open(cx);
+            } else if let Some(folder) = project.clone() {
+                if let Err(error) = workspace::open(&folder, cx) {
+                    start_screen::open(cx);
+                    workspace::show_error(error.to_string(), cx);
+                }
+            } else if let Some(last) = recent_projects::last() {
+                // Reopen where the person left off.
+                if let Err(error) = workspace::open(&last.folder, cx) {
+                    start_screen::open(cx);
+                    workspace::show_error(error.to_string(), cx);
+                }
+            } else {
+                start_screen::open(cx);
+            }
+            cx.activate(true);
+        });
+    std::process::ExitCode::SUCCESS
 }

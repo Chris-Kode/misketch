@@ -14,7 +14,7 @@ misketch is released for **macOS on Apple silicon** only. This is how a release 
 4. The **Release** workflow (`.github/workflows/release.yml`) runs. It fails early if the tag is not `v` followed by the workspace version. Otherwise it builds and packages on a macOS (Apple silicon) runner and publishes a GitHub release titled `misketch 0.3.0`, with notes generated from the merged pull requests. A version with a `-` suffix is published as a pre-release.
 5. Edit the release notes on GitHub if needed. The app shows them as written (Markdown).
 
-**Dry run.** In GitHub, open Actions › Release › Run workflow. It builds and packages, and uploads the packages as a workflow artifact. It does not publish anything.
+**Dry run.** In GitHub, open Actions › Release › Run workflow, or push a commit to any branch whose message contains `[package]`. Either way it builds and packages, and uploads the packages as a workflow artifact you can download from the run's page. It does not publish anything.
 
 **Locally.** On a Mac, `scripts/package.sh` builds and packages into `dist/`. The workflow runs the same script, so a local package is identical to the released one apart from signing.
 

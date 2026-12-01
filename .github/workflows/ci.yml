@@ -16,8 +16,10 @@ on:
 permissions:
   contents: read
 
+# Pushes that did not ask for a run are in a group of their own, so they never cancel
+# a run that was asked for on the same branch.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name != 'push' || github.ref == 'refs/heads/main' || contains(github.event.head_commit.message, '[ci]') }}
   cancel-in-progress: true
 
 env:

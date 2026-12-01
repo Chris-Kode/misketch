@@ -12,11 +12,12 @@ use tiny_skia::IntRect;
 use crate::draw::{Painter, page_background};
 use crate::geometry::overlaps;
 use crate::images::ImageCache;
-use crate::scene::{Damage, Scene};
+use crate::lift::{Lift, Lifting};
+use crate::scene::{Damage, EVERYWHERE, Scene};
 use crate::{Image, Renderer, render_region};
 
 /// Edge length of a tile in device pixels.
-const TILE_SIZE: u32 = 256;
+pub(crate) const TILE_SIZE: u32 = 256;
 /// Memory kept for tiles, visible or not.
 const TILE_BUDGET_BYTES: usize = 384 * 1024 * 1024;
 /// Tiles drawn ahead around the viewport, in tiles.
@@ -114,9 +115,11 @@ impl Canvas {
         document: &Document,
         on_ready: impl Fn() + Send + Sync + 'static,
     ) -> Self {
+        // The scene is built on a thread of its own: for large documents it
+        // takes long enough to be felt. Until it is in, frames are empty.
         let snapshot = Snapshot {
             document: document.clone(),
-            scene: Scene::build(document, document.root()),
+            scene: Scene::default(),
             generation: 0,
         };
         let shared = Arc::new(Shared {
@@ -133,6 +136,9 @@ impl Canvas {
                 clock: 0,
                 bytes: 0,
                 next_id: 0,
+                lifting: Lifting::default(),
+                loading: Some(Vec::new()),
+                warm: Vec::new(),
                 shutdown: false,
             }),
             work: Condvar::new(),
@@ -150,6 +156,12 @@ impl Canvas {
                     .expect("spawning a tile thread")
             })
             .collect();
+        let loader = shared.clone();
+        let base = document.clone();
+        std::thread::Builder::new()
+            .name("misketch-scene".to_owned())
+            .spawn(move || loader.load(base))
+            .expect("spawning the scene thread");
         Self { shared, workers }
     }
 
@@ -163,27 +175,19 @@ impl Canvas {
             return;
         }
         let mut state = self.shared.lock();
+        if let Some(pending) = &mut state.loading {
+            pending.push((document.clone(), change.clone()));
+            return;
+        }
+        state.refresh_fonts();
         let previous = state.snapshot.clone();
         let mut scene = previous.scene.clone();
         let damage = scene.update(&previous.document, document, change);
-        let generation = previous.generation + 1;
-        state.snapshot = Arc::new(Snapshot {
-            document: document.clone(),
-            scene,
-            generation,
-        });
-        for area in &damage {
-            for (key, tile) in state.tiles.iter_mut() {
-                if key.touches(area) {
-                    tile.stale = true;
-                }
-            }
-        }
-        if !state.in_flight.is_empty() {
-            state
-                .damage_log
-                .extend(damage.into_iter().map(|damage| (generation, damage)));
-        }
+        state.replace_snapshot(document.clone(), scene, damage);
+        let current = state.snapshot.clone();
+        state
+            .lifting
+            .follow(&previous, &current, change, &self.shared.images);
         state.plan();
         drop(state);
         self.shared.work.notify_all();
@@ -192,6 +196,7 @@ impl Canvas {
     /// The tiles to paint for `viewport` right now. Never waits.
     pub fn frame(&mut self, viewport: &Viewport) -> Frame {
         let mut state = self.shared.lock();
+        state.refresh_fonts();
         let scale = viewport.device_scale();
         let settled = state.previous_scale == Some(scale);
         state.previous_scale = Some(scale);
@@ -220,10 +225,10 @@ impl Drop for Canvas {
 }
 
 /// A consistent document state that workers draw from.
-struct Snapshot {
-    document: Document,
-    scene: Scene,
-    generation: u64,
+pub(crate) struct Snapshot {
+    pub document: Document,
+    pub scene: Scene,
+    pub generation: u64,
 }
 
 /// A tile position: a page, a zoom level (device pixels per page pixel) and
@@ -262,7 +267,11 @@ impl TileKey {
 struct CachedTile {
     id: TileId,
     image: Arc<Image>,
+    /// The document changed under the tile; it needs redrawing.
     stale: bool,
+    /// Composed from lifted layers moved by a rounded amount; it needs an
+    /// exact redraw once nothing more urgent is left.
+    approximate: bool,
     last_used: u64,
 }
 
@@ -287,6 +296,13 @@ struct State {
     clock: u64,
     bytes: usize,
     next_id: u64,
+    lifting: Lifting,
+    /// While the first scene is being built: the changes that arrived
+    /// meanwhile, each with the document it produced.
+    loading: Option<Vec<(Document, Change)>>,
+    /// Tiles drawn normally during a lift, whose lift parts are prepared
+    /// when there is nothing more urgent, so later changes compose them.
+    warm: Vec<TileKey>,
     shutdown: bool,
 }
 
@@ -335,6 +351,49 @@ impl State {
         (visible, around)
     }
 
+    /// Makes `document` (with its `scene`) the current snapshot and marks
+    /// the tiles showing `damage` for redrawing.
+    fn replace_snapshot(&mut self, document: Document, scene: Scene, damage: Vec<Damage>) {
+        let generation = self.snapshot.generation + 1;
+        self.snapshot = Arc::new(Snapshot {
+            document,
+            scene,
+            generation,
+        });
+        for area in &damage {
+            for (key, tile) in self.tiles.iter_mut() {
+                if key.touches(area) {
+                    tile.stale = true;
+                }
+            }
+        }
+        if !self.in_flight.is_empty() {
+            self.damage_log
+                .extend(damage.into_iter().map(|damage| (generation, damage)));
+        }
+    }
+
+    /// Reshapes all text when fonts were registered since the snapshot was
+    /// made, and redraws everything.
+    fn refresh_fonts(&mut self) {
+        if self.loading.is_some() || !self.snapshot.scene.fonts_changed() {
+            return;
+        }
+        let document = self.snapshot.document.clone();
+        let scene = Scene::build(&document, document.root());
+        let damage = document
+            .pages()
+            .iter()
+            .map(|page| Damage {
+                page: *page,
+                area: EVERYWHERE,
+            })
+            .collect();
+        self.replace_snapshot(document, scene, damage);
+        self.lifting.stop();
+        self.plan();
+    }
+
     /// Picks the tiles to show for `viewport`, oldest zoom stand-ins first.
     fn compose(&mut self, viewport: &Viewport) -> Frame {
         let scale = viewport.device_scale();
@@ -348,7 +407,7 @@ impl State {
             match self.tiles.get_mut(key) {
                 Some(tile) => {
                     tile.last_used = clock;
-                    pending |= tile.stale;
+                    pending |= tile.stale || tile.approximate;
                     let destination = Rect::from_origin_size(
                         (
                             f64::from(key.x) * f64::from(TILE_SIZE) - origin.x,
@@ -440,6 +499,9 @@ impl State {
     /// first. Work no longer needed is dropped.
     fn plan(&mut self) {
         self.queue.clear();
+        if self.loading.is_some() {
+            return;
+        }
         let Some(Settled { viewport, settled }) = self.viewport else {
             return;
         };
@@ -456,13 +518,55 @@ impl State {
             wanted.extend(visible);
         }
         let (visible, around) = Self::grid(&viewport, exact, PREFETCH_RING);
-        wanted.extend(visible);
+        wanted.extend(visible.iter().copied());
         wanted.extend(around);
         for key in wanted {
             if needs(self, &key) && !self.queue.contains(&key) {
                 self.queue.push_back(key);
             }
         }
+        // Then exact redraws of tiles composed during a gesture.
+        for key in visible {
+            let approximate = self
+                .tiles
+                .get(&key)
+                .is_some_and(|tile| tile.approximate && !tile.stale);
+            if approximate && !self.in_flight.contains_key(&key) && !self.queue.contains(&key) {
+                self.queue.push_back(key);
+            }
+        }
+    }
+
+    /// The most urgent work: queued tiles first, then lift parts to
+    /// prepare. Marks a tile as in flight when handing it out.
+    fn next_job(&mut self) -> Option<Job> {
+        if let Some(key) = self.queue.pop_front() {
+            let snapshot = self.snapshot.clone();
+            self.in_flight.insert(key, snapshot.generation);
+            // Tiles the gesture made stale are composed from the lift;
+            // new and approximate tiles are drawn.
+            let stale = self.tiles.get(&key).is_some_and(|tile| tile.stale);
+            let lift = self
+                .lifting
+                .current()
+                .filter(|lift| stale && lift.composes(key.page, key.page_rect()))
+                .cloned();
+            return Some(Job::Draw {
+                key,
+                snapshot,
+                lift,
+            });
+        }
+        while let Some(key) = self.warm.pop() {
+            if let Some(lift) = self
+                .lifting
+                .current()
+                .filter(|lift| lift.composes(key.page, key.page_rect()))
+            {
+                return Some(Job::Prepare(lift.clone(), key));
+            }
+        }
+        None
     }
 
     /// Drops least recently shown tiles beyond the memory budget.
@@ -489,7 +593,7 @@ impl State {
 
     /// Stores a drawn tile. It is stale if the document changed under it
     /// since `generation`.
-    fn finish(&mut self, key: TileKey, generation: u64, image: Image) {
+    fn finish(&mut self, key: TileKey, generation: u64, drawn: Drawn) {
         self.in_flight.remove(&key);
         let stale = self
             .damage_log
@@ -500,13 +604,14 @@ impl State {
             Some(oldest) => self.damage_log.retain(|(at, _)| *at > oldest),
             None => self.damage_log.clear(),
         }
-        let image = Arc::new(image);
+        let image = Arc::new(drawn.image);
         self.bytes += tile_bytes(&image);
         self.next_id += 1;
         let tile = CachedTile {
             id: TileId(self.next_id),
             image,
             stale,
+            approximate: !drawn.exact,
             last_used: self.clock,
         };
         if let Some(previous) = self.tiles.insert(key, tile) {
@@ -516,6 +621,25 @@ impl State {
             self.plan();
         }
     }
+}
+
+/// Work for a tile thread.
+enum Job {
+    /// Draw a tile from a snapshot, composing it from the lift if possible.
+    Draw {
+        key: TileKey,
+        snapshot: Arc<Snapshot>,
+        lift: Option<Lift>,
+    },
+    /// Draw the lift's cached parts of a tile ahead of use.
+    Prepare(Lift, TileKey),
+}
+
+/// A finished tile.
+struct Drawn {
+    image: Image,
+    /// False when lifted layers were moved by a rounded amount.
+    exact: bool,
 }
 
 fn tile_bytes(image: &Image) -> usize {
@@ -536,19 +660,53 @@ impl Shared {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    /// Builds the first scene for `document`, catches up with the changes
+    /// made meanwhile, and makes it current.
+    fn load(&self, mut document: Document) {
+        let mut scene = Scene::build(&document, document.root());
+        loop {
+            let pending = {
+                let mut state = self.lock();
+                if state.shutdown {
+                    return;
+                }
+                let pending = state
+                    .loading
+                    .as_mut()
+                    .map(std::mem::take)
+                    .unwrap_or_default();
+                if pending.is_empty() {
+                    state.loading = None;
+                    state.snapshot = Arc::new(Snapshot {
+                        document,
+                        scene,
+                        generation: state.snapshot.generation + 1,
+                    });
+                    state.plan();
+                    break;
+                }
+                pending
+            };
+            for (next, change) in pending {
+                scene.update(&document, &next, &change);
+                document = next;
+            }
+        }
+        self.work.notify_all();
+        (self.on_ready)();
+    }
+
     /// A worker thread: draws queued tiles until the canvas is dropped.
     fn work(&self) {
         loop {
-            let (key, snapshot) = {
+            let job = {
                 let mut state = self.lock();
                 loop {
                     if state.shutdown {
                         return;
                     }
-                    if let Some(key) = state.queue.pop_front() {
-                        let snapshot = state.snapshot.clone();
-                        state.in_flight.insert(key, snapshot.generation);
-                        break (key, snapshot);
+                    if let Some(job) = state.next_job() {
+                        break job;
                     }
                     state = self
                         .work
@@ -556,29 +714,55 @@ impl Shared {
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
                 }
             };
-            let image = self.draw(&snapshot, key);
-            let visible = {
-                let mut state = self.lock();
-                state.finish(key, snapshot.generation, image);
-                state
-                    .viewport
-                    .is_some_and(|last| last.viewport.page == key.page)
-            };
-            self.work.notify_all();
-            if visible {
-                (self.on_ready)();
+            match job {
+                Job::Prepare(lift, key) => lift.prepare(&self.images, key.scale(), key.x, key.y),
+                Job::Draw {
+                    key,
+                    snapshot,
+                    lift,
+                } => self.draw_tile(key, &snapshot, lift),
             }
+        }
+    }
+
+    /// Draws a tile, composing it from the lift when its parts are ready,
+    /// and publishes it.
+    fn draw_tile(&self, key: TileKey, snapshot: &Snapshot, lift: Option<Lift>) {
+        let ready = lift
+            .as_ref()
+            .filter(|lift| lift.prepared(key.scale(), key.x, key.y));
+        let composed = ready.as_ref().and_then(|lift| {
+            let (pixmap, exact) =
+                lift.compose(&snapshot.document, &self.images, key.scale(), key.x, key.y)?;
+            Some(Drawn {
+                image: Image::from_pixmap(pixmap),
+                exact,
+            })
+        });
+        let warm = composed.is_none() && lift.is_some();
+        let drawn = composed.unwrap_or_else(|| Drawn {
+            image: self.draw(snapshot, key),
+            exact: true,
+        });
+        let visible = {
+            let mut state = self.lock();
+            state.finish(key, snapshot.generation, drawn);
+            if warm && !state.warm.contains(&key) {
+                state.warm.push(key);
+            }
+            state
+                .viewport
+                .is_some_and(|last| last.viewport.page == key.page)
+        };
+        self.work.notify_all();
+        if visible {
+            (self.on_ready)();
         }
     }
 
     fn draw(&self, snapshot: &Snapshot, key: TileKey) -> Image {
         let scale = key.scale();
-        let painter = Painter {
-            document: &snapshot.document,
-            scene: &snapshot.scene,
-            images: &self.images,
-            zoom: scale,
-        };
+        let painter = Painter::new(&snapshot.document, &snapshot.scene, &self.images, scale);
         let offset = Vec2::new(f64::from(key.x), f64::from(key.y)) * f64::from(TILE_SIZE);
         let page_to_device = Affine::translate(-offset) * Affine::scale(scale);
         let rect = IntRect::from_xywh(0, 0, TILE_SIZE, TILE_SIZE).expect("tile size is valid");

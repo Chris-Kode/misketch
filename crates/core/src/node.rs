@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::LazyLock;
 
@@ -7,6 +7,7 @@ use schemars::JsonSchema;
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Serialize, Serializer};
 
+use crate::library::{BoundProperty, CollectionId, ModeId, StyleId, VariableId};
 use crate::{
     AutoLayout, BlendMode, Constraints, Effect, Guide, LayoutGrid, LayoutItem, Paint, StrokeStyle,
     TextData, VectorData,
@@ -271,6 +272,13 @@ macro_rules! node_fields {
                 fields
             }
 
+            /// Adds `later`'s assignments on top of this patch's; where both
+            /// assign a property, `later`'s value wins. Applying the result
+            /// equals applying this patch and then `later`.
+            pub fn merge(&mut self, later: NodePatch) {
+                $( if later.$field.is_some() { self.$field = later.$field; } )*
+            }
+
             /// Drops every property whose name `keep` rejects.
             pub fn retain(&mut self, keep: impl Fn(&str) -> bool) {
                 $( if !keep(stringify!($field)) { self.$field = None; } )*
@@ -373,6 +381,22 @@ node_fields! {
 
     /// Saved export presets.
     export_settings: Vec<crate::ExportSetting> = Vec::new(),
+
+    /// The paint style `fills` follows.
+    fill_style: Option<StyleId> = None,
+    /// The paint style `strokes` follows.
+    stroke_style: Option<StyleId> = None,
+    /// The text style every character of `text` follows.
+    text_style: Option<StyleId> = None,
+    /// The effect style `effects` follows.
+    effect_style: Option<StyleId> = None,
+    /// The grid style `layout_grids` follows.
+    grid_style: Option<StyleId> = None,
+    /// Properties that take their value from a variable.
+    bindings: BTreeMap<BoundProperty, VariableId> = BTreeMap::new(),
+    /// The mode this node (and everything below it, unless overridden) uses
+    /// for each variable collection.
+    variable_modes: BTreeMap<CollectionId, ModeId> = BTreeMap::new(),
 }
 
 impl Node {
@@ -417,15 +441,25 @@ impl Node {
     }
 
     /// The node's rotation in degrees. Positive is counterclockwise on screen.
+    ///
+    /// A mirrored node is read as rotated and then flipped horizontally
+    /// within its own box, as Figma reports it: flipping an unrotated layer
+    /// either way leaves its rotation at 0 (a vertical flip reads as 180),
+    /// and flipping a layer rotated by 30 shows -30.
     pub fn rotation(&self) -> f64 {
-        let [a, b, ..] = self.transform.as_coeffs();
+        let [mut a, mut b, c, d, ..] = self.transform.as_coeffs();
+        if a * d - b * c < 0.0 {
+            // Undo the horizontal flip: negate the image of the x axis.
+            (a, b) = (-a, -b);
+        }
         let degrees = -b.atan2(a).to_degrees();
         // Avoid reporting -0.0 for unrotated nodes.
         if degrees == 0.0 { 0.0 } else { degrees }
     }
 
     /// Rotates the node to `degrees` (positive is counterclockwise on screen)
-    /// around the center of its box, which stays where it is.
+    /// around the center of its box, which stays where it is. A mirrored
+    /// node stays mirrored; `degrees` is read as [`Node::rotation`] reports.
     pub fn set_rotation(&mut self, degrees: f64) {
         let center = Point::new(self.size.width / 2.0, self.size.height / 2.0);
         let center_in_parent = self.transform * center;

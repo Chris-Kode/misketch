@@ -15,9 +15,10 @@ use misketch_core::{
 };
 
 use crate::draw::{Painter, round_out};
-use crate::geometry::{StrokeClip, rect_path};
+use crate::geometry::rect_path;
 use crate::paint::{Ramp, gradient_space, image_placement, ramp_position, skia_color};
-use crate::scene::{Entry, blur_extent, blur_sigma, draws_children};
+use crate::scene::{Entry, Region, blur_extent, blur_sigma, drawing_order, draws_children};
+use misketch_core::shape::StrokeClip;
 
 /// The SVG document for `root`, covering `bounds` (page coordinates) and
 /// sized at the painter's zoom. `None` bounds give an empty one-pixel SVG.
@@ -166,21 +167,38 @@ impl Writer<'_> {
                     Mark::Fill(FillRule::NonZero),
                 );
             }
-        } else if !shape.outline.elements().is_empty() {
+            self.write_color_glyphs(out, &shape.color_glyphs);
+        } else if let [path] = shape.regions.as_slice() {
             self.write_painted(
                 out,
-                &shape.outline,
+                &path.outline,
                 &node.fills,
                 node.size,
                 region,
-                Mark::Fill(shape.fill_rule),
+                Mark::Fill(path.rule),
             );
+        } else if !shape.regions.is_empty() {
+            // Several paths with their own rules: paint their bounding box
+            // once through their union, so overlaps are not painted twice.
+            use kurbo::Shape as _;
+            let clip = self.area_mask(&shape.regions, region);
+            let _ = write!(out, r#"<g mask="url(#{clip})">"#);
+            let area = rect_path(shape.outline.bounding_box());
+            self.write_painted(
+                out,
+                &area,
+                &node.fills,
+                node.size,
+                region,
+                Mark::Fill(FillRule::NonZero),
+            );
+            out.push_str("</g>");
         }
 
         if draws_children(node) && !self.painter.document.children(id).is_empty() {
             if node.clips_content {
-                let clip = self.clip_path(&shape.outline, shape.fill_rule);
-                let _ = write!(out, r#"<g clip-path="url(#{clip})">"#);
+                let limit = self.limit_to(&shape.regions, region);
+                let _ = write!(out, "<g {limit}>");
                 self.write_children(out, id, to_page);
                 out.push_str("</g>");
             } else {
@@ -189,7 +207,8 @@ impl Writer<'_> {
         }
 
         let stroke = &shape.stroke;
-        if let Some((width, kind)) = stroke.outline {
+        if let Some(outline) = &stroke.outline {
+            let (width, kind) = (outline.width, outline.clip);
             let mark = Mark::Stroke {
                 width,
                 style: &node.stroke,
@@ -197,26 +216,25 @@ impl Writer<'_> {
             };
             match kind {
                 StrokeClip::None => {
-                    self.write_painted(out, &shape.outline, &node.strokes, node.size, region, mark)
+                    self.write_painted(out, &outline.path, &node.strokes, node.size, region, mark)
                 }
                 StrokeClip::Inside => {
-                    let clip = self.clip_path(&shape.outline, shape.fill_rule);
-                    let _ = write!(out, r#"<g clip-path="url(#{clip})">"#);
-                    self.write_painted(out, &shape.outline, &node.strokes, node.size, region, mark);
+                    let limit = self.limit_to(&shape.regions, region);
+                    let _ = write!(out, "<g {limit}>");
+                    self.write_painted(out, &outline.path, &node.strokes, node.size, region, mark);
                     out.push_str("</g>");
                 }
                 StrokeClip::Outside => {
                     let mask = self.id("m");
                     let _ = write!(
                         self.defs,
-                        r#"<mask id="{mask}" maskUnits="userSpaceOnUse" {}><path d="{}" fill="white"/><path d="{}" fill="black" fill-rule="{}"/></mask>"#,
+                        r#"<mask id="{mask}" maskUnits="userSpaceOnUse" {}><path d="{}" fill="white"/>{}</mask>"#,
                         region_attributes(region),
                         rect_path(region).to_svg(),
-                        shape.outline.to_svg(),
-                        fill_rule(shape.fill_rule),
+                        region_paths(&shape.regions, "fill=\"black\""),
                     );
                     let _ = write!(out, r#"<g mask="url(#{mask})">"#);
-                    self.write_painted(out, &shape.outline, &node.strokes, node.size, region, mark);
+                    self.write_painted(out, &outline.path, &node.strokes, node.size, region, mark);
                     out.push_str("</g>");
                 }
             }
@@ -243,7 +261,7 @@ impl Writer<'_> {
 
     fn write_children(&mut self, out: &mut String, parent: NodeId, to_page: Affine) {
         let document = self.painter.document;
-        let children = document.children(parent);
+        let children = drawing_order(document, parent);
         let mask_of = |id: NodeId| {
             document
                 .node(id)
@@ -304,14 +322,7 @@ impl Writer<'_> {
             return;
         }
         let _ = write!(out, r#"<g transform="{}">"#, matrix(node.transform));
-        if !entry.shape.outline.elements().is_empty() {
-            let _ = write!(
-                out,
-                r#"<path d="{}" fill="white" fill-rule="{}"/>"#,
-                entry.shape.outline.to_svg(),
-                fill_rule(entry.shape.fill_rule)
-            );
-        }
+        out.push_str(&region_paths(&entry.shape.regions, "fill=\"white\""));
         if draws_children(node) {
             for child in document.children(id) {
                 self.write_silhouette(out, *child);
@@ -378,6 +389,33 @@ impl Writer<'_> {
                     let _ = write!(out, r#"<g mask="url(#{mask})"{blend}>{content}</g>"#);
                 }
             }
+        }
+    }
+
+    /// Emoji and other color glyphs, embedded as images rasterized at
+    /// twice the export scale.
+    fn write_color_glyphs(&mut self, out: &mut String, glyphs: &[misketch_core::text::ColorGlyph]) {
+        let scale = (self.painter.zoom * 2.0).max(1.0);
+        for glyph in glyphs {
+            let Some(image) = glyph.rasterize(scale) else {
+                continue;
+            };
+            let Some(size) = tiny_skia::IntSize::from_wh(image.width, image.height) else {
+                continue;
+            };
+            let Some(pixmap) = tiny_skia::Pixmap::from_vec(image.rgba.to_vec(), size) else {
+                continue;
+            };
+            let png = crate::Image::from_pixmap(pixmap).to_png();
+            let _ = write!(
+                out,
+                r#"<image x="{}" y="{}" width="{}" height="{}" preserveAspectRatio="none" xlink:href="data:image/png;base64,{}"/>"#,
+                number(image.bounds.x0),
+                number(image.bounds.y0),
+                number(image.bounds.width()),
+                number(image.bounds.height()),
+                base64(&png)
+            );
         }
     }
 
@@ -545,14 +583,41 @@ impl Writer<'_> {
         }
     }
 
-    fn clip_path(&mut self, outline: &BezPath, rule: FillRule) -> String {
-        let id = self.id("c");
+    /// A mask showing the union of `regions` (each with its own fill rule)
+    /// within `area`. Masks, unlike clip paths, combine rules reliably
+    /// across SVG renderers.
+    fn area_mask(&mut self, regions: &[Region], area: Rect) -> String {
+        let id = self.id("m");
         let _ = write!(
             self.defs,
-            r#"<clipPath id="{id}"><path d="{}" clip-rule="{}"/></clipPath>"#,
-            outline.to_svg(),
-            fill_rule(rule)
+            r#"<mask id="{id}" maskUnits="userSpaceOnUse" {}>{}</mask>"#,
+            region_attributes(area),
+            region_paths(regions, "fill=\"white\"")
         );
+        id
+    }
+
+    /// The attribute that limits an element to the union of `regions`.
+    fn limit_to(&mut self, regions: &[Region], area: Rect) -> String {
+        match regions {
+            [_] => format!(r#"clip-path="url(#{})""#, self.clip_path(regions)),
+            _ => format!(r#"mask="url(#{})""#, self.area_mask(regions, area)),
+        }
+    }
+
+    fn clip_path(&mut self, regions: &[Region]) -> String {
+        let id = self.id("c");
+        let paths: String = regions
+            .iter()
+            .map(|region| {
+                format!(
+                    r#"<path d="{}" clip-rule="{}"/>"#,
+                    region.outline.to_svg(),
+                    fill_rule(region.rule)
+                )
+            })
+            .collect();
+        let _ = write!(self.defs, r#"<clipPath id="{id}">{paths}</clipPath>"#);
         id
     }
 
@@ -742,6 +807,20 @@ fn css_blend(mode: BlendMode) -> Option<&'static str> {
         BlendMode::Color => "color",
         BlendMode::Luminosity => "luminosity",
     })
+}
+
+/// One `<path>` per region with its own fill rule and `attributes`.
+fn region_paths(regions: &[Region], attributes: &str) -> String {
+    regions
+        .iter()
+        .map(|region| {
+            format!(
+                r#"<path d="{}" {attributes} fill-rule="{}"/>"#,
+                region.outline.to_svg(),
+                fill_rule(region.rule)
+            )
+        })
+        .collect()
 }
 
 fn fill_rule(rule: FillRule) -> &'static str {
