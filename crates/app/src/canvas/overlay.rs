@@ -44,6 +44,8 @@ pub struct TextMarks {
     /// The caret as a line from its top to its bottom, if no range is
     /// selected.
     pub caret: Option<Segment>,
+    /// Underlines under text an input method is composing.
+    pub composing: Vec<Segment>,
 }
 
 /// Everything a tool wants drawn over the canvas this frame, in page
@@ -280,6 +282,9 @@ impl<'a> Painter<'a> {
         }
         if let Some(caret) = &marks.caret {
             self.segment(caret, self.colors.accent, window);
+        }
+        for underline in &marks.composing {
+            self.segment(underline, self.colors.accent, window);
         }
     }
 

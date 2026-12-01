@@ -36,6 +36,18 @@ pub(super) fn register(registry: &mut Registry) {
     registry.add::<VariableResolve>();
 }
 
+/// The schema of a style value, written out for a language model instead
+/// of the generated schema of every paint, text style and effect.
+fn style_value_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "type": ["object", "null"],
+        "description": "A style value. Paint: {\"type\": \"paint\", \"paints\": [paint objects as in fills]}. Text: {\"type\": \"text\", \"style\": {\"font_family\": \"Inter\", \"font_weight\": 400, \"font_size\": 16, \"line_height\": {\"unit\": \"percent\", \"value\": 140}, \"letter_spacing\": {\"unit\": \"px\", \"value\": 0}}}. Effect: {\"type\": \"effect\", \"effects\": [effect objects as in effect.add]}. Grid: {\"type\": \"grid\", \"grids\": [grids as in layout_grid.add]}.",
+        "properties": { "type": { "enum": ["paint", "text", "effect", "grid"] } },
+        "required": ["type"],
+        "additionalProperties": true
+    })
+}
+
 /// A JSON result holding a library id: `{"id": 3}`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct LibraryId {
@@ -90,6 +102,8 @@ pub struct StyleCreate {
     /// The value: `{"type": "paint", "paints": [...]}`, `{"type": "text",
     /// "style": {...}}`, `{"type": "effect", "effects": [...]}` or
     /// `{"type": "grid", "grids": [...]}`. Omit when using `from_layer`.
+    #[serde(default)]
+    #[schemars(schema_with = "style_value_schema")]
     pub value: Option<StyleValue>,
     /// Take the value from this layer's `slot` instead, and apply the new
     /// style to it.
@@ -144,6 +158,8 @@ pub struct StyleUpdate {
     /// New documentation. Omit to keep.
     pub description: Option<String>,
     /// A new value of the same kind. Omit to keep.
+    #[serde(default)]
+    #[schemars(schema_with = "style_value_schema")]
     pub value: Option<StyleValue>,
 }
 

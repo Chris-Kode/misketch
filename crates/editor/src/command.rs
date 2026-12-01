@@ -118,6 +118,9 @@ pub enum CommandKind {
     View,
     /// Changes the file and is recorded in history. Needs the editor role.
     Edit,
+    /// Adds or changes comments. Needs the commenter or editor role; not
+    /// recorded in history.
+    Comment,
     /// Asks the host application to do something.
     Host,
 }
@@ -449,6 +452,46 @@ impl<'a> Context<'a> {
         self.state
             .duplicates
             .insert(self.actor, (originals, copies));
+    }
+
+    /// The file's comments.
+    pub(crate) fn comments(&self) -> &crate::Comments {
+        &self.state.comments
+    }
+
+    /// Changes the comments with `change` and announces it, with a
+    /// [`crate::Event::Mentioned`] for each actor that the new or changed
+    /// message `mentioning` names.
+    pub(crate) fn change_comments<R>(
+        &mut self,
+        change: impl FnOnce(&mut crate::Comments, &Actor, &[&Actor]) -> R,
+    ) -> R {
+        let author = self.actor().clone();
+        let actors: Vec<Actor> = self.actors().cloned().collect();
+        let others: Vec<&Actor> = actors.iter().collect();
+        let result = change(&mut self.state.comments, &author, &others);
+        self.state.events.push(crate::Event::Comments);
+        result
+    }
+
+    /// Announces that `message` of `comment` mentions these actors by name.
+    pub(crate) fn announce_mentions(
+        &mut self,
+        comment: crate::CommentId,
+        message: &crate::Message,
+    ) {
+        let mentioned: Vec<ActorId> = self
+            .actors()
+            .filter(|actor| message.mentions.contains(&actor.name))
+            .map(|actor| actor.id)
+            .collect();
+        for actor in mentioned {
+            self.state.events.push(crate::Event::Mentioned {
+                actor,
+                comment,
+                message: message.id,
+            });
+        }
     }
 
     pub(crate) fn clipboard(&self) -> Option<&Clipboard> {

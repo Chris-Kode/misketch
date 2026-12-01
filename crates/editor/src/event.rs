@@ -24,6 +24,18 @@ pub enum Event {
     /// The history list changed: an entry was added, extended, undone or
     /// redone, or a run started, ended or was reverted.
     History,
+    /// A comment was added, answered, resolved, reopened, edited or deleted.
+    Comments,
+    /// An actor was @mentioned in a comment or reply (for example, to route
+    /// the message to an agent).
+    Mentioned {
+        /// Who was mentioned.
+        actor: ActorId,
+        /// The comment thread.
+        comment: crate::CommentId,
+        /// The message that mentions them (the comment or a reply).
+        message: crate::CommentId,
+    },
     /// The host application is asked to do something.
     Host(HostAction),
     /// Too many events piled up without being drained, and the oldest were

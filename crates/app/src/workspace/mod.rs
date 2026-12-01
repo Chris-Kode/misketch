@@ -353,7 +353,11 @@ impl Workspace {
                 cx.notify();
             }
             SessionEvent::Actor(_) | SessionEvent::Saved => cx.notify(),
-            SessionEvent::Document | SessionEvent::Pixels | SessionEvent::Hovered => {}
+            SessionEvent::Document
+            | SessionEvent::Pixels
+            | SessionEvent::Hovered
+            | SessionEvent::Comments
+            | SessionEvent::Mentioned { .. } => {}
         }
     }
 
