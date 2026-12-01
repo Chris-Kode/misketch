@@ -60,6 +60,10 @@ pub fn bind_keys(cx: &mut App) {
     layers::bind_keys(cx);
 }
 
+/// The tab group of project windows. The start screen and presentation
+/// windows stay out of it.
+const PROJECT_TABS: &str = "misketch-project";
+
 /// Opens the project in `folder` (creating it if the folder is missing or
 /// empty) in its own window, or brings its window forward if it is already
 /// open: one window per project.
@@ -84,7 +88,12 @@ pub fn open(folder: &Path, cx: &mut App) -> Result<(), ProjectError> {
         ),
         cx,
     );
-    let options = app::window_options(&title, bounds);
+    let options = gpui::WindowOptions {
+        // Project windows share one tab group (macOS): new projects open as
+        // tabs when the system's tab preference says so.
+        tabbing_identifier: Some(PROJECT_TABS.into()),
+        ..app::window_options(&title, bounds)
+    };
     cx.open_window(options, move |window, cx| {
         Theme::follow_system(window, cx);
         cx.new(|cx| Workspace::new(session, window, cx))

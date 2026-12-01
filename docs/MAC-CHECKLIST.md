@@ -13,6 +13,15 @@ The first launch of an unsigned build: right-click the app and choose Open, or a
 - [ ] View › Show rulers reads Hide rulers after ⇧R.
 - [ ] File shows Save version… and Version history… between Export and the page commands.
 
+## Tabs
+
+- [ ] With System Settings › Desktop & Dock › "Prefer tabs when opening documents" set to Always, opening or creating a second project opens it as a tab in the current window; with the default (In full screen), it opens a new window that can be merged.
+- [ ] Window › Merge all windows gathers every project window into one window of tabs; Move tab to new window splits the current tab out again.
+- [ ] ⌃⇥ and ⌃⇧⇥ (Window › Show next tab, Show previous tab) move between tabs, and each tab keeps its own project, panels and selection.
+- [ ] The start screen and the presentation window never join a project's tab group.
+- [ ] The Window menu does not list tab items twice (macOS can add its own tab items to the Window menu).
+- [ ] Closing a tab with ⌘W closes only that project.
+
 ## Keyboard
 
 - [ ] Shortcuts show as glyphs and work: ⌘K, ⌘F, ⇧⌘E, ⌘R, ⇧⌘H, ⇧⌘L, ⌥⌘] and ⌥⌘[, ⌃⌘M (mask), ⌃⌥H and ⌃⌥V (distribute), ⌃G (layout grids), ⇧⌘. and ⇧⌘, (font size), ⌥1 and ⌥2 (layers and assets).

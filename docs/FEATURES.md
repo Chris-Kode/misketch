@@ -167,7 +167,7 @@ Figma's collaboration features, reinterpreted for one person and one or more age
 | Menus and context menus | Main menu, right-click | 1 | done |
 | Preferences | Nudge amounts, snapping toggles, theme | 2 | done |
 | Self-update | Desktop app updates itself | 1 | done — from GitHub releases; the bundle swap is checked against a fake release server, not yet on a real Mac |
-| Multiple windows and tabs | One tab per file | 3 | partial — one window per project; tabs `later` |
+| Multiple windows and tabs | One tab per file | 3 | done — one window per project; project windows share a macOS tab group (the system's tab preference decides), with Show next/previous tab, Move tab to new window and Merge all windows in the Window menu |
 
 ## Out of scope
 
