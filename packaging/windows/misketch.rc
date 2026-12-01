@@ -1,0 +1,32 @@
+// Template: scripts/package.sh replaces @VERSION@, @VERSION_COMMAS@ and @ICON@, compiles
+// it with rc.exe (or llvm-rc) and links the result into misketch.exe. Numeric constants
+// stand in for winver.h so either compiler works without SDK include paths.
+1 ICON "@ICON@"
+
+1 VERSIONINFO
+FILEVERSION @VERSION_COMMAS@
+PRODUCTVERSION @VERSION_COMMAS@
+FILEFLAGSMASK 0x3F
+FILEFLAGS 0x0
+FILEOS 0x40004
+FILETYPE 0x1
+FILESUBTYPE 0x0
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "CompanyName", "misketch"
+      VALUE "FileDescription", "misketch"
+      VALUE "FileVersion", "@VERSION@"
+      VALUE "InternalName", "misketch"
+      VALUE "OriginalFilename", "misketch.exe"
+      VALUE "ProductName", "misketch"
+      VALUE "ProductVersion", "@VERSION@"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END
