@@ -22,6 +22,7 @@ mod paint;
 pub mod shape;
 mod stroke;
 pub mod text;
+mod transform;
 mod vector;
 
 pub use assets::Assets;
