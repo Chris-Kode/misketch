@@ -22,6 +22,7 @@ mod build;
 mod clipboard;
 mod command;
 pub mod commands;
+mod comments;
 mod describe;
 mod editor;
 mod event;
@@ -32,12 +33,13 @@ mod registry;
 pub mod snap;
 pub mod text_index;
 
-pub use actor::{Actor, ActorId, ActorKind, PresenceColor, Role, Status, Viewport};
+pub use actor::{Actor, ActorId, ActorKind, PresenceColor, Role, Status, ViewOptions, Viewport};
 pub use build::{Created, LayerKind, LayerSpec};
 pub use clipboard::{Clipboard, CopiedLayer};
 pub use command::{
     Category, Command, CommandError, CommandInfo, CommandKind, Context, Shortcut, Targets,
 };
+pub use comments::{Comment, CommentAnchor, CommentId, Comments, Message};
 pub use editor::Editor;
 pub use event::{Event, ExportFile, HostAction, Theme};
 pub use history::{Entry, EntryId, History, Run, RunId, RunOutcome};

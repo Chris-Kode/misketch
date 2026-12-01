@@ -3168,6 +3168,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-channel",
+ "chrono",
  "gpui-pre",
  "gpui-pre-platform",
  "image",
@@ -3218,6 +3219,7 @@ name = "misketch-editor"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "image",
  "kurbo 0.13.1",
  "misketch-core",
  "misketch-import",

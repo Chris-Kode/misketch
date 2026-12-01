@@ -5,9 +5,9 @@
 //! from. [`crate::placeholder`] provides fake data until the real crates are
 //! wired in.
 
-use gpui::{Hsla, SharedString};
+use gpui::SharedString;
 
-use crate::{actor::Actor, components::field::FieldLabel, icons::Icon};
+use crate::actor::Actor;
 
 /// One command entry as the command bar, menus and keymap list it: a
 /// command id with the arguments to run it with (DESIGN.md §2: every change
@@ -36,38 +36,6 @@ impl CommandInfo {
     }
 }
 
-/// One history entry (DESIGN.md §7.4): `actor marker · command label · time`.
-#[derive(Clone, Debug)]
-pub struct HistoryEntry {
-    /// Who did it.
-    pub actor: Actor,
-    /// The command's label ("Rename layer").
-    pub label: SharedString,
-    /// Time of day, preformatted in mono (`12:04`).
-    pub time: SharedString,
-}
-
-/// A run of history: a single entry, or an agent run grouped under the
-/// request that started it.
-#[derive(Clone, Debug)]
-pub enum HistoryItem {
-    /// One entry.
-    Entry(HistoryEntry),
-    /// An agent run, collapsible, revertible as one step.
-    Run {
-        /// Stable id of the run.
-        id: u64,
-        /// The agent.
-        actor: Actor,
-        /// The request that started it.
-        request: SharedString,
-        /// Time the run started.
-        time: SharedString,
-        /// Its entries, oldest first.
-        entries: Vec<HistoryEntry>,
-    },
-}
-
 /// One message in the file thread (DESIGN.md §7.4): a left-aligned row
 /// starting with the avatar and name, never a bubble.
 #[derive(Clone, Debug)]
@@ -80,65 +48,6 @@ pub struct ThreadMessage {
     pub text: SharedString,
     /// For messages that changed the file: the number of changes.
     pub changes: Option<usize>,
-}
-
-/// A value shown in an inspector field.
-#[derive(Clone, Debug, PartialEq)]
-pub enum InspectorValue {
-    /// A number (with an optional unit).
-    Number(f64),
-    /// Text.
-    Text(SharedString),
-    /// The selection disagrees.
-    Mixed,
-}
-
-/// One field of an inspector section.
-#[derive(Clone, Debug)]
-pub struct InspectorField {
-    /// The property this edits, as a command argument (`x`, `width`).
-    pub property: SharedString,
-    /// The field's label.
-    pub label: FieldLabel,
-    /// The current value.
-    pub value: InspectorValue,
-    /// Unit shown after numbers.
-    pub unit: Option<SharedString>,
-    /// Another actor changing this property right now.
-    pub held_by: Option<Actor>,
-}
-
-/// One paint row (fills and strokes): a swatch, a hex value and opacity.
-#[derive(Clone, Debug)]
-pub struct InspectorPaint {
-    /// The document color, shown unaltered.
-    pub color: Hsla,
-    /// Hex, without `#`.
-    pub hex: SharedString,
-    /// Opacity in percent.
-    pub opacity: f64,
-}
-
-/// A quiet button in an inspector section's title row ("Add fill").
-#[derive(Clone, Debug)]
-pub struct SectionAction {
-    /// The icon.
-    pub icon: Icon,
-    /// The command it runs (its label shows in the tooltip).
-    pub command: CommandInfo,
-}
-
-/// One inspector section: a title and rows of fields or paints.
-#[derive(Clone, Debug)]
-pub struct InspectorSection {
-    /// Title ("Layout", "Fill").
-    pub title: SharedString,
-    /// Buttons in the title row.
-    pub actions: Vec<SectionAction>,
-    /// Field rows, two fields per row at most.
-    pub rows: Vec<Vec<InspectorField>>,
-    /// Paint rows.
-    pub paints: Vec<InspectorPaint>,
 }
 
 /// A project the start screen lists.

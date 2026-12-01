@@ -50,6 +50,10 @@ pub enum FieldLabel {
     /// An icon label (corner radius, rotation).
     Icon(Icon),
     /// A color swatch (paint rows: the swatch labels the hex value).
+    #[expect(
+        dead_code,
+        reason = "for paint rows, which the inspector draws its own way for now"
+    )]
     Swatch(gpui::Hsla),
 }
 

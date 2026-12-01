@@ -30,6 +30,16 @@ impl AppearancePreference {
     /// Every preference, in the order a picker shows them.
     pub const ALL: [AppearancePreference; 3] = [Self::System, Self::Light, Self::Dark];
 
+    /// The preference's stable name in files and command arguments
+    /// (`system`, `light`, `dark`).
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Light => "light",
+            Self::Dark => "dark",
+        }
+    }
+
     /// The label a picker shows for this preference.
     pub fn label(self) -> &'static str {
         match self {

@@ -14,7 +14,8 @@ use crate::{
     commands,
     components::toast::{TOAST_DURATION, ToastKind},
     keymap::RunCommand,
-    theme::{AppearancePreference, Theme},
+    settings::Settings,
+    theme::AppearancePreference,
 };
 
 /// Image files the place-image panel accepts (by extension).
@@ -49,7 +50,7 @@ impl Workspace {
                     ThemeChoice::Light => AppearancePreference::Light,
                     ThemeChoice::Dark => AppearancePreference::Dark,
                 };
-                Theme::set_preference(preference, cx);
+                Settings::change(cx, |settings| settings.appearance = preference);
             }
             HostAction::OpenCommandBar => self.open_command_bar(window, cx),
             HostAction::CheckForUpdates => crate::updates::check_now(cx),
