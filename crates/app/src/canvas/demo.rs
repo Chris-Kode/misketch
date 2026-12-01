@@ -68,6 +68,18 @@ pub fn populate(session: &Entity<Session>, cx: &mut App) {
             ],
         }),
         shape("rectangle", "Loose", 480, 380, 120, 80, "#8A8478"),
+        frame(
+            "Tiles",
+            0,
+            480,
+            320,
+            200,
+            vec![
+                shape("rectangle", "A", 0, 0, 40, 40, "#5FA868"),
+                shape("rectangle", "B", 0, 0, 40, 40, "#8E86E8"),
+                shape("rectangle", "C", 0, 0, 40, 40, "#C4835A"),
+            ],
+        ),
     ];
     let columns = (count as f64).sqrt().ceil().max(1.0) as usize;
     let grid: Vec<Value> = (0..count)
@@ -102,6 +114,15 @@ pub fn populate(session: &Entity<Session>, cx: &mut App) {
                     "layout_grid.add",
                     json!({ "layers": [card], "grid": {
                         "type": "grid", "size": 8, "color": "#1F5EFF1A" } }),
+                    cx,
+                );
+                let tiles = created["keys"]["Tiles"].clone();
+                let _ = session.run_json(
+                    "grid.set",
+                    json!({ "layers": [tiles], "column_gap": 8, "row_gap": 8,
+                        "columns": [{ "type": "fill", "value": 1 },
+                            { "type": "fill", "value": 1 }, { "type": "fill", "value": 1 }],
+                        "rows": [{ "type": "fill", "value": 1 }, { "type": "fill", "value": 1 }] }),
                     cx,
                 );
                 let _ = session.run_json(

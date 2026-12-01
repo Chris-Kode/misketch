@@ -5,19 +5,22 @@
 //! On a single selected shape, its knobs (corner radius, arc, point count,
 //! star ratio; see [`crate::canvas::shape_handles`]) are dragged too. The
 //! scale tool is this tool with handles that scale instead of resize.
+//! Dragging into or within a grid auto layout targets a cell (placed with
+//! `grid.place` on drop), and a selected grid shows its tracks.
 
 use gpui::CursorStyle;
 use misketch_core::geometry::{Affine, Point, Rect, Size, Vec2};
 use misketch_core::{Document, NodeId, NodeKind};
 use misketch_editor::commands::{
-    LayerDuplicate, LayerMove, LayerMoveInto, LayerRotate, LayerSet, LayerSetBounds, SelectionAdd,
-    SelectionClear, SelectionRemove, SelectionSet, VectorConvert,
+    GridPlace, LayerDuplicate, LayerMove, LayerMoveInto, LayerRotate, LayerSet, LayerSetBounds,
+    SelectionAdd, SelectionClear, SelectionRemove, SelectionSet, VectorConvert,
 };
 use misketch_editor::snap::{self, Segment, Snap};
 use misketch_editor::{Properties, Targets};
 
 use super::scale::ScaleDrag;
 use super::{Pointer, Snapping, Tool, ToolContext, ToolView};
+use crate::canvas::grid_layout::GridView;
 use crate::canvas::measure;
 use crate::canvas::overlay::{Badge, Overlay};
 use crate::canvas::picking::Picker;
@@ -40,6 +43,7 @@ const ROTATION_STEP: f64 = 15.;
 pub struct MoveTool {
     state: State,
     handles: HandleAction,
+    grids: GridView,
 }
 
 /// What dragging a selection handle does.
@@ -57,8 +61,8 @@ impl MoveTool {
     /// proportionally, contents included.
     pub fn scale() -> Self {
         Self {
-            state: State::Idle,
             handles: HandleAction::Scale,
+            ..Self::default()
         }
     }
 }
@@ -220,7 +224,7 @@ impl Tool for MoveTool {
             };
         }
         match &mut self.state {
-            State::Moving(drag) => drag.update(pointer, cx),
+            State::Moving(drag) => drag.update(pointer, &self.grids, cx),
             State::Resizing(drag) => drag.update(pointer, cx),
             State::Scaling(drag) => drag.update(pointer, cx),
             State::Rotating(drag) => drag.update(pointer, cx),
@@ -319,6 +323,11 @@ impl Tool for MoveTool {
             self.state,
             State::Idle | State::Pressed { .. } | State::Resizing(_) | State::Scaling(_)
         );
+        if matches!(self.state, State::Idle | State::Pressed { .. })
+            && let [layer] = selection
+        {
+            overlay.grid_lines = self.grids.track_lines(document, *layer);
+        }
         if self.handles == HandleAction::Resize
             && matches!(
                 self.state,
@@ -356,6 +365,10 @@ impl Tool for MoveTool {
                     .filter(|target| Some(*target) != drag.parent)
                     .and_then(|target| layer_quad(document, target));
                 overlay.insertion = drag.insertion;
+                if let (Some(target), Some(cell)) = (drag.drop_target, drag.cell) {
+                    overlay.grid_lines = self.grids.track_lines(document, target);
+                    overlay.grid_cell = self.grids.cell_quad(document, target, cell);
+                }
             }
             State::Resizing(drag) => {
                 overlay.guides.clone_from(&drag.guides);
@@ -507,6 +520,8 @@ struct MoveDrag {
     parent: Option<NodeId>,
     drop_target: Option<NodeId>,
     insertion: Option<Segment>,
+    /// The cell of a grid auto layout target the layers would land in.
+    cell: Option<misketch_core::GridCell>,
 }
 
 impl MoveDrag {
@@ -528,10 +543,11 @@ impl MoveDrag {
             parent,
             drop_target: None,
             insertion: None,
+            cell: None,
         })
     }
 
-    fn update(&mut self, pointer: &Pointer, cx: &mut ToolContext) {
+    fn update(&mut self, pointer: &Pointer, grids: &GridView, cx: &mut ToolContext) {
         let projection = *cx.projection();
         let mut delta = pointer.page - self.start;
         if pointer.modifiers.shift {
@@ -572,7 +588,14 @@ impl MoveDrag {
             .drop_target(pointer.page, &self.layers);
         self.drop_target = Some(target);
         self.insertion = None;
-        let reorders = self.parent == Some(target) && flows(cx.document(), target);
+        self.cell = grids.cell_at(cx.document(), target, pointer.page);
+        if self.cell.is_some() && self.parent == Some(target) {
+            // Within a grid the layers keep their cell until the drop.
+            self.snap = Snap::default();
+            return;
+        }
+        let reorders =
+            self.cell.is_none() && self.parent == Some(target) && flows(cx.document(), target);
         if reorders {
             self.reorder(target, pointer.page, cx);
             return;
@@ -615,6 +638,23 @@ impl MoveDrag {
         let Some(target) = self.drop_target else {
             return;
         };
+        if let Some(cell) = self.cell {
+            if self.parent != Some(target) {
+                cx.run(LayerMoveInto {
+                    layers: Targets::layers(self.layers.clone()),
+                    parent: target,
+                    index: None,
+                });
+            }
+            cx.run(GridPlace {
+                layers: Targets::layers(self.layers),
+                column: Some(cell.column),
+                row: Some(cell.row),
+                column_span: None,
+                row_span: None,
+            });
+            return;
+        }
         if self.parent == Some(target) {
             return;
         }

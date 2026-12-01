@@ -21,6 +21,7 @@ pub mod comments;
 #[cfg(debug_assertions)]
 pub mod demo;
 pub mod grid;
+pub mod grid_layout;
 pub mod import;
 pub mod measure;
 pub mod outlines;
