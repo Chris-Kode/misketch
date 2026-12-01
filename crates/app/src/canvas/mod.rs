@@ -23,6 +23,7 @@ pub mod measure;
 pub mod overlay;
 pub mod picking;
 pub mod presence;
+pub mod rulers;
 pub mod selection_box;
 pub mod tiles;
 pub mod titles;

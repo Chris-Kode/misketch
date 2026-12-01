@@ -38,11 +38,12 @@ use crate::{
         grid::PixelGrid,
         overlay::Overlay,
         presence::Presence,
+        rulers,
         selection_box::SelectionBox,
         tiles::TileLayer,
         titles::FrameTitles,
         tools::{
-            self, HandTool, Pointer, Requests, TextEditing, Tool, ToolContext, ToolView,
+            self, GuideTool, HandTool, Pointer, Requests, TextEditing, Tool, ToolContext, ToolView,
             VectorEditing,
         },
         viewport::{Projection, View, ViewMotion},
@@ -88,6 +89,8 @@ pub struct CanvasView {
     vector: Option<VectorEditing>,
     /// The hand borrowed by space-drag or the middle button.
     hand: Option<HandTool>,
+    /// A guide being dragged out of a ruler or moved.
+    guide: Option<GuideTool>,
     space_held: bool,
     pointer: Option<Pointer>,
     move_pending: bool,
@@ -158,6 +161,7 @@ impl CanvasView {
             editing: None,
             vector: None,
             hand: None,
+            guide: None,
             space_held: false,
             pointer: None,
             move_pending: false,
@@ -329,6 +333,8 @@ impl CanvasView {
     fn active_tool(&mut self) -> &mut dyn Tool {
         if let Some(hand) = &mut self.hand {
             hand
+        } else if let Some(guide) = &mut self.guide {
+            guide
         } else if let Some(editing) = &mut self.editing {
             editing
         } else if let Some(vector) = &mut self.vector {
@@ -343,6 +349,8 @@ impl CanvasView {
     fn current_tool(&self) -> &dyn Tool {
         if let Some(hand) = &self.hand {
             hand
+        } else if let Some(guide) = &self.guide {
+            guide
         } else if let Some(editing) = &self.editing {
             editing
         } else if let Some(vector) = &self.vector {
@@ -461,6 +469,11 @@ impl CanvasView {
         if event.button != MouseButton::Left {
             return;
         }
+        if let Some(mut guide) = self.grab_guide(event.position, cx) {
+            self.with_tool(cx, |_, tcx| guide.press(&pointer, tcx));
+            self.guide = Some(guide);
+            return;
+        }
         if self.editing.is_none()
             && self.tool_kind == ToolKind::Move
             && let Some(frame) = self.titles.at(event.position)
@@ -499,6 +512,13 @@ impl CanvasView {
             self.with_tool(cx, |_, tcx| {
                 hand.moved(&pointer, tcx);
                 hand.release(&pointer, tcx);
+            });
+            return;
+        }
+        if let Some(mut guide) = self.guide.take() {
+            self.with_tool(cx, |_, tcx| {
+                guide.moved(&pointer, tcx);
+                guide.release(&pointer, tcx);
             });
             return;
         }
@@ -798,13 +818,8 @@ impl CanvasView {
         window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
             self.tiles.paint(&frame, &projection, window);
             let rule = Theme::of(cx).colors().rule;
-            let pixel_grid = {
-                let editor = self.session.read(cx).editor();
-                editor
-                    .actor(editor.you())
-                    .is_none_or(|you| you.view.pixel_grid)
-            };
-            if pixel_grid {
+            let options = self.view_options(cx);
+            if options.pixel_grid {
                 self.grid.paint(&projection, rule, window);
             }
             let session = self.session.read(cx);
@@ -814,7 +829,23 @@ impl CanvasView {
             let renamed = self.renaming.as_ref().map(|renaming| renaming.frame);
             self.titles
                 .paint(&document, &projection, renamed, window, cx);
+            if options.layout_grids {
+                rulers::paint_layout_grids(&document, &projection, self.titles.frames(), window);
+            }
+            if options.rulers {
+                let dragged = self.guide.as_ref().and_then(GuideTool::dragged);
+                rulers::paint_guides(&document, &projection, dragged, window, cx);
+            }
             overlay.paint(&projection, window, cx);
+            if options.rulers {
+                let marked = {
+                    let editor = self.session.read(cx).editor();
+                    editor
+                        .actor(editor.you())
+                        .and_then(|you| editor.document().bounds_of(you.selection.iter().copied()))
+                };
+                rulers::paint_rulers(&projection, marked, window, cx);
+            }
         });
 
         let cursor = if self.hand.is_some() || (self.space_held && self.editing.is_none()) {
@@ -830,7 +861,21 @@ impl CanvasView {
                 projection: &projection,
                 pointer: self.pointer,
             };
-            self.current_tool().cursor(&view)
+            let over_guide = self.tool_kind == ToolKind::Move
+                && self.editing.is_none()
+                && self.vector.is_none()
+                && self.guide.is_none()
+                && self.view_options(cx).rulers;
+            let guide = over_guide
+                .then(|| self.pointer)
+                .flatten()
+                .and_then(|pointer| {
+                    rulers::guide_at(editor.document(), &projection, pointer.position)
+                });
+            match guide {
+                Some(guide) => tools::guide_cursor(guide.axis),
+                None => self.current_tool().cursor(&view),
+            }
         };
         window.set_cursor_style(cursor, &hitbox);
         if self.editing.is_some() {
@@ -933,7 +978,7 @@ impl CanvasView {
     }
 
     fn is_busy(&self) -> bool {
-        self.hand.is_some() || self.current_tool().is_busy()
+        self.hand.is_some() || self.guide.is_some() || self.current_tool().is_busy()
     }
 }
 
@@ -1195,6 +1240,36 @@ fn range_to_utf16(text: &str, range: &Range<usize>) -> Range<usize> {
             .map_or(0, |prefix| prefix.encode_utf16().count())
     };
     units(range.start)..units(range.end)
+}
+
+impl CanvasView {
+    /// Your view options (rulers, grids, pixel grid, …).
+    fn view_options(&self, cx: &App) -> misketch_editor::ViewOptions {
+        let editor = self.session.read(cx).editor();
+        editor
+            .actor(editor.you())
+            .map(|you| you.view.clone())
+            .unwrap_or_default()
+    }
+
+    /// The guide a press at `position` grabs: a new one from a ruler, or an
+    /// existing one under the pointer with the move tool. Only with rulers
+    /// shown.
+    fn grab_guide(&self, position: ScreenPoint<Pixels>, cx: &App) -> Option<GuideTool> {
+        if !self.view_options(cx).rulers || self.editing.is_some() || self.vector.is_some() {
+            return None;
+        }
+        let projection = self.projection();
+        if let Some(axis) = rulers::ruler_at(&projection, position) {
+            return Some(GuideTool::new_guide(axis));
+        }
+        if self.tool_kind != ToolKind::Move {
+            return None;
+        }
+        let document = self.session.read(cx).editor().document();
+        rulers::guide_at(document, &projection, position)
+            .map(|guide| GuideTool::existing(guide.axis, guide.index))
+    }
 }
 
 /// The comment popover's state: what it shows and its field.

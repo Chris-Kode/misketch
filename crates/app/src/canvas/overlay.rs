@@ -287,6 +287,27 @@ impl<'a> Painter<'a> {
         });
     }
 
+    /// A ruler label (mono `--type-tag` in `--text-2`) with its top-left
+    /// at a window position.
+    pub fn ruler_label(
+        &self,
+        text: &SharedString,
+        origin: gpui::Point<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let style = TypeStyle::Tag;
+        let line = shape(text, style, self.colors.text_2, window);
+        let _ = line.paint(
+            origin,
+            style.font().line_height,
+            TextAlign::Left,
+            None,
+            window,
+            cx,
+        );
+    }
+
     fn vector_marks(&self, marks: &VectorMarks, window: &mut Window) {
         let to = |point: Point| self.projection.to_window(point);
         let mut builder = PathBuilder::stroke(metrics::HAIRLINE);
