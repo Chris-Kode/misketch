@@ -125,6 +125,21 @@ impl StrokeGeometry {
                     let reach = outline.width / 2.0;
                     add(outline.path.bounding_box().inflate(reach, reach));
                 }
+                // Expanding long paths would cost more than a frame while
+                // points are dragged; their corners can at most stick out by
+                // the miter (or square cap) length.
+                _ if outline.path.elements().len() > EXACT_STROKE_BOUNDS_LIMIT => {
+                    let miter = match node.stroke.join {
+                        StrokeJoin::Miter => node.stroke.miter_limit.max(1.0),
+                        _ => 1.0,
+                    };
+                    let cap = match node.stroke.cap {
+                        StrokeCap::Square => std::f64::consts::SQRT_2,
+                        _ => 1.0,
+                    };
+                    let reach = outline.width / 2.0 * miter.max(cap);
+                    add(outline.path.bounding_box().inflate(reach, reach));
+                }
                 _ => {
                     let style = kurbo_stroke(node, outline.width)
                         .with_dashes(0.0, std::iter::empty::<f64>());
@@ -276,6 +291,10 @@ impl StrokeGeometry {
         self.fills.push(path);
     }
 }
+
+/// Paths with more elements than this get conservative stroke bounds
+/// instead of exact ones.
+const EXACT_STROKE_BOUNDS_LIMIT: usize = 256;
 
 /// How line arrowheads are stroked: the layer's weight and caps, with a
 /// miter join at the tip and no dashes.
