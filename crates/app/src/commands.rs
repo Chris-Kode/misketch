@@ -133,12 +133,12 @@ const NAMED_VARIANTS: &[(&str, &str, &str)] = &[
         r#"{"operation":"exclude"}"#,
         "Exclude selection",
     ),
-    ("text.toggle", r#"{"style":"bold"}"#, "Bold"),
-    ("text.toggle", r#"{"style":"italic"}"#, "Italic"),
-    ("text.toggle", r#"{"style":"underline"}"#, "Underline"),
+    ("text.toggle", r#"{"property":"bold"}"#, "Bold"),
+    ("text.toggle", r#"{"property":"italic"}"#, "Italic"),
+    ("text.toggle", r#"{"property":"underline"}"#, "Underline"),
     (
         "text.toggle",
-        r#"{"style":"strikethrough"}"#,
+        r#"{"property":"strikethrough"}"#,
         "Strikethrough",
     ),
     (

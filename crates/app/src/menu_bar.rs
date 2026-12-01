@@ -185,10 +185,10 @@ const MENUS: &[(&str, &[Entry])] = &[
     (
         "Text",
         &[
-            Variant("text.toggle", r#"{"style":"bold"}"#),
-            Variant("text.toggle", r#"{"style":"italic"}"#),
-            Variant("text.toggle", r#"{"style":"underline"}"#),
-            Variant("text.toggle", r#"{"style":"strikethrough"}"#),
+            Variant("text.toggle", r#"{"property":"bold"}"#),
+            Variant("text.toggle", r#"{"property":"italic"}"#),
+            Variant("text.toggle", r#"{"property":"underline"}"#),
+            Variant("text.toggle", r#"{"property":"strikethrough"}"#),
             Separator,
             Variant("text.adjust_font_size", r#"{"delta":1}"#),
             Variant("text.adjust_font_size", r#"{"delta":-1}"#),
