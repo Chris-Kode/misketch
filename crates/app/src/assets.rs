@@ -4,7 +4,7 @@
 
 use std::borrow::Cow;
 
-use anyhow::Result;
+use gpui::Result;
 use gpui::{App, AssetSource, SharedString};
 
 use crate::icons;

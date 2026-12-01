@@ -317,6 +317,10 @@ pub mod metrics {
     pub const TAG_HEIGHT: Pixels = px(18.);
     /// Name tag horizontal padding.
     pub const TAG_PADDING: Pixels = px(6.);
+    /// Extra room above a row of fields when one is held by another actor,
+    /// so their tag sits in the gap instead of over the row above.
+    /// Tag height (18) plus its hairline (1) less the row gap (8).
+    pub const HELD_TAG_CLEARANCE: Pixels = px(11.);
     /// The agent's square marker.
     pub const AGENT_MARKER: Pixels = px(6.);
     /// Avatar diameter.
