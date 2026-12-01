@@ -48,6 +48,11 @@ impl Role {
     pub fn can_edit(self) -> bool {
         self == Role::Editor
     }
+
+    /// Whether this role may add and change comments.
+    pub fn can_comment(self) -> bool {
+        self != Role::Viewer
+    }
 }
 
 /// The presence color an actor is drawn with (DESIGN.md §3.3).
@@ -186,4 +191,33 @@ pub struct Actor {
     pub status: Status,
     /// The actor whose page and viewport this actor follows, if any.
     pub following: Option<ActorId>,
+    /// What the actor's canvas shows besides the content.
+    pub view: ViewOptions,
+}
+
+/// Canvas aids each actor turns on or off for their own view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ViewOptions {
+    /// Rulers along the canvas edges.
+    pub rulers: bool,
+    /// Frames' layout grids.
+    pub layout_grids: bool,
+    /// The pixel grid at high zoom.
+    pub pixel_grid: bool,
+    /// Outlines instead of rendered content (wireframe view).
+    pub outlines: bool,
+    /// Resolved comments' pins.
+    pub resolved_comments: bool,
+}
+
+impl Default for ViewOptions {
+    fn default() -> Self {
+        Self {
+            rulers: false,
+            layout_grids: true,
+            pixel_grid: true,
+            outlines: false,
+            resolved_comments: false,
+        }
+    }
 }
