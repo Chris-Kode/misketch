@@ -3,14 +3,17 @@
 
 mod alignment;
 mod auto_layout;
+mod code;
 mod color_row;
 mod component_properties;
 mod components;
 mod constraints;
+mod effect_kinds;
 mod effects;
 mod export;
 mod fill;
 mod flow_start;
+mod grid_tracks;
 mod instance_properties;
 mod interactions;
 mod layer;
@@ -26,6 +29,7 @@ mod stroke;
 mod style_slot;
 mod text;
 mod transform;
+mod type_details;
 mod variable_modes;
 
 use gpui::{
@@ -66,6 +70,7 @@ pub fn design(edits: &Edits, window: &mut Window, cx: &mut App) -> Vec<SectionSl
         SectionSlot::new::<layout_grids::LayoutGridsSection>(edits, window, cx),
         SectionSlot::new::<text::TextSection>(edits, window, cx),
         SectionSlot::new::<export::ExportSection>(edits, window, cx),
+        SectionSlot::new::<code::CodeSection>(edits, window, cx),
     ]
 }
 

@@ -15,6 +15,7 @@ use gpui::{
 };
 
 use misketch_core::{Color, NodeId};
+use misketch_editor::commands::SelectionSet;
 
 use super::canvas::TextSelection;
 use crate::{
@@ -159,6 +160,44 @@ impl InspectorPanel {
         self.mode = mode;
         cx.emit(InspectorEvent::ModeChanged(mode));
         self.refresh(window, cx);
+    }
+
+    /// Selects `source`, switches to Prototype mode and opens the popover
+    /// of its interaction `index` (a connection chosen on the canvas).
+    #[expect(
+        dead_code,
+        reason = "the workspace calls it when a connection is chosen on the canvas"
+    )]
+    pub fn show_interaction(
+        &mut self,
+        source: NodeId,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let selected: Vec<NodeId> = Selection::of(self.session.read(cx).editor())
+            .ids()
+            .collect();
+        if selected != [source] {
+            let result = self.session.update(cx, |session, cx| {
+                session.run(
+                    SelectionSet {
+                        layers: vec![source],
+                    },
+                    cx,
+                )
+            });
+            if let Err(error) = result {
+                eprintln!("misketch: inspector could not select layer {source}: {error}");
+                return;
+            }
+        }
+        self.edits.request_interaction(source, index);
+        if self.mode == InspectorMode::Prototype {
+            self.refresh(window, cx);
+        } else {
+            self.set_mode(InspectorMode::Prototype, window, cx);
+        }
     }
 
     fn sections_mut(&mut self) -> &mut Vec<SectionSlot> {

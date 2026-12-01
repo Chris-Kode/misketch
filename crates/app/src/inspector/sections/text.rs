@@ -23,11 +23,11 @@ use misketch_editor::{Properties, Targets, TextStyleArgs, commands::TextSetStyle
 
 use super::{
     Controls, cell, held_row, property_binding::PropertyBinding, row, side_popover,
-    style_slot::StyleSlotControl,
+    style_slot::StyleSlotControl, type_details::TypeDetails,
 };
 use crate::{
     components::{
-        PanelSection, Select,
+        IconButton, PanelSection, Select,
         search_list::{SearchItem, SearchList, SearchListEvent},
         select::SelectEvent,
     },
@@ -39,13 +39,13 @@ use crate::{
     theme::{Theme, ThemeStyled, TypeStyle, metrics, radius},
 };
 
-fn is_text(node: &Node) -> bool {
+pub(super) fn is_text(node: &Node) -> bool {
     node.kind == NodeKind::Text
 }
 
 /// A property of the text layers' style. It shows Mixed when the
 /// characters shown (the range being edited, or the whole text) disagree.
-fn style<T: Clone + PartialEq + 'static>(
+pub(super) fn style<T: Clone + PartialEq + 'static>(
     edits: &Edits,
     read: impl Fn(&TextStyle) -> T + 'static,
     write: impl Fn(&Node, &T) -> TextStyleArgs + 'static,
@@ -95,7 +95,7 @@ fn style<T: Clone + PartialEq + 'static>(
 /// when it is in this layer, else of the whole text. A caret (an empty
 /// range) shows the style typing there would get. Empty for layers that
 /// are not text.
-fn shown_styles(node: &Node, range: Option<TextRange>) -> Vec<TextStyle> {
+pub(super) fn shown_styles(node: &Node, range: Option<TextRange>) -> Vec<TextStyle> {
     if !is_text(node) {
         return Vec::new();
     }
@@ -135,7 +135,7 @@ fn shown_styles(node: &Node, range: Option<TextRange>) -> Vec<TextStyle> {
 }
 
 /// `read` of every style shown across `selection` (see [`shown_styles`]).
-fn shown_across<T: PartialEq>(
+pub(super) fn shown_across<T: PartialEq>(
     selection: &Selection,
     range: Option<TextRange>,
     read: impl Fn(&TextStyle) -> T,
@@ -174,6 +174,21 @@ fn caret_style(node: &Node, caret: std::ops::Range<usize>) -> TextStyle {
         paragraph_indent: pick(&style.paragraph_indent, base.paragraph_indent),
         list_spacing: pick(&style.list_spacing, base.list_spacing),
     }
+}
+
+/// The letter cases offered; small caps only for fonts that have them.
+fn case_options(small_caps: bool) -> Vec<Opt<TextCase>> {
+    let mut options = vec![
+        Opt::new(TextCase::Original, "As typed"),
+        Opt::new(TextCase::Upper, "Upper case"),
+        Opt::new(TextCase::Lower, "Lower case"),
+        Opt::new(TextCase::Title, "Title case"),
+    ];
+    if small_caps {
+        options.push(Opt::new(TextCase::SmallCaps, "Small caps"));
+        options.push(Opt::new(TextCase::AllSmallCaps, "All small caps"));
+    }
+    options
 }
 
 /// A layout setting of the text layers (alignment, resizing).
@@ -260,6 +275,10 @@ pub struct TextSection {
     style: StyleSlotControl<TextSection>,
     /// Binds the characters to a text property of the component.
     characters_property: PropertyBinding<TextSection>,
+    /// Whether the shown fonts offer small caps.
+    small_caps: bool,
+    details: Entity<TypeDetails>,
+    details_open: bool,
 }
 
 impl Section for TextSection {
@@ -462,12 +481,7 @@ impl Section for TextSection {
             ),
         );
         let case = controls.select(
-            vec![
-                Opt::new(TextCase::Original, "As typed"),
-                Opt::new(TextCase::Upper, "Upper case"),
-                Opt::new(TextCase::Lower, "Lower case"),
-                Opt::new(TextCase::Title, "Title case"),
-            ],
+            case_options(false),
             style(
                 edits,
                 |style| style.case,
@@ -509,6 +523,9 @@ impl Section for TextSection {
             max_lines,
             current_face: None,
             style: StyleSlotControl::new(StyleSlot::Text, edits, |section| &mut section.style),
+            small_caps: false,
+            details: cx.new(|cx| TypeDetails::new(edits, window, cx)),
+            details_open: false,
             characters_property: PropertyBinding::new(
                 PropertyTarget::Characters,
                 edits,
@@ -549,8 +566,19 @@ impl Section for TextSection {
         self.vertical_align.show(inspection, cx);
         self.auto_resize.show(inspection, cx);
         self.decoration.show(inspection, cx);
+        let small_caps = selection.nodes().iter().any(|node| {
+            shown_styles(node, range).iter().any(|style| {
+                fonts::has_small_caps(&style.font_family, style.font_weight, style.italic)
+            })
+        });
+        if small_caps != self.small_caps {
+            self.small_caps = small_caps;
+            self.case.set_options(case_options(small_caps), cx);
+        }
         self.case.show(inspection, cx);
         self.truncate.show(inspection);
+        self.details
+            .update(cx, |details, cx| details.show(inspection, window, cx));
         self.max_lines.show(inspection, window, cx);
         cx.notify();
         true
@@ -761,6 +789,31 @@ impl Render for TextSection {
         if let Some(apply) = self.characters_property.button(cx) {
             section = section.action(apply);
         }
+        let details = self.details_open.then(|| {
+            side_popover(
+                "type-details",
+                self.details.clone(),
+                cx.listener(|section, _, _, cx| {
+                    section.details_open = false;
+                    cx.notify();
+                }),
+                window,
+                cx,
+            )
+        });
+        section = section.action(
+            div()
+                .relative()
+                .child(
+                    IconButton::new("type-details-button", Icon::Settings, "Type details")
+                        .active(self.details_open)
+                        .on_click(cx.listener(|section, _, _, cx| {
+                            section.details_open = !section.details_open;
+                            cx.notify();
+                        })),
+                )
+                .children(details),
+        );
         section
             .action(button)
             .children(self.characters_property.bound(cx))

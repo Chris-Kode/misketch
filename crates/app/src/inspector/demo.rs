@@ -376,6 +376,7 @@ fn critic(
                 cx,
             ));
             report(session.run_json("text.set_style", json!({ "layers": [text], "start": 0, "end": 9, "font_weight": 700, "font_size": 32 }), cx));
+            report(session.run_json("text.set_link", json!({ "layers": [text], "start": 0, "end": 9, "url": "https://example.com/inspector" }), cx));
             text
         }
         "frame" => {
@@ -467,6 +468,55 @@ fn critic(
                 "prototype-frame" => home,
                 _ => button,
             }
+        }
+        "grid" | "grid-child" => {
+            let made = report(session.run_json(
+                "layer.create",
+                json!({ "layers": [
+                    { "kind": "frame", "key": "grid", "name": "Gallery", "x": 0, "y": 900,
+                      "width": 360, "height": 240, "fills": ["#ECEBE6"],
+                      "children": [
+                        { "kind": "rectangle", "key": "a", "name": "Tile A", "width": 60, "height": 60, "fills": ["#1F5EFF"] },
+                        { "kind": "rectangle", "key": "b", "name": "Tile B", "width": 60, "height": 60, "fills": ["#F2662B"] },
+                        { "kind": "rectangle", "key": "c", "name": "Tile C", "width": 60, "height": 60, "fills": ["#5FA868"] },
+                        { "kind": "rectangle", "key": "d", "name": "Tile D", "width": 60, "height": 60, "fills": ["#E0709A"] }
+                      ] }
+                ] }),
+                cx,
+            ));
+            let Some(made) = made else { return };
+            let (grid, tile) = (made["keys"]["grid"].clone(), made["keys"]["b"].clone());
+            report(session.run_json(
+                "grid.set",
+                json!({ "layers": [grid],
+                        "columns": [{ "type": "fixed", "value": 80 }, { "type": "fill", "value": 1 }, { "type": "hug" }],
+                        "rows": [{ "type": "fill", "value": 1 }, { "type": "fill", "value": 2 }],
+                        "column_gap": 8, "row_gap": 12 }),
+                cx,
+            ));
+            report(session.run_json(
+                "grid.place",
+                json!({ "layers": [tile], "column": 1, "row": 0, "column_span": 2 }),
+                cx,
+            ));
+            if subject == "grid-child" { tile } else { grid }
+        }
+        "effects" => {
+            let rectangle = key("rectangle");
+            for effect in [
+                json!({ "type": "layer_blur", "radius": 12, "visible": true,
+                        "progressive": { "start": [0.5, 0.0], "end": [0.5, 1.0], "start_radius": 0 } }),
+                json!({ "type": "noise", "mode": "duo", "size": 2, "density": 0.4, "opacity": 1, "visible": true }),
+                json!({ "type": "texture", "size": 6, "radius": 3, "clip_to_shape": true, "visible": true }),
+                json!({ "type": "glass", "light_intensity": 0.6, "depth": 12, "dispersion": 0.2, "frost": 4, "visible": true }),
+            ] {
+                report(session.run_json(
+                    "effect.add",
+                    json!({ "layers": [rectangle], "effect": effect }),
+                    cx,
+                ));
+            }
+            rectangle
         }
         "image" => {
             let rectangle = key("rectangle");

@@ -6,7 +6,10 @@ use gpui::{Context, Entity, IntoElement, SharedString, Window, div, prelude::*};
 use misketch_core::{Blur, BoundProperty, Color, Effect, Shadow, StyleSlot};
 use misketch_editor::Properties;
 
-use super::{Controls, cell, held_row, row, side_popover, style_slot::StyleSlotControl};
+use super::{
+    Controls, cell, effect_kinds::EffectKinds, held_row, row, side_popover,
+    style_slot::StyleSlotControl,
+};
 use crate::{
     components::{IconButton, PanelSection},
     icons::Icon,
@@ -99,7 +102,7 @@ fn effects_write(change: impl Fn(&mut Vec<Effect>) + 'static) -> Write {
 }
 
 /// A property of the effect at `index`.
-fn effect<T: Clone + PartialEq + 'static>(
+pub(super) fn effect<T: Clone + PartialEq + 'static>(
     index: usize,
     read: impl Fn(&Effect) -> Option<T> + 'static,
     write: impl Fn(&mut Effect, &T) + 'static,
@@ -169,6 +172,10 @@ pub struct EffectDetail {
     hex: TextControl,
     opacity: NumberControl,
     show_behind: Toggle,
+    /// Settings of blurs, noise, texture and glass.
+    kinds: EffectKinds,
+    /// Whether the effect has a blur radius (shadows and blurs).
+    has_radius: bool,
     is_shadow: bool,
     is_drop_shadow: bool,
 }
@@ -191,6 +198,7 @@ impl EffectDetail {
             ),
             edits,
         );
+        let kinds = EffectKinds::new(index, edits, window, cx);
         let mut controls = Controls::new(edits, window, cx);
         let x = controls.number(
             "X",
@@ -254,6 +262,8 @@ impl EffectDetail {
             hex,
             opacity,
             show_behind,
+            kinds,
+            has_radius: false,
             is_shadow: false,
             is_drop_shadow: false,
         }
@@ -262,17 +272,18 @@ impl EffectDetail {
     fn show(&mut self, inspection: &Inspection, window: &mut Window, cx: &mut Context<Self>) {
         self.is_shadow = self.x.show(inspection, window, cx);
         self.y.show(inspection, window, cx);
-        self.blur.show(inspection, window, cx);
+        self.has_radius = self.blur.show(inspection, window, cx);
         self.spread.show(inspection, window, cx);
         self.hex.show(inspection, window, cx);
         self.opacity.show(inspection, window, cx);
         self.is_drop_shadow = self.show_behind.show(inspection);
+        self.kinds.show(inspection, window, cx);
         cx.notify();
     }
 }
 
 impl Render for EffectDetail {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = if self.is_shadow {
             div()
                 .flex()
@@ -302,7 +313,15 @@ impl Render for EffectDetail {
                     this.child(self.show_behind.element("show-behind"))
                 })
         } else {
-            div().child(self.blur.field())
+            // Blurs show their radius first; the other kinds only their own
+            // settings (the radius field applies to none of them).
+            let blur = self.has_radius.then(|| self.blur.field());
+            div()
+                .flex()
+                .flex_col()
+                .gap(metrics::GROUP_GAP)
+                .children(blur)
+                .child(self.kinds.render(cx))
         };
         div()
             .w(metrics::INSPECTOR_POPOVER_WIDTH)
