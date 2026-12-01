@@ -26,6 +26,7 @@ pub mod slider;
 pub mod splitter;
 pub mod swatch;
 pub mod text_input;
+pub mod toast;
 pub mod tooltip;
 
 pub use button::{Button, ButtonKind, IconButton};

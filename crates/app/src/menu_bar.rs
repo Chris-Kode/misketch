@@ -1,16 +1,20 @@
 //! The macOS menu bar (File, Edit, View, Object, Text, Arrange, Window,
-//! Help), built from the command seam: each item is a command id; its label
-//! and enabled state come from the command list, so the menu bar, the
-//! command bar, the keymap and the agent always agree. Ids missing from the
+//! Help), built from the command catalog: each item is a command id (with
+//! arguments for variants such as "Align left"); its label and enabled
+//! state come from the catalog, so the menu bar, the command bar, the keymap
+//! and the agent always agree. Ids missing from the
 //! list are left out. Key equivalents are the bound shortcuts, which GPUI
 //! shows beside matching `RunCommand` items.
 
 use gpui::{App, Menu, MenuItem, OsAction, SystemMenuType};
 
-use crate::{keymap::RunCommand, seams::CommandInfo};
+use crate::{keymap::NO_ARGUMENTS, seams::CommandInfo};
 
 enum Entry {
+    /// A command with no arguments.
     Command(&'static str),
+    /// A command with these JSON arguments ("Align left").
+    Variant(&'static str, &'static str),
     /// A command the system also routes (text editing in fields).
     System(&'static str, OsAction),
     Separator,
@@ -18,12 +22,26 @@ enum Entry {
     Services,
 }
 
-use Entry::{Command, Separator, Submenu, System};
+use Entry::{Command, Separator, Submenu, System, Variant};
 
 const APPEARANCE: &[Entry] = &[
-    Command("view.theme_system"),
-    Command("view.theme_light"),
-    Command("view.theme_dark"),
+    Variant("theme.set", r#"{"theme":"system"}"#),
+    Variant("theme.set", r#"{"theme":"light"}"#),
+    Variant("theme.set", r#"{"theme":"dark"}"#),
+];
+
+const ALIGN: &[Entry] = &[
+    Variant("layer.align", r#"{"alignment":"left"}"#),
+    Variant("layer.align", r#"{"alignment":"center"}"#),
+    Variant("layer.align", r#"{"alignment":"right"}"#),
+    Separator,
+    Variant("layer.align", r#"{"alignment":"top"}"#),
+    Variant("layer.align", r#"{"alignment":"middle"}"#),
+    Variant("layer.align", r#"{"alignment":"bottom"}"#),
+    Separator,
+    Variant("layer.distribute", r#"{"axis":"horizontal"}"#),
+    Variant("layer.distribute", r#"{"axis":"vertical"}"#),
+    Command("layer.tidy_up"),
 ];
 
 const MENUS: &[(&str, &[Entry])] = &[
@@ -31,6 +49,7 @@ const MENUS: &[(&str, &[Entry])] = &[
         "misketch",
         &[
             Command("app.about"),
+            Command("app.check_for_updates"),
             Separator,
             Command("app.preferences"),
             Separator,
@@ -46,12 +65,15 @@ const MENUS: &[(&str, &[Entry])] = &[
     (
         "File",
         &[
-            Command("file.new_project"),
-            Command("file.open_project"),
+            Command("project.new"),
+            Command("project.open"),
+            Separator,
+            Command("image.place"),
+            Command("import.svg"),
+            Separator,
+            Command("export.run"),
             Separator,
             Command("page.create"),
-            Separator,
-            Command("export.selection"),
             Separator,
             Command("window.close"),
         ],
@@ -62,27 +84,34 @@ const MENUS: &[(&str, &[Entry])] = &[
             System("history.undo", OsAction::Undo),
             System("history.redo", OsAction::Redo),
             Separator,
-            System("edit.cut", OsAction::Cut),
-            System("edit.copy", OsAction::Copy),
-            System("edit.paste", OsAction::Paste),
+            System("clipboard.cut", OsAction::Cut),
+            System("clipboard.copy", OsAction::Copy),
+            System("clipboard.paste", OsAction::Paste),
+            Command("clipboard.paste_in_place"),
+            Separator,
+            Command("clipboard.copy_properties"),
+            Command("clipboard.paste_properties"),
+            Separator,
             Command("layer.duplicate"),
             Command("layer.delete"),
             Separator,
             System("selection.all", OsAction::SelectAll),
+            Command("selection.invert"),
+            Command("selection.clear"),
             Separator,
-            Command("view.command_bar"),
+            Command("command_bar.open"),
         ],
     ),
     (
         "View",
         &[
-            Command("view.toggle_panels"),
+            Command("panels.toggle"),
             Separator,
             Command("view.zoom_in"),
             Command("view.zoom_out"),
-            Command("view.zoom_reset"),
-            Command("view.zoom_fit"),
-            Command("view.zoom_selection"),
+            Command("view.zoom_to_100"),
+            Command("view.zoom_to_fit"),
+            Command("view.zoom_to_selection"),
             Separator,
             Submenu("Appearance", APPEARANCE),
             Separator,
@@ -92,46 +121,46 @@ const MENUS: &[(&str, &[Entry])] = &[
     (
         "Object",
         &[
-            Command("frame.create"),
+            Command("layer.frame"),
             Command("layer.group"),
             Command("layer.ungroup"),
             Separator,
-            Command("layout.add_auto_layout"),
+            Command("auto_layout.add"),
+            Command("auto_layout.remove"),
+            Separator,
+            Command("layer.set_mask"),
+            Command("layer.flip_horizontal"),
+            Command("layer.flip_vertical"),
             Separator,
             Command("layer.rename"),
-            Command("layer.hide"),
-            Command("layer.lock"),
+            Command("layer.set_visible"),
+            Command("layer.set_locked"),
+            Separator,
+            Command("selection.parent"),
+            Command("selection.children"),
         ],
     ),
     (
         "Text",
         &[
-            Command("text.bold"),
-            Command("text.italic"),
-            Command("text.underline"),
-            Separator,
-            Command("text.align_left"),
-            Command("text.align_center"),
-            Command("text.align_right"),
+            Variant("text.set_align", r#"{"horizontal":"left"}"#),
+            Variant("text.set_align", r#"{"horizontal":"center"}"#),
+            Variant("text.set_align", r#"{"horizontal":"right"}"#),
+            Variant("text.set_align", r#"{"horizontal":"justified"}"#),
         ],
     ),
     (
         "Arrange",
         &[
-            Command("arrange.bring_to_front"),
-            Command("arrange.bring_forward"),
-            Command("arrange.send_backward"),
-            Command("arrange.send_to_back"),
+            Command("layer.bring_to_front"),
+            Command("layer.bring_forward"),
+            Command("layer.send_backward"),
+            Command("layer.send_to_back"),
             Separator,
-            Command("align.left"),
-            Command("align.center_horizontal"),
-            Command("align.right"),
-            Command("align.top"),
-            Command("align.center_vertical"),
-            Command("align.bottom"),
+            Submenu("Align", ALIGN),
             Separator,
-            Command("distribute.horizontal"),
-            Command("distribute.vertical"),
+            Variant("layer.rotate", r#"{"degrees":90}"#),
+            Variant("layer.rotate", r#"{"degrees":-90}"#),
         ],
     ),
     (
@@ -172,8 +201,9 @@ fn items(entries: &[Entry], commands: &[CommandInfo]) -> Vec<MenuItem> {
     let mut built: Vec<MenuItem> = Vec::new();
     for entry in entries {
         let item = match entry {
-            Command(id) => command_item(id, None, commands),
-            System(id, os_action) => command_item(id, Some(*os_action), commands),
+            Command(id) => command_item(id, NO_ARGUMENTS, None, commands),
+            Variant(id, arguments) => command_item(id, arguments, None, commands),
+            System(id, os_action) => command_item(id, NO_ARGUMENTS, Some(*os_action), commands),
             Separator => Some(MenuItem::separator()),
             Submenu(name, entries) => {
                 let children = items(entries, commands);
@@ -200,16 +230,16 @@ fn items(entries: &[Entry], commands: &[CommandInfo]) -> Vec<MenuItem> {
 
 fn command_item(
     id: &str,
+    arguments: &str,
     os_action: Option<OsAction>,
     commands: &[CommandInfo],
 ) -> Option<MenuItem> {
-    let command = commands.iter().find(|command| command.id == id)?;
-    let action = RunCommand {
-        id: command.id.clone(),
-    };
+    let command = commands
+        .iter()
+        .find(|command| command.id == id && command.arguments == arguments)?;
     let item = match os_action {
-        Some(os_action) => MenuItem::os_action(command.label.clone(), action, os_action),
-        None => MenuItem::action(command.label.clone(), action),
+        Some(os_action) => MenuItem::os_action(command.label.clone(), command.action(), os_action),
+        None => MenuItem::action(command.label.clone(), command.action()),
     };
     Some(item.disabled(!command.enabled))
 }

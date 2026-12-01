@@ -2,8 +2,6 @@
 //! 560px wide. One 40px field, then up to eight result rows (label, id in
 //! mono, shortcut); the last row always asks Claude.
 
-use std::rc::Rc;
-
 use gpui::{
     App, Context, EventEmitter, FocusHandle, Focusable, HighlightStyle, IntoElement, KeyBinding,
     SharedString, StyledText, Subscription, Window, actions, div, prelude::*,
@@ -17,7 +15,8 @@ use crate::{
     fuzzy::fuzzy_match,
     icons::Icon,
     keymap,
-    seams::{CommandInfo, CommandSource},
+    keymap::RunCommand,
+    seams::CommandInfo,
     theme::{Theme, ThemeStyled, TypeStyle, metrics, motion, radius},
 };
 
@@ -41,7 +40,7 @@ pub fn bind_keys(cx: &mut App) {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CommandBarEvent {
     /// Run this command id.
-    Run(SharedString),
+    Run(RunCommand),
     /// Send this request to the agent.
     Ask(SharedString),
     /// Closed without choosing (Esc or a click outside).
@@ -54,11 +53,11 @@ struct Result {
 }
 
 /// The command bar's state: the typed text, ranked results and the
-/// highlighted row. Create with `cx.new(|cx| CommandBar::new(source, window,
+/// highlighted row. Create with `cx.new(|cx| CommandBar::new(commands, window,
 /// cx))` when opened; drop it on any [`CommandBarEvent`].
 pub struct CommandBar {
     input: gpui::Entity<TextInput>,
-    source: Rc<dyn CommandSource>,
+    commands: Vec<CommandInfo>,
     results: Vec<Result>,
     highlighted: usize,
     _subscription: Subscription,
@@ -73,8 +72,8 @@ impl Focusable for CommandBar {
 }
 
 impl CommandBar {
-    /// A command bar over `source`'s commands, with an empty query.
-    pub fn new(source: Rc<dyn CommandSource>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// A command bar over `commands` (the catalog), with an empty query.
+    pub fn new(commands: Vec<CommandInfo>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| {
             let mut input = TextInput::new(window, cx);
             input.set_placeholder("Run a command or ask Claude");
@@ -83,7 +82,7 @@ impl CommandBar {
         let subscription = cx.subscribe_in(&input, window, Self::on_input_event);
         let mut bar = Self {
             input,
-            source,
+            commands,
             results: Vec::new(),
             highlighted: 0,
             _subscription: subscription,
@@ -105,9 +104,9 @@ impl CommandBar {
     fn update_results(&mut self, cx: &mut Context<Self>) {
         let query = self.query(cx);
         let mut ranked: Vec<(i32, Result)> = self
-            .source
-            .commands(cx)
-            .into_iter()
+            .commands
+            .iter()
+            .cloned()
             .filter_map(|command| {
                 if query.is_empty() {
                     return Some((
@@ -175,7 +174,7 @@ impl CommandBar {
     fn choose(&mut self, row: usize, cx: &mut Context<Self>) {
         match self.results.get(row) {
             Some(result) if result.command.enabled => {
-                cx.emit(CommandBarEvent::Run(result.command.id.clone()))
+                cx.emit(CommandBarEvent::Run(result.command.action()))
             }
             Some(_) => {}
             None => {

@@ -13,6 +13,7 @@ use crate::{
     components::{IconButton, Row, TextInput, TextInputEvent, TreeExpansion, VirtualList},
     icons::Icon,
     seams::{Layer, LayerAction, LayerId},
+    session::Session,
 };
 
 actions!(
@@ -65,6 +66,7 @@ struct Renaming {
 /// The layer list. Feed it with [`LayersPanel::set_layers`]; it emits a
 /// [`LayerAction`] for everything the person does.
 pub struct LayersPanel {
+    _session: Entity<Session>,
     focus_handle: FocusHandle,
     roots: Vec<Layer>,
     expansion: TreeExpansion<LayerId>,
@@ -83,8 +85,9 @@ impl Focusable for LayersPanel {
 
 impl LayersPanel {
     /// An empty panel.
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(session: Entity<Session>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
+            _session: session,
             focus_handle: cx.focus_handle(),
             roots: Vec::new(),
             expansion: TreeExpansion::default(),
