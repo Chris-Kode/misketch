@@ -257,6 +257,16 @@ fn critic(
                 json!({ "layers": [row], "name": "A frame with a long name that has to truncate" }),
                 cx,
             ));
+            for grid in [
+                json!({ "type": "columns", "count": 12, "gutter": 20, "margin": 24, "color": "#FF000019" }),
+                json!({ "type": "grid", "size": 8, "color": "#1F5EFF19" }),
+            ] {
+                report(session.run_json(
+                    "layout_grid.add",
+                    json!({ "layers": [row], "grid": grid }),
+                    cx,
+                ));
+            }
             row
         }
         "boolean" => {
