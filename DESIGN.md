@@ -245,7 +245,11 @@ Shown wherever an agent run is visible (tag menu, thread, history group): **Stop
 
 **Menu and popover.** Floating level. Rows as above; shortcut in mono `--text-3` at the right; groups divided by a hairline with 4px margin. Popovers close on Esc or a press outside.
 
-**Setting row.** A setting named in `--type-ui` `--text-2` in a 72px label column, its control (select, field, color row) filling the rest of the row. Used where controls need a name rather than a one-letter field label: variable modes, scroll behavior, prototype settings and interaction details.
+**Setting row.** A setting named in `--type-ui` `--text-2` in a 72px label column, its control (select, field, color row) filling the rest of the row. Used where controls need a name rather than a one-letter field label: variable modes, scroll behavior, prototype settings, interaction details and component properties.
+
+**Interaction row.** A settings icon button that opens the interaction popover, the summary "trigger → action" in `--type-ui` `--text` (truncated), and a remove button at the right.
+
+**Component property.** On a main component, each property is two rows: its name in a field labelled with the property type's icon (visible for boolean, text, instance, component for variant) with delete at the right, then a setting row for its default (or its values) with move up at the right. On an instance, each property is a setting row (checkbox, text field or select) with reset at the right while the instance sets its own value; an exposed nested instance's properties follow under its name in `--type-ui-strong`. A layer inside a main component gets the apply-property icon (component) in its section's title row; once bound, the section's first row shows the property's name in the token treatment (mono, `--surface-active`, as a bound variable) with detach at the right.
 
 **Inspector popover.** A popover opened from an inspector row (color picker, effect settings, interaction settings, style, font, component and variable pickers): 240px wide (the inspector's content width), 12px padding, floating to the left of the panel level with its row and following the row as the panel scrolls.
 
