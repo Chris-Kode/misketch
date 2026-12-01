@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -44,6 +45,8 @@ pub struct ToolServer {
     endpoint: HttpEndpoint,
     address: SocketAddr,
     shared: Arc<Shared>,
+    /// The endpoint file written by [`ToolServer::advertise_in`].
+    advertised: Option<PathBuf>,
 }
 
 struct Shared {
@@ -84,12 +87,31 @@ impl ToolServer {
             endpoint,
             address,
             shared,
+            advertised: None,
         })
     }
 
     /// URL and token to hand to a client.
     pub fn endpoint(&self) -> &HttpEndpoint {
         &self.endpoint
+    }
+
+    /// Writes the endpoint into a project's state folder (`.misketch`), so
+    /// `misketch mcp` run for that project relays to this window instead of
+    /// opening the project a second time. The file is readable only by this
+    /// user and is removed when the server stops.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the file cannot be written.
+    pub fn advertise_in(&mut self, state_folder: &Path) -> io::Result<()> {
+        let path = super::proxy::advertise(&self.endpoint, state_folder)?;
+        if let Some(previous) = self.advertised.replace(path.clone())
+            && previous != path
+        {
+            let _ = std::fs::remove_file(previous);
+        }
+        Ok(())
     }
 
     /// Tells connected clients that the tool list changed so they fetch it
@@ -109,6 +131,9 @@ impl ToolServer {
 impl Drop for ToolServer {
     fn drop(&mut self) {
         self.shared.stopping.store(true, Ordering::SeqCst);
+        if let Some(path) = self.advertised.take() {
+            let _ = std::fs::remove_file(path);
+        }
         // Wakes the accept loop so it sees the flag.
         let _ = TcpStream::connect(self.address);
         for stream in lock(&self.shared.listeners).drain(..) {
