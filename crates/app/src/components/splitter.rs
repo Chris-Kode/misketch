@@ -27,7 +27,7 @@ enum Orientation {
 pub struct Splitter {
     id: ElementId,
     orientation: Orientation,
-    on_drag: Option<Rc<dyn Fn(Pixels, &mut Window, &mut App)>>,
+    on_drag: Option<Rc<dyn Fn(&Pixels, &mut Window, &mut App)>>,
 }
 
 #[derive(Default)]
@@ -56,7 +56,7 @@ impl Splitter {
 
     /// Called on every pointer move while dragging, with the pointer's x (for
     /// a vertical splitter) or y (horizontal) in window coordinates.
-    pub fn on_drag(mut self, handler: impl Fn(Pixels, &mut Window, &mut App) + 'static) -> Self {
+    pub fn on_drag(mut self, handler: impl Fn(&Pixels, &mut Window, &mut App) + 'static) -> Self {
         self.on_drag = Some(Rc::new(handler));
         self
     }
@@ -129,7 +129,7 @@ impl RenderOnce for Splitter {
                             } else {
                                 event.position.y
                             };
-                            on_drag(along, window, cx);
+                            on_drag(&along, window, cx);
                         }
                     },
                     move |_, _, cx| end_state.update(cx, |state, _| state.dragging = false),

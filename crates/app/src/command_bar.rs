@@ -1,0 +1,331 @@
+//! The command bar (DESIGN.md §6, §8): `cmd-K`, floating at the top center,
+//! 560px wide. One 40px field, then up to eight result rows (label, id in
+//! mono, shortcut); the last row always asks Claude.
+
+use std::rc::Rc;
+
+use gpui::{
+    App, Context, EventEmitter, FocusHandle, Focusable, HighlightStyle, IntoElement, KeyBinding,
+    SharedString, StyledText, Subscription, Window, actions, div, prelude::*,
+};
+
+use crate::{
+    components::{
+        popover::appear,
+        text_input::{TextInput, TextInputEvent},
+    },
+    fuzzy::fuzzy_match,
+    icons::Icon,
+    keymap,
+    seams::{CommandInfo, CommandSource},
+    theme::{Theme, ThemeStyled, TypeStyle, metrics, motion, radius},
+};
+
+actions!(command_bar, [SelectNextResult, SelectPreviousResult]);
+
+const KEY_CONTEXT: &str = "CommandBar";
+const AGENT_NAME: &str = "Claude";
+
+/// Binds result navigation. Call once at startup.
+pub fn bind_keys(cx: &mut App) {
+    let context = Some(KEY_CONTEXT);
+    cx.bind_keys([
+        KeyBinding::new("down", SelectNextResult, context),
+        KeyBinding::new("up", SelectPreviousResult, context),
+        KeyBinding::new("ctrl-n", SelectNextResult, context),
+        KeyBinding::new("ctrl-p", SelectPreviousResult, context),
+    ]);
+}
+
+/// What the command bar asks its owner to do. It closes itself after each.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CommandBarEvent {
+    /// Run this command id.
+    Run(SharedString),
+    /// Send this request to the agent.
+    Ask(SharedString),
+    /// Closed without choosing (Esc or a click outside).
+    Dismissed,
+}
+
+struct Result {
+    command: CommandInfo,
+    positions: Vec<usize>,
+}
+
+/// The command bar's state: the typed text, ranked results and the
+/// highlighted row. Create with `cx.new(|cx| CommandBar::new(source, window,
+/// cx))` when opened; drop it on any [`CommandBarEvent`].
+pub struct CommandBar {
+    input: gpui::Entity<TextInput>,
+    source: Rc<dyn CommandSource>,
+    results: Vec<Result>,
+    highlighted: usize,
+    _subscription: Subscription,
+}
+
+impl EventEmitter<CommandBarEvent> for CommandBar {}
+
+impl Focusable for CommandBar {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.input.focus_handle(cx)
+    }
+}
+
+impl CommandBar {
+    /// A command bar over `source`'s commands, with an empty query.
+    pub fn new(source: Rc<dyn CommandSource>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let input = cx.new(|cx| {
+            let mut input = TextInput::new(window, cx);
+            input.set_placeholder("Run a command or ask Claude");
+            input
+        });
+        let subscription = cx.subscribe_in(&input, window, Self::on_input_event);
+        let mut bar = Self {
+            input,
+            source,
+            results: Vec::new(),
+            highlighted: 0,
+            _subscription: subscription,
+        };
+        bar.update_results(cx);
+        bar
+    }
+
+    /// Replaces the query (the gallery shows a typed state).
+    pub fn set_query(&mut self, query: &str, cx: &mut Context<Self>) {
+        self.input.update(cx, |input, cx| input.set_text(query, cx));
+        self.update_results(cx);
+    }
+
+    fn query(&self, cx: &App) -> String {
+        self.input.read(cx).text().trim().to_string()
+    }
+
+    fn update_results(&mut self, cx: &mut Context<Self>) {
+        let query = self.query(cx);
+        let mut ranked: Vec<(i32, Result)> = self
+            .source
+            .commands(cx)
+            .into_iter()
+            .filter_map(|command| {
+                if query.is_empty() {
+                    return Some((
+                        0,
+                        Result {
+                            command,
+                            positions: Vec::new(),
+                        },
+                    ));
+                }
+                let by_label = fuzzy_match(&query, &command.label);
+                let by_id = fuzzy_match(&query, &command.id).map(|found| found.score / 2);
+                match (by_label, by_id) {
+                    (Some(found), id_score) => {
+                        let score = found.score.max(id_score.unwrap_or(i32::MIN));
+                        Some((
+                            score,
+                            Result {
+                                command,
+                                positions: found.positions,
+                            },
+                        ))
+                    }
+                    (None, Some(score)) => Some((
+                        score,
+                        Result {
+                            command,
+                            positions: Vec::new(),
+                        },
+                    )),
+                    (None, None) => None,
+                }
+            })
+            .collect();
+        // Stable: equal scores keep the registry's order.
+        ranked.sort_by_key(|(score, result)| (!result.command.enabled, -score));
+        self.results = ranked
+            .into_iter()
+            .map(|(_, result)| result)
+            .take(metrics::COMMAND_RESULTS_MAX - 1)
+            .collect();
+        self.highlighted = 0;
+        cx.notify();
+    }
+
+    fn row_count(&self) -> usize {
+        self.results.len() + 1
+    }
+
+    fn select_next(&mut self, _: &SelectNextResult, _: &mut Window, cx: &mut Context<Self>) {
+        self.highlighted = (self.highlighted + 1) % self.row_count();
+        cx.notify();
+    }
+
+    fn select_previous(
+        &mut self,
+        _: &SelectPreviousResult,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.highlighted = (self.highlighted + self.row_count() - 1) % self.row_count();
+        cx.notify();
+    }
+
+    fn choose(&mut self, row: usize, cx: &mut Context<Self>) {
+        match self.results.get(row) {
+            Some(result) if result.command.enabled => {
+                cx.emit(CommandBarEvent::Run(result.command.id.clone()))
+            }
+            Some(_) => {}
+            None => {
+                let query = self.query(cx);
+                if !query.is_empty() {
+                    cx.emit(CommandBarEvent::Ask(query.into()));
+                }
+            }
+        }
+    }
+
+    fn on_input_event(
+        &mut self,
+        _: &gpui::Entity<TextInput>,
+        event: &TextInputEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            TextInputEvent::Changed => self.update_results(cx),
+            TextInputEvent::Submitted => self.choose(self.highlighted, cx),
+            TextInputEvent::Cancelled => cx.emit(CommandBarEvent::Dismissed),
+            TextInputEvent::Blurred => {}
+        }
+    }
+
+    fn render_result(
+        &self,
+        index: usize,
+        result: &Result,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let colors = *Theme::of(cx).colors();
+        let strong = TypeStyle::UiStrong.font();
+        let highlights = result.positions.iter().filter_map(|start| {
+            let length = result.command.label[*start..].chars().next()?.len_utf8();
+            Some((
+                *start..start + length,
+                HighlightStyle {
+                    font_weight: Some(strong.weight),
+                    ..Default::default()
+                },
+            ))
+        });
+        let label = StyledText::new(result.command.label.clone()).with_highlights(highlights);
+        let enabled = result.command.enabled;
+        result_row(index, index == self.highlighted, cx)
+            .text_color(if enabled { colors.text } else { colors.text_3 })
+            .child(div().flex_none().child(label))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .type_style(TypeStyle::Label)
+                    .text_color(colors.text_3)
+                    .child(result.command.id.clone()),
+            )
+            .when_some(result.command.shortcut.clone(), |this, keys| {
+                this.child(
+                    div()
+                        .flex_none()
+                        .type_style(TypeStyle::Label)
+                        .text_color(colors.text_3)
+                        .child(keymap::display(&keys)),
+                )
+            })
+    }
+}
+
+fn result_row(
+    index: usize,
+    highlighted: bool,
+    cx: &mut Context<CommandBar>,
+) -> gpui::Stateful<gpui::Div> {
+    let colors = *Theme::of(cx).colors();
+    div()
+        .id(("result", index))
+        .flex()
+        .items_center()
+        .gap(metrics::SPACE_3)
+        .h(metrics::ROW_HEIGHT)
+        .px(metrics::SPACE_2)
+        .rounded(radius::R2)
+        .type_style(TypeStyle::Ui)
+        .when(highlighted, |this| this.bg(colors.surface_hover))
+        .hover(|style| style.bg(colors.surface_hover))
+        .on_click(cx.listener(move |bar, _, _, cx| bar.choose(index, cx)))
+}
+
+impl Render for CommandBar {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = *Theme::of(cx).colors();
+        let query = self.query(cx);
+        let ask_index = self.results.len();
+        let ask_label = if query.is_empty() {
+            format!("Ask {AGENT_NAME}")
+        } else {
+            format!("Ask {AGENT_NAME}: \u{201C}{query}\u{201D}")
+        };
+        let rows: Vec<_> = self
+            .results
+            .iter()
+            .enumerate()
+            .map(|(index, result)| self.render_result(index, result, cx).into_any_element())
+            .collect();
+        let ask = result_row(ask_index, self.highlighted == ask_index, cx)
+            .text_color(if query.is_empty() {
+                colors.text_3
+            } else {
+                colors.text
+            })
+            .child(Icon::Send.element().text_color(colors.text_2))
+            .child(div().flex_1().min_w_0().truncate().child(ask_label));
+        let theme = Theme::of(cx);
+        let panel = div()
+            .id("command-bar")
+            .key_context(KEY_CONTEXT)
+            .on_action(cx.listener(Self::select_next))
+            .on_action(cx.listener(Self::select_previous))
+            .occlude()
+            .w(metrics::COMMAND_BAR_WIDTH)
+            .floating(theme)
+            .overflow_hidden()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(metrics::SPACE_2)
+                    .h(metrics::COMMAND_FIELD_HEIGHT)
+                    .px(metrics::SPACE_3)
+                    .border_b(metrics::HAIRLINE)
+                    .border_color(colors.rule)
+                    .child(Icon::Search.element().text_color(colors.text_2))
+                    .child(
+                        div()
+                            .flex_1()
+                            .type_style(TypeStyle::Body)
+                            .text_color(colors.text)
+                            .child(self.input.clone()),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .p(metrics::SPACE_1)
+                    .children(rows)
+                    .child(ask),
+            );
+        appear("command-bar-panel", motion::DURATION_2, panel, cx)
+    }
+}

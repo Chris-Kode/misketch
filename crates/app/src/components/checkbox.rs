@@ -40,7 +40,7 @@ pub struct Checkbox {
     state: CheckState,
     label: Option<SharedString>,
     disabled: bool,
-    on_toggle: Option<Rc<dyn Fn(CheckState, &mut Window, &mut App)>>,
+    on_toggle: Option<Rc<dyn Fn(&CheckState, &mut Window, &mut App)>>,
 }
 
 impl Checkbox {
@@ -70,7 +70,7 @@ impl Checkbox {
     /// Called with the new state when the person toggles the box.
     pub fn on_toggle(
         mut self,
-        handler: impl Fn(CheckState, &mut Window, &mut App) + 'static,
+        handler: impl Fn(&CheckState, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_toggle = Some(Rc::new(handler));
         self
@@ -110,7 +110,7 @@ impl RenderOnce for Checkbox {
             .when(!self.disabled, |this| {
                 this.cursor_pointer()
                     .when_some(self.on_toggle, |this, on_toggle| {
-                        this.on_click(move |_, window, cx| on_toggle(state.toggled(), window, cx))
+                        this.on_click(move |_, window, cx| on_toggle(&state.toggled(), window, cx))
                     })
             })
             .child(

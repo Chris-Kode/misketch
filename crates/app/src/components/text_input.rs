@@ -796,10 +796,10 @@ impl Element for TextLine {
             }
             scroll_x = scroll_x.clamp(px(0.), text_width - available);
         }
+        let shown_width = line.width.max(text_width);
         let align_offset = match input.alignment {
-            TextAlign::Right if text_width <= available => available - text_width,
-            TextAlign::Right if input.content.is_empty() => available - line.width,
-            TextAlign::Center if text_width <= available => (available - text_width) / 2.,
+            TextAlign::Right if shown_width <= available => available - shown_width,
+            TextAlign::Center if shown_width <= available => (available - shown_width) / 2.,
             _ => px(0.),
         };
         let text_origin = point(bounds.left() + align_offset - scroll_x, bounds.top());

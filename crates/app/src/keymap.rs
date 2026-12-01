@@ -125,8 +125,14 @@ fn is_single_key(keystroke: &str) -> bool {
 fn display_keystroke(keystroke: &str) -> String {
     let (modifiers, key) = modifiers_and_key(keystroke);
     let mac = cfg!(target_os = "macos");
+    // Platform conventions: ⌃⌥⇧⌘ on macOS, Ctrl+Alt+Shift elsewhere.
+    let order = if mac {
+        ["ctrl", "alt", "shift", "cmd"]
+    } else {
+        ["cmd", "ctrl", "alt", "shift"]
+    };
     let mut ordered: Vec<&str> = Vec::new();
-    for wanted in ["ctrl", "alt", "shift", "cmd"] {
+    for wanted in order {
         if modifiers.contains(&wanted) {
             ordered.push(wanted);
         }

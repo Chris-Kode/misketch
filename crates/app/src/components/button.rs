@@ -36,6 +36,7 @@ pub struct Button {
     kind: ButtonKind,
     in_dialog: bool,
     disabled: bool,
+    focus_handle: Option<FocusHandle>,
     on_click: Option<ClickHandler>,
 }
 
@@ -48,8 +49,16 @@ impl Button {
             kind: ButtonKind::Default,
             in_dialog: false,
             disabled: false,
+            focus_handle: None,
             on_click: None,
         }
+    }
+
+    /// Uses `handle` for keyboard focus, so an owner (a dialog's focus trap)
+    /// can move focus to this button.
+    pub fn focus_handle(mut self, handle: FocusHandle) -> Self {
+        self.focus_handle = Some(handle);
+        self
     }
 
     /// Sets the kind.
@@ -82,7 +91,10 @@ impl Button {
 
 impl RenderOnce for Button {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let focus = focus_handle_for(&self.id, window, cx);
+        let focus = match self.focus_handle {
+            Some(handle) => handle,
+            None => focus_handle_for(&self.id, window, cx),
+        };
         let theme = Theme::of(cx);
         let colors = *theme.colors();
         let (background, border, text, hover) = match self.kind {

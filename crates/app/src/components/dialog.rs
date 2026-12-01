@@ -1,0 +1,210 @@
+//! Dialog (DESIGN.md §5.3, §8): modal level, 400px wide, 16px padding, a
+//! `--type-title` title, actions right-aligned with the primary action last.
+//! Focus stays inside the dialog; Esc or a click on the scrim cancels.
+
+use std::rc::Rc;
+
+use gpui::{
+    AnyView, App, Context, DismissEvent, EventEmitter, FocusHandle, Focusable, IntoElement,
+    KeyBinding, SharedString, Window, actions, div, prelude::*,
+};
+
+use super::{
+    button::{Button, ButtonKind},
+    popover::appear,
+};
+use crate::theme::{Theme, ThemeStyled, TypeStyle, metrics, motion};
+
+actions!(dialog, [FocusNextControl, FocusPreviousControl, Cancel]);
+
+const KEY_CONTEXT: &str = "Dialog";
+
+/// Binds the dialog's focus-trap and cancel keys. Call once at startup.
+pub fn bind_keys(cx: &mut App) {
+    let context = Some(KEY_CONTEXT);
+    cx.bind_keys([
+        KeyBinding::new("tab", FocusNextControl, context),
+        KeyBinding::new("shift-tab", FocusPreviousControl, context),
+        KeyBinding::new("escape", Cancel, context),
+    ]);
+}
+
+type ActionHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+
+struct DialogAction {
+    label: SharedString,
+    kind: ButtonKind,
+    focus: FocusHandle,
+    handler: ActionHandler,
+}
+
+/// A modal dialog. Build it with `cx.new(|cx| Dialog::new(title, cx)...)`,
+/// render it as the last child of the window's root, and drop it when it
+/// emits [`DismissEvent`] (after any action, Esc or a scrim click).
+pub struct Dialog {
+    focus_handle: FocusHandle,
+    title: SharedString,
+    body: Option<SharedString>,
+    content: Option<AnyView>,
+    actions: Vec<DialogAction>,
+}
+
+impl EventEmitter<DismissEvent> for Dialog {}
+
+impl Focusable for Dialog {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl Dialog {
+    /// A dialog titled `title`, with no actions yet.
+    pub fn new(title: impl Into<SharedString>, cx: &mut Context<Self>) -> Self {
+        Self {
+            focus_handle: cx.focus_handle(),
+            title: title.into(),
+            body: None,
+            content: None,
+            actions: Vec::new(),
+        }
+    }
+
+    /// Adds a paragraph of `--type-body` text.
+    pub fn body(mut self, text: impl Into<SharedString>) -> Self {
+        self.body = Some(text.into());
+        self
+    }
+
+    /// Adds custom content below the body.
+    pub fn content(mut self, view: impl Into<AnyView>) -> Self {
+        self.content = Some(view.into());
+        self
+    }
+
+    /// Adds an action button. Add the primary action last; the dialog closes
+    /// after `handler` runs.
+    pub fn action(
+        mut self,
+        label: impl Into<SharedString>,
+        kind: ButtonKind,
+        handler: impl Fn(&mut Window, &mut App) + 'static,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        self.actions.push(DialogAction {
+            label: label.into(),
+            kind,
+            focus: cx.focus_handle().tab_stop(true),
+            handler: Rc::new(handler),
+        });
+        self
+    }
+
+    /// Moves focus into the dialog, on its last (primary) action.
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        match self.actions.last() {
+            Some(action) => window.focus(&action.focus, cx),
+            None => window.focus(&self.focus_handle, cx),
+        }
+    }
+
+    fn cycle_focus(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let count = self.actions.len() as isize;
+        if count == 0 {
+            return;
+        }
+        let current = self
+            .actions
+            .iter()
+            .position(|action| action.focus.is_focused(window))
+            .map(|index| index as isize)
+            .unwrap_or(-1);
+        let next = (current + step).rem_euclid(count) as usize;
+        window.focus(&self.actions[next].focus, cx);
+    }
+
+    fn focus_next(&mut self, _: &FocusNextControl, window: &mut Window, cx: &mut Context<Self>) {
+        self.cycle_focus(1, window, cx);
+    }
+
+    fn focus_previous(
+        &mut self,
+        _: &FocusPreviousControl,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.cycle_focus(-1, window, cx);
+    }
+
+    fn cancel(&mut self, _: &Cancel, _: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(DismissEvent);
+    }
+}
+
+impl Render for Dialog {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::of(cx);
+        let colors = *theme.colors();
+        let entity = cx.entity();
+        let buttons = self.actions.iter().enumerate().map(|(index, action)| {
+            let handler = action.handler.clone();
+            let entity = entity.clone();
+            Button::new(("dialog-action", index), action.label.clone())
+                .kind(action.kind)
+                .in_dialog()
+                .focus_handle(action.focus.clone())
+                .on_click(move |_, window, cx| {
+                    entity.update(cx, |_, cx| cx.emit(DismissEvent));
+                    handler(window, cx);
+                })
+        });
+        let panel = div()
+            .id("dialog")
+            .occlude()
+            .w(metrics::DIALOG_WIDTH)
+            .p(metrics::DIALOG_PADDING)
+            .flex()
+            .flex_col()
+            .gap(metrics::SPACE_3)
+            .floating(theme)
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .type_style(TypeStyle::Title)
+                    .text_color(colors.text)
+                    .child(self.title.clone()),
+            )
+            .when_some(self.body.clone(), |this, body| {
+                this.child(
+                    div()
+                        .type_style(TypeStyle::Body)
+                        .text_color(colors.text)
+                        .child(body),
+                )
+            })
+            .when_some(self.content.clone(), |this, content| this.child(content))
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap(metrics::SPACE_2)
+                    .pt(metrics::SPACE_1)
+                    .children(buttons),
+            );
+        div()
+            .id("dialog-scrim")
+            .key_context(KEY_CONTEXT)
+            .track_focus(&self.focus_handle)
+            .on_action(cx.listener(Self::focus_next))
+            .on_action(cx.listener(Self::focus_previous))
+            .on_action(cx.listener(Self::cancel))
+            .absolute()
+            .inset_0()
+            .occlude()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(colors.scrim)
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent)))
+            .child(appear("dialog-panel", motion::DURATION_2, panel, cx))
+    }
+}

@@ -6,7 +6,7 @@
 //! glyphs stay crisp at 1x. The SVG documents are generated from the path data
 //! below and served from the binary by [`crate::assets::Assets`].
 
-use gpui::{IntoElement, Styled, Svg, svg};
+use gpui::{App, IntoElement, RenderOnce, StyleRefinement, Styled, Svg, Window, svg};
 
 use crate::theme::metrics;
 
@@ -55,7 +55,7 @@ icons! {
     Star => "star", "Star shapes.",
         r#"<path d="M8 2.75L9.41 6.56L13.47 6.72L10.28 9.24L11.38 13.15L8 10.9L4.62 13.15L5.72 9.24L2.53 6.72L6.59 6.56Z"/>"#;
     Pen => "pen", "The pen tool.",
-        r#"<path d="M8 2.75L12 8.5L9.75 13.25H6.25L4 8.5ZM8 2.75V7.25"/>"#;
+        r#"<path d="M5.75 2.75H10.25L12.25 8L8 13.25L3.75 8ZM8 13.25V9.25"/>"#;
     Pencil => "pencil", "The pencil tool.",
         r#"<path d="M3 13L3.75 10.25L10.75 3.25L12.75 5.25L5.75 12.25ZM9.25 4.75L11.25 6.75"/>"#;
     Text => "text", "The text tool and text layers.",
@@ -63,7 +63,7 @@ icons! {
     Comment => "comment", "The comment tool and comments.",
         r#"<path d="M2.75 3.25H13.25V10.75H7.25L4.75 13V10.75H2.75Z"/>"#;
     Hand => "hand", "The hand tool.",
-        r#"<path d="M5.25 9.5V4.5C5.25 3.5 6.75 3.5 6.75 4.5V7.5M6.75 7.5V3.25C6.75 2.25 8.25 2.25 8.25 3.25V7.5M8.25 7.5V4C8.25 3 9.75 3 9.75 4V7.75M9.75 7.75V5.5C9.75 4.5 11.25 4.5 11.25 5.5V9.75C11.25 12 9.75 13.5 7.75 13.5C6.25 13.5 5.5 12.75 4.5 11.5L2.75 9.25C2.25 8.5 3.25 7.5 4 8.25L5.25 9.5"/>"#;
+        r#"<path d="M4.75 9.75V4.25M7.75 7.75V2.75M10.75 8.25V4.75M4.75 7.75V10.25C4.75 12.1 6.05 13.25 7.75 13.25C9.45 13.25 10.75 12.1 10.75 10.25V7.75M4.75 10.25L2.75 8.25"/>"#;
     Scale => "scale", "The scale tool.",
         r#"<path d="M2.75 8.75H7.25V13.25H2.75ZM7.25 8.75L12.75 3.25M9 3.25H12.75V7"/>"#;
 
@@ -71,7 +71,7 @@ icons! {
     Group => "group", "Group layers.",
         r#"<path d="M2.75 5.75V2.75H5.75M10.25 2.75H13.25V5.75M13.25 10.25V13.25H10.25M5.75 13.25H2.75V10.25"/>"#;
     Component => "component", "Main component layers.",
-        r#"<path d="M8 2.25L10 4.25L8 6.25L6 4.25ZM11.75 6L13.75 8L11.75 10L9.75 8ZM8 9.75L10 11.75L8 13.75L6 11.75ZM4.25 6L6.25 8L4.25 10L2.25 8Z"/>"#;
+        r#"<path d="M8 2.25L9.75 4L8 5.75L6.25 4ZM12 6.25L13.75 8L12 9.75L10.25 8ZM8 10.25L9.75 12L8 13.75L6.25 12ZM4 6.25L5.75 8L4 9.75L2.25 8Z"/>"#;
     Instance => "instance", "Instance layers.",
         r#"<path d="M8 2.5L13.5 8L8 13.5L2.5 8Z"/>"#;
     Image => "image", "Image layers and image fills.",
@@ -188,18 +188,43 @@ impl Icon {
         format!("{ICON_DIRECTORY}{}.svg", self.name())
     }
 
-    /// A 16px element drawing this icon in the current text color. Set the
-    /// color with `.text_color(...)` on the element.
-    pub fn element(self) -> Svg {
-        svg().path(self.path()).size(metrics::ICON).flex_none()
+    /// A 16px element drawing this icon in the inherited text color. Set
+    /// another color or size with `.text_color(...)` / `.size(...)`.
+    pub fn element(self) -> IconElement {
+        IconElement {
+            svg: svg().path(self.path()).size(metrics::ICON).flex_none(),
+        }
     }
 }
 
 impl IntoElement for Icon {
-    type Element = Svg;
+    type Element = <IconElement as IntoElement>::Element;
 
     fn into_element(self) -> Self::Element {
-        self.element()
+        self.element().into_element()
+    }
+}
+
+/// An icon placed in a layout. Unlike a bare `svg`, it takes the text color
+/// of its parent unless it is given one.
+#[derive(IntoElement)]
+pub struct IconElement {
+    svg: Svg,
+}
+
+impl Styled for IconElement {
+    fn style(&mut self) -> &mut StyleRefinement {
+        self.svg.style()
+    }
+}
+
+impl RenderOnce for IconElement {
+    fn render(mut self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        if self.svg.style().text.color.is_none() {
+            let inherited = window.text_style().color;
+            self.svg = self.svg.text_color(inherited);
+        }
+        self.svg
     }
 }
 
