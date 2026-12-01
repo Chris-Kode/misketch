@@ -1,14 +1,17 @@
 //! Decoded image assets, with their color adjustments applied and a mipmap
 //! chain so that images shown small are filtered instead of aliased.
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::Arc;
+
+use crate::memo::Memo;
 
 use misketch_core::{Assets, ImageFilters};
 use tiny_skia::{IntSize, Pixmap};
 
 /// Decoded bytes kept around before least recently used images are dropped.
 const BUDGET_BYTES: usize = 512 * 1024 * 1024;
+/// Bytes of effect layers kept around.
+const LAYER_BUDGET_BYTES: usize = 256 * 1024 * 1024;
 
 /// An image ready to draw: the full-resolution pixels (premultiplied) and
 /// successively halved copies.
@@ -46,16 +49,27 @@ struct Key {
     filters: [u64; 7],
 }
 
-struct Slot {
-    image: Arc<OnceLock<Option<Arc<Decoded>>>>,
-    last_used: u64,
+/// Identifies a node's layer drawn with its effects at one placement: the
+/// node, the version of its shape, the linear part of its device transform
+/// and the fractional part of its device position.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct LayerKey {
+    /// The node.
+    pub node: misketch_core::NodeId,
+    /// The scene's version of its shape.
+    pub version: u64,
+    /// Bits of the transform's linear coefficients and of the fractions of
+    /// its translation.
+    pub placement: [u64; 6],
 }
 
-/// Decoded images by asset hash and filters, shared by every thread that
-/// draws. Missing or undecodable assets decode to `None` (they draw nothing).
+/// Decoded images by asset hash and filters, and rendered effect layers,
+/// shared by every thread that draws. Missing or undecodable assets decode
+/// to `None` (they draw nothing).
 pub(crate) struct ImageCache {
     assets: Assets,
-    slots: Mutex<(HashMap<Key, Slot>, u64)>,
+    images: Memo<Key, Decoded>,
+    layers: Memo<LayerKey, Pixmap>,
 }
 
 impl ImageCache {
@@ -63,7 +77,10 @@ impl ImageCache {
     pub(crate) fn new(assets: Assets) -> Self {
         Self {
             assets,
-            slots: Mutex::new((HashMap::new(), 0)),
+            images: Memo::new(BUDGET_BYTES, |image| {
+                image.levels.iter().map(|level| level.data().len()).sum()
+            }),
+            layers: Memo::new(LAYER_BUDGET_BYTES, |layer| layer.data().len()),
         }
     }
 
@@ -82,60 +99,18 @@ impl ImageCache {
             ]
             .map(f64::to_bits),
         };
-        let image = {
-            let mut guard = self
-                .slots
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let (slots, clock) = &mut *guard;
-            *clock += 1;
-            let slot = slots.entry(key).or_insert_with(|| Slot {
-                image: Arc::new(OnceLock::new()),
-                last_used: 0,
-            });
-            slot.last_used = *clock;
-            slot.image.clone()
-        };
-        // Decoding happens outside the lock; other images stay available.
-        let decoded = image
-            .get_or_init(|| decode(&self.assets, hash, filters).map(Arc::new))
-            .clone();
-        self.evict();
-        decoded
+        self.images
+            .get_or_make(key, || decode(&self.assets, hash, filters))
     }
 
-    fn evict(&self) {
-        let mut guard = self
-            .slots
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let (slots, _) = &mut *guard;
-        let size = |slot: &Slot| {
-            slot.image
-                .get()
-                .and_then(Option::as_ref)
-                .map(|image| {
-                    image
-                        .levels
-                        .iter()
-                        .map(|level| level.data().len())
-                        .sum::<usize>()
-                })
-                .unwrap_or(0)
-        };
-        let mut total: usize = slots.values().map(size).sum();
-        while total > BUDGET_BYTES && slots.len() > 1 {
-            let Some(oldest) = slots
-                .iter()
-                .min_by_key(|(_, slot)| slot.last_used)
-                .map(|(key, _)| key.clone())
-            else {
-                break;
-            };
-            if let Some(slot) = slots.remove(&oldest) {
-                total -= size(&slot);
-            }
-        }
+    /// A node's layer with its effects for `key`, drawn by `draw` on first
+    /// use.
+    pub(crate) fn layer(
+        &self,
+        key: LayerKey,
+        draw: impl FnOnce() -> Option<Pixmap>,
+    ) -> Option<Arc<Pixmap>> {
+        self.layers.get_or_make(key, draw)
     }
 }
 
