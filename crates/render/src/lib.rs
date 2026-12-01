@@ -43,7 +43,7 @@ pub use image::Image;
 
 use draw::{Painter, Surface, outset, round_out};
 use images::ImageCache;
-use scene::Scene;
+use scene::{Scene, Scenes};
 
 /// The largest width or height of a rendered image, in pixels. Larger
 /// requests are rendered at the largest scale that fits.
@@ -54,6 +54,7 @@ pub const MAX_IMAGE_SIZE: u32 = 16_384;
 #[derive(Clone)]
 pub struct Renderer {
     images: Arc<ImageCache>,
+    scenes: Arc<Scenes>,
 }
 
 impl Renderer {
@@ -61,6 +62,7 @@ impl Renderer {
     pub fn new(assets: Assets) -> Self {
         Self {
             images: Arc::new(ImageCache::new(assets)),
+            scenes: Arc::new(Scenes::default()),
         }
     }
 
@@ -73,7 +75,7 @@ impl Renderer {
     /// missing or hidden node, or one that paints nothing, gives an empty
     /// image. Images larger than [`MAX_IMAGE_SIZE`] are scaled down to fit.
     pub fn render_node(&self, document: &Document, node: NodeId, scale: f64) -> Image {
-        let scene = Scene::build(document, node);
+        let scene = self.scenes.of(document, node);
         let Some(bounds) = scene.page_bounds(document, node) else {
             return Image::default();
         };
@@ -96,7 +98,7 @@ impl Renderer {
         if !document.contains(page) {
             return Image::default();
         }
-        let scene = Scene::build(document, page);
+        let scene = self.scenes.of(document, page);
         let scale = fit_scale(area, scale);
         let width = (area.width() * scale).ceil();
         let height = (area.height() * scale).ceil();
