@@ -2,7 +2,9 @@
 //! with varied layers through `layer.create` and selects some of them with
 //! `selection.set`, so the inspector can be checked before the canvas can
 //! select anything. `<what>` is `rectangle`, `mixed`, `frame`, `child`,
-//! `text`, `line`, `gradient` or `none`.
+//! `text`, `line`, `gradient` or `none`; `presence` selects the rectangle
+//! and has a Claude actor change its position, so its fields show
+//! Claude's tag.
 
 use gpui::{App, Entity};
 use serde_json::{Value, json};
@@ -57,7 +59,7 @@ pub fn build(session: &Entity<Session>, cx: &mut App) {
         };
         let key = |name: &str| created["keys"][name].clone();
         let selection: Vec<Value> = match what.as_str() {
-            "rectangle" => vec![key("rectangle")],
+            "rectangle" | "presence" => vec![key("rectangle")],
             "mixed" => vec![key("rectangle"), key("star"), key("gradient")],
             "frame" => vec![key("row")],
             "child" => vec![key("child")],
@@ -67,5 +69,18 @@ pub fn build(session: &Entity<Session>, cx: &mut App) {
             _ => Vec::new(),
         };
         let _ = session.run_json("selection.set", json!({ "layers": selection }), cx);
+        if what == "presence" {
+            let remote = session.remote();
+            let rectangle = key("rectangle");
+            // Remote calls wait for the main thread, so they come from
+            // another one, as the agent's do.
+            std::thread::spawn(move || {
+                remote.call(move |editor| {
+                    let claude = editor.join(misketch_editor::ActorKind::Agent, "Claude");
+                    let _ = editor.run_json(claude, "presence.set_status", json!({ "status": { "state": "editing" } }));
+                    let _ = editor.run_json(claude, "layer.set", json!({ "layers": [rectangle], "x": 380, "y": 10 }));
+                });
+            });
+        }
     });
 }

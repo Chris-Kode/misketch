@@ -33,7 +33,9 @@ mod registry;
 pub mod snap;
 pub mod text_index;
 
-pub use actor::{Actor, ActorId, ActorKind, PresenceColor, Role, Status, ViewOptions, Viewport};
+pub use actor::{
+    Actor, ActorId, ActorKind, Editing, PresenceColor, Role, Status, ViewOptions, Viewport,
+};
 pub use build::{Created, LayerKind, LayerSpec};
 pub use clipboard::{Clipboard, CopiedLayer};
 pub use command::{

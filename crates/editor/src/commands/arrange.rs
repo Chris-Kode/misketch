@@ -19,6 +19,8 @@ pub(super) fn register(registry: &mut Registry) {
     registry.add::<LayerResize>();
     registry.add::<LayerRotate>();
     registry.add::<LayerSetBounds>();
+    registry.add::<LayerSetTransform>();
+    registry.add::<LineSetEndpoints>();
     registry.add::<LayerAlign>();
     registry.add::<LayerDistribute>();
     registry.add::<LayerTidyUp>();
@@ -163,7 +165,7 @@ pub struct LayerResize {
 impl Command for LayerResize {
     type Output = ();
     const ID: &'static str = "layer.resize";
-    const LABEL: &'static str = "Resize";
+    const LABEL: &'static str = "Set size";
     const DESCRIPTION: &'static str = "Sets the width and/or height of layers, keeping their origin (top-left) in place; children follow their constraints. Returns nothing.";
     const CATEGORY: Category = Category::Arrange;
     const KIND: CommandKind = CommandKind::Edit;
@@ -203,10 +205,6 @@ impl Command for LayerRotate {
     const CATEGORY: Category = Category::Arrange;
     const KIND: CommandKind = CommandKind::Edit;
     const NEEDS_SELECTION: bool = true;
-    const SHORTCUTS: &'static [Shortcut] = &[
-        Shortcut::with("shift-alt-left", r#"{"degrees":90}"#),
-        Shortcut::with("shift-alt-right", r#"{"degrees":-90}"#),
-    ];
 
     fn run(self, context: &mut Context) -> Result<(), CommandError> {
         let layers = context.targets(&self.layers)?;
@@ -351,6 +349,115 @@ fn filling_size(x_axis: Vec2, bounds: Size) -> Option<Size> {
     let box_width = (width * cos - height * sin) / determinant;
     let box_height = (height * cos - width * sin) / determinant;
     (box_width > 0.0 && box_height > 0.0).then(|| Size::new(box_width, box_height))
+}
+
+/// The coordinates a transform is given in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Space {
+    /// The layer's parent's coordinates, as stored.
+    #[default]
+    Parent,
+    /// Page coordinates.
+    Page,
+}
+
+/// Sets layers' transforms.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+pub struct LayerSetTransform {
+    /// Layers to place. Omit to use the selection.
+    #[serde(default)]
+    pub layers: Targets,
+    /// The affine matrix `[a, b, c, d, e, f]` mapping the layer's own
+    /// coordinates (its box is 0,0 to width,height) to `space`: x' = a·x +
+    /// c·y + e, y' = b·x + d·y + f.
+    pub matrix: [f64; 6],
+    /// `parent` (default) or `page`.
+    #[serde(default)]
+    pub space: Space,
+}
+
+impl Command for LayerSetTransform {
+    type Output = ();
+    const ID: &'static str = "layer.set_transform";
+    const LABEL: &'static str = "Set transform";
+    const DESCRIPTION: &'static str = "Sets layers' full placement (position, rotation, mirroring, skew) as an affine matrix relative to their parent or the page; sizes stay. Returns nothing.";
+    const CATEGORY: Category = Category::Arrange;
+    const KIND: CommandKind = CommandKind::Edit;
+    const NEEDS_SELECTION: bool = true;
+
+    fn run(self, context: &mut Context) -> Result<(), CommandError> {
+        let matrix = Affine::new(self.matrix);
+        if matrix.determinant().abs() < 1e-12 || !self.matrix.iter().all(|value| value.is_finite())
+        {
+            return Err(CommandError::failed(
+                "This matrix collapses the layer to a line or a point. Give a matrix with a non-zero determinant.",
+            ));
+        }
+        let layers = context.targets(&self.layers)?;
+        context.edit(|edit| {
+            for id in layers {
+                let local = match self.space {
+                    Space::Parent => matrix,
+                    Space::Page => {
+                        let parent = edit.parent(id).map(|parent| edit.world_transform(parent));
+                        parent.unwrap_or_default().inverse() * matrix
+                    }
+                };
+                edit.update(id, |node| node.transform = local);
+            }
+        });
+        Ok(())
+    }
+}
+
+/// Places a line by its ends.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+pub struct LineSetEndpoints {
+    /// The line or arrow.
+    pub layer: NodeId,
+    /// Start x in page coordinates.
+    pub x1: f64,
+    /// Start y in page coordinates.
+    pub y1: f64,
+    /// End x in page coordinates (where an arrowhead goes).
+    pub x2: f64,
+    /// End y in page coordinates.
+    pub y2: f64,
+}
+
+impl Command for LineSetEndpoints {
+    type Output = ();
+    const ID: &'static str = "line.set_endpoints";
+    const LABEL: &'static str = "Set line ends";
+    const DESCRIPTION: &'static str = "Places a line or arrow so it runs from one page point to another, setting its length and angle. Returns nothing.";
+    const CATEGORY: Category = Category::Arrange;
+    const KIND: CommandKind = CommandKind::Edit;
+
+    fn run(self, context: &mut Context) -> Result<(), CommandError> {
+        let document = context.document();
+        if document.node(self.layer).map(|node| node.kind) != Some(NodeKind::Line) {
+            return Err(CommandError::failed(format!(
+                "Layer {} is not a line. Create one with line.create or arrow.create.",
+                self.layer
+            )));
+        }
+        let start = Point::new(self.x1, self.y1);
+        let direction = Point::new(self.x2, self.y2) - start;
+        let length = direction.hypot();
+        let world =
+            Affine::translate(start.to_vec2()) * Affine::rotate(direction.y.atan2(direction.x));
+        let parent = document
+            .parent(self.layer)
+            .map(|parent| document.world_transform(parent))
+            .unwrap_or_default();
+        let local = parent.inverse() * world;
+        context.edit(|edit| {
+            edit.resize(self.layer, Size::new(length, 0.0).to_rect());
+            edit.update(self.layer, |node| node.transform = local);
+        });
+        Ok(())
+    }
 }
 
 /// An edge or center line to align to.
@@ -553,8 +660,8 @@ impl Command for LayerDistribute {
     const KIND: CommandKind = CommandKind::Edit;
     const NEEDS_SELECTION: bool = true;
     const SHORTCUTS: &'static [Shortcut] = &[
-        Shortcut::with("alt-shift-h", r#"{"axis":"horizontal"}"#),
-        Shortcut::with("alt-shift-v", r#"{"axis":"vertical"}"#),
+        Shortcut::with("ctrl-alt-h", r#"{"axis":"horizontal"}"#),
+        Shortcut::with("ctrl-alt-v", r#"{"axis":"vertical"}"#),
     ];
 
     fn run(self, context: &mut Context) -> Result<(), CommandError> {
@@ -587,7 +694,7 @@ impl Command for LayerTidyUp {
     type Output = ();
     const ID: &'static str = "layer.tidy_up";
     const LABEL: &'static str = "Tidy up";
-    const DESCRIPTION: &'static str = "Arranges layers in a row (or a column, whichever they are closer to) with equal whole-pixel gaps, aligned to the first layer's top (or left). Returns nothing.";
+    const DESCRIPTION: &'static str = "Arranges layers in a tidy grid of the rows and columns they roughly form (a row or column works too), with equal whole-pixel gaps between columns and between rows, from the top-left of their bounds. Returns nothing.";
     const CATEGORY: Category = Category::Arrange;
     const KIND: CommandKind = CommandKind::Edit;
     const NEEDS_SELECTION: bool = true;
@@ -595,33 +702,84 @@ impl Command for LayerTidyUp {
 
     fn run(self, context: &mut Context) -> Result<(), CommandError> {
         let items = arranged(context, &self.layers, 2, "Tidying up")?;
-        let spread = |axis: Axis| {
-            let centers = items
-                .iter()
-                .map(|(_, rect)| axis.start(*rect) + axis.length(*rect) / 2.0);
-            let (low, high) = centers
-                .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), center| {
-                    (low.min(center), high.max(center))
-                });
-            high - low
+        let rows = grid_rows(items);
+        let average_gap = |gaps: Vec<f64>| {
+            if gaps.is_empty() {
+                0.0
+            } else {
+                (gaps.iter().sum::<f64>() / gaps.len() as f64)
+                    .max(0.0)
+                    .round()
+            }
         };
-        let axis = if spread(Axis::Horizontal) >= spread(Axis::Vertical) {
-            Axis::Horizontal
-        } else {
-            Axis::Vertical
-        };
-        let mut sorted = items.clone();
-        sorted.sort_by(|a, b| axis.start(a.1).total_cmp(&axis.start(b.1)));
-        let gaps: Vec<f64> = sorted
-            .windows(2)
-            .map(|pair| axis.start(pair[1].1) - axis.start(pair[0].1) - axis.length(pair[0].1))
+        let column_gap = average_gap(
+            rows.iter()
+                .flat_map(|row| row.windows(2).map(|pair| pair[1].1.x0 - pair[0].1.x1))
+                .collect(),
+        );
+        let row_bounds: Vec<Rect> = rows
+            .iter()
+            .map(|row| {
+                row.iter()
+                    .map(|(_, rect)| *rect)
+                    .reduce(|a, b| a.union(b))
+                    .unwrap_or_default()
+            })
             .collect();
-        let gap = (gaps.iter().sum::<f64>() / gaps.len() as f64)
-            .max(0.0)
-            .round();
-        let start = axis.start(sorted[0].1);
-        let cross = axis.other().start(sorted[0].1);
-        lay_out(context, items, axis, start, gap, Some(cross));
+        let row_gap = average_gap(
+            row_bounds
+                .windows(2)
+                .map(|pair| pair[1].y0 - pair[0].y1)
+                .collect(),
+        );
+        let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
+        let column_widths: Vec<f64> = (0..columns)
+            .map(|column| {
+                rows.iter()
+                    .filter_map(|row| row.get(column))
+                    .map(|(_, rect)| rect.width())
+                    .fold(0.0, f64::max)
+            })
+            .collect();
+        let origin = row_bounds
+            .iter()
+            .copied()
+            .reduce(|a, b| a.union(b))
+            .unwrap_or_default()
+            .origin();
+        let mut moves = Vec::new();
+        let mut y = origin.y;
+        for (row, bounds) in rows.iter().zip(&row_bounds) {
+            let mut x = origin.x;
+            for (column, (id, rect)) in row.iter().enumerate() {
+                moves.push((*id, Vec2::new(x - rect.x0, y - rect.y0)));
+                x += column_widths[column] + column_gap;
+            }
+            y += bounds.height() + row_gap;
+        }
+        context.edit(|edit| {
+            for (id, delta) in moves {
+                edit.move_by([id], delta);
+            }
+        });
         Ok(())
     }
+}
+
+/// Groups layers into rows, top to bottom, each sorted left to right: a
+/// layer joins a row when its vertical center lies within the row's first
+/// layer.
+fn grid_rows(mut items: Vec<(NodeId, Rect)>) -> Vec<Vec<(NodeId, Rect)>> {
+    items.sort_by(|a, b| a.1.center().y.total_cmp(&b.1.center().y));
+    let mut rows: Vec<Vec<(NodeId, Rect)>> = Vec::new();
+    for item in items {
+        match rows.last_mut() {
+            Some(row) if item.1.center().y <= row[0].1.y1 => row.push(item),
+            _ => rows.push(vec![item]),
+        }
+    }
+    for row in &mut rows {
+        row.sort_by(|a, b| a.1.x0.total_cmp(&b.1.x0));
+    }
+    rows
 }

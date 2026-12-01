@@ -252,7 +252,7 @@ pub struct ViewSetOption {
 impl Command for ViewSetOption {
     type Output = ();
     const ID: &'static str = "view.set_option";
-    const LABEL: &'static str = "Show/hide canvas aid";
+    const LABEL: &'static str = "Show/hide view aid";
     const DESCRIPTION: &'static str = "Shows or hides rulers, layout grids, the pixel grid, outline mode or resolved comments in your own view; without `enabled` it toggles. Returns nothing.";
     const CATEGORY: Category = Category::View;
     const KIND: CommandKind = CommandKind::View;
