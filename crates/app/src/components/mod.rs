@@ -6,17 +6,23 @@ pub type Handler<E> = std::rc::Rc<dyn Fn(&E, &mut gpui::Window, &mut gpui::App)>
 
 pub mod button;
 pub mod checkbox;
+pub mod checkerboard;
+pub mod color_picker;
 pub mod dialog;
 pub mod drag;
+pub mod drag_pad;
 pub mod empty_state;
 pub mod expression;
 pub mod field;
+pub mod gradient_stops;
 pub mod list;
 pub mod panel_section;
 pub mod popover;
 pub mod row;
 pub mod scroll;
+pub mod segmented;
 pub mod select;
+pub mod slider;
 pub mod splitter;
 pub mod swatch;
 pub mod text_input;

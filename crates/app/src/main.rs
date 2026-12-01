@@ -13,6 +13,7 @@ mod components;
 mod fuzzy;
 mod gallery;
 mod icons;
+mod inspector;
 mod keymap;
 mod menu_bar;
 mod placeholder;

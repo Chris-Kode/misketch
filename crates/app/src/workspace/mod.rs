@@ -29,7 +29,7 @@ use gpui::{
 use self::{
     canvas::{CanvasEvent, CanvasView},
     history::{HistoryEvent, HistoryPanel},
-    inspector::{InspectorEvent, InspectorPanel},
+    inspector::InspectorPanel,
     layers::LayersPanel,
     thread::{ThreadEvent, ThreadPanel},
 };
@@ -220,17 +220,6 @@ impl Workspace {
         )
         .detach();
         let inspector = cx.new(|cx| InspectorPanel::new(session.clone(), window, cx));
-        cx.subscribe_in(
-            &inspector,
-            window,
-            |this, _, event: &InspectorEvent, window, cx| match event {
-                InspectorEvent::Command(id) => this.run_command(id, window, cx),
-                InspectorEvent::Field { property, event } => {
-                    eprintln!("misketch: field {property} {event:?} (no editor yet)")
-                }
-            },
-        )
-        .detach();
         let thread = cx.new(|cx| ThreadPanel::new(session.clone(), window, cx));
         cx.subscribe_in(
             &thread,
@@ -253,9 +242,6 @@ impl Workspace {
             }
         });
         history.update(cx, |panel, cx| panel.set_items(placeholder::history(), cx));
-        inspector.update(cx, |panel, cx| {
-            panel.set_sections(placeholder::inspector(), window, cx)
-        });
         thread.update(cx, |panel, cx| {
             panel.set_messages(placeholder::thread(), cx)
         });
