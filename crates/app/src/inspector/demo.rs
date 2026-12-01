@@ -376,6 +376,7 @@ fn critic(
                 cx,
             ));
             report(session.run_json("text.set_style", json!({ "layers": [text], "start": 0, "end": 9, "font_weight": 700, "font_size": 32 }), cx));
+            report(session.run_json("text.set_link", json!({ "layers": [text], "start": 0, "end": 9, "url": "https://example.com/inspector" }), cx));
             text
         }
         "frame" => {

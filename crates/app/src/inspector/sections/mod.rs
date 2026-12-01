@@ -27,6 +27,7 @@ mod stroke;
 mod style_slot;
 mod text;
 mod transform;
+mod type_details;
 mod variable_modes;
 
 use gpui::{
