@@ -522,7 +522,9 @@ fn eligible(snapshot: &Snapshot, roots: &[NodeId], images: &ImageCache) -> bool 
 fn painted(pixmap: Pixmap) -> Option<Arc<Pixmap>> {
     pixmap
         .data()
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .any(|pixel| pixel[3] != 0)
         .then(|| Arc::new(pixmap))
 }
