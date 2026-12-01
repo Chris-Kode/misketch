@@ -279,7 +279,7 @@ impl RenderOnce for SelectionOutline {
 #[derive(IntoElement)]
 pub struct Avatar {
     actor: Actor,
-    on_click: Option<Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
+    on_click: Option<crate::components::Handler<ClickEvent>>,
 }
 
 impl Avatar {
@@ -296,7 +296,7 @@ impl Avatar {
         mut self,
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
-        self.on_click = Some(Box::new(handler));
+        self.on_click = Some(std::rc::Rc::new(handler));
         self
     }
 }
@@ -327,7 +327,8 @@ impl RenderOnce for Avatar {
             .type_style(TypeStyle::Tag)
             .child(initial)
             .when_some(self.on_click, |this, handler| {
-                this.cursor_pointer().on_click(handler)
+                this.cursor_pointer()
+                    .on_click(move |event, window, cx| handler(event, window, cx))
             })
     }
 }
@@ -370,11 +371,6 @@ impl CursorGlide {
             started: now,
             duration: Theme::of(cx).duration(duration),
         };
-    }
-
-    /// Moves to `position` at once (across pages).
-    pub fn jump_to(&mut self, position: Point<Pixels>) {
-        *self = Self::at(position);
     }
 
     /// Where the cursor is now.

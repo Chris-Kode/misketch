@@ -5,12 +5,12 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, Context, FocusHandle, Focusable, IntoElement, SharedString, Window, div, prelude::*, px,
+    App, Context, FocusHandle, Focusable, IntoElement, SharedString, Window, div, prelude::*,
 };
 
 use crate::{
     app::{self, FocusNext, FocusPrevious},
-    components::{Button, ButtonKind, Row},
+    components::{Button, ButtonKind, Handler, Row},
     icons::Icon,
     keymap,
     seams::RecentProject,
@@ -32,7 +32,7 @@ pub enum StartChoice {
 pub struct StartScreen {
     focus_handle: FocusHandle,
     recent: Vec<RecentProject>,
-    on_choose: Rc<dyn Fn(StartChoice, &mut Window, &mut App)>,
+    on_choose: Handler<StartChoice>,
 }
 
 impl Focusable for StartScreen {
@@ -45,7 +45,7 @@ impl StartScreen {
     /// A start screen listing `recent`, reporting choices to `on_choose`.
     pub fn new(
         recent: Vec<RecentProject>,
-        on_choose: impl Fn(StartChoice, &mut Window, &mut App) + 'static,
+        on_choose: impl Fn(&StartChoice, &mut Window, &mut App) + 'static,
         cx: &mut Context<Self>,
     ) -> Self {
         Self {
@@ -59,7 +59,12 @@ impl StartScreen {
 /// Opens a window with the start screen. Choosing a project replaces it with
 /// the project's workspace.
 pub fn open(recent: Vec<RecentProject>, cx: &mut App) {
-    let options = app::window_options("misketch", px(960.), px(600.), cx);
+    let options = app::window_options(
+        "misketch",
+        metrics::WINDOW_MIN_WIDTH,
+        metrics::WINDOW_MIN_HEIGHT,
+        cx,
+    );
     cx.open_window(options, move |window, cx| {
         Theme::follow_system(window, cx);
         let screen = cx.new(|cx| {
@@ -67,7 +72,7 @@ pub fn open(recent: Vec<RecentProject>, cx: &mut App) {
                 recent,
                 |choice, window, cx| {
                     let project: SharedString = match choice {
-                        StartChoice::Recent(name) => name,
+                        StartChoice::Recent(name) => name.clone(),
                         StartChoice::New => "Untitled".into(),
                         StartChoice::Open => "Acme website".into(),
                     };
@@ -89,12 +94,11 @@ pub fn open(recent: Vec<RecentProject>, cx: &mut App) {
 impl Render for StartScreen {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = *Theme::of(cx).colors();
-        let choose =
-            |choice: StartChoice, on_choose: Rc<dyn Fn(StartChoice, &mut Window, &mut App)>| {
-                move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
-                    on_choose(choice.clone(), window, cx)
-                }
-            };
+        let choose = |choice: StartChoice, on_choose: Handler<StartChoice>| {
+            move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
+                on_choose(&choice, window, cx)
+            }
+        };
         let recent = self.recent.iter().enumerate().map(|(index, project)| {
             Row::new(("recent", index), project.name.clone())
                 .icon(Icon::Page)

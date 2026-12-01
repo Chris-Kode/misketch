@@ -6,13 +6,13 @@ use gpui::{
     App, ClickEvent, ElementId, FocusHandle, IntoElement, SharedString, Window, div, prelude::*,
 };
 
-use super::tooltip::Tooltip;
+use super::{Handler, tooltip::Tooltip};
 use crate::{
     icons::Icon,
     theme::{Theme, ThemeStyled, TypeStyle, metrics, motion, radius},
 };
 
-type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+type ClickHandler = Handler<ClickEvent>;
 
 /// The three button kinds, plus the destructive text variant of `Default`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]

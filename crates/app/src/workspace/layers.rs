@@ -142,7 +142,7 @@ impl LayersPanel {
         self.rows.iter().position(|row| row.selected)
     }
 
-    fn select_offset(&mut self, offset: isize, window: &mut Window, cx: &mut Context<Self>) {
+    fn select_offset(&mut self, offset: isize, cx: &mut Context<Self>) {
         if self.rows.is_empty() {
             return;
         }
@@ -162,17 +162,12 @@ impl LayersPanel {
         );
     }
 
-    fn select_next(&mut self, _: &SelectNextLayer, window: &mut Window, cx: &mut Context<Self>) {
-        self.select_offset(1, window, cx);
+    fn select_next(&mut self, _: &SelectNextLayer, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_offset(1, cx);
     }
 
-    fn select_previous(
-        &mut self,
-        _: &SelectPreviousLayer,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.select_offset(-1, window, cx);
+    fn select_previous(&mut self, _: &SelectPreviousLayer, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_offset(-1, cx);
     }
 
     fn expand_selected(&mut self, _: &Expand, _: &mut Window, cx: &mut Context<Self>) {
@@ -302,12 +297,10 @@ impl LayersPanel {
                             },
                         )
                         .shortcut("cmd-shift-h")
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.act(LayerAction::ToggleVisible(id), cx)
-                            },
-                        )),
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.act(LayerAction::ToggleVisible(id), cx)
+                        })),
                     )
                     .hover_control(
                         IconButton::new(
@@ -320,12 +313,10 @@ impl LayersPanel {
                             },
                         )
                         .shortcut("cmd-shift-l")
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.act(LayerAction::ToggleLocked(id), cx)
-                            },
-                        )),
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.act(LayerAction::ToggleLocked(id), cx)
+                        })),
                     );
                 item = if row.has_children {
                     item.disclosure(row.expanded)

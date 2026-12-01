@@ -226,7 +226,9 @@ fn tabular_figures() -> FontFeatures {
     FontFeatures(Arc::new(vec![("tnum".into(), 1)]))
 }
 
-/// Spacing and component measures (DESIGN.md §5.1, §6, §7, §8).
+/// Spacing and component measures (DESIGN.md §5.1, §6, §7, §8). The scale
+/// is complete even where no view uses a step yet.
+#[allow(dead_code)]
 pub mod metrics {
     use gpui::{Pixels, px};
 
@@ -295,6 +297,13 @@ pub mod metrics {
     pub const WINDOW_MIN_WIDTH: Pixels = px(960.);
     /// Smallest window height.
     pub const WINDOW_MIN_HEIGHT: Pixels = px(600.);
+    /// A new project window's width.
+    pub const WINDOW_DEFAULT_WIDTH: Pixels = px(1440.);
+    /// A new project window's height.
+    pub const WINDOW_DEFAULT_HEIGHT: Pixels = px(900.);
+    /// The macOS traffic lights' diameter (a platform measure, used to
+    /// center them in the top bar).
+    pub const TRAFFIC_LIGHT: Pixels = px(14.);
     /// Below this window width the right panel overlays the canvas.
     pub const OVERLAY_BREAKPOINT: Pixels = px(1200.);
 
@@ -342,7 +351,8 @@ pub mod metrics {
     pub const SCRUB_PIXELS_PER_STEP: f32 = 1.;
 }
 
-/// Corner radii (DESIGN.md §5.2).
+/// Corner radii (DESIGN.md §5.2). `R0` documents the square default.
+#[allow(dead_code)]
 pub mod radius {
     use gpui::{Pixels, px};
 
@@ -356,7 +366,9 @@ pub mod radius {
     pub const R3: Pixels = px(8.);
 }
 
-/// Motion tokens (DESIGN.md §9).
+/// Motion tokens (DESIGN.md §9). `DURATION_3` and the run outline timings
+/// are for the viewport and agent-run views that plug in later.
+#[allow(dead_code)]
 pub mod motion {
     use std::time::Duration;
 
@@ -475,11 +487,6 @@ impl Theme {
         }
     }
 
-    /// Whether the platform asked for reduced motion.
-    pub fn reduces_motion(&self) -> bool {
-        self.reduce_motion
-    }
-
     /// The floating level's shadow (DESIGN.md §5.3).
     pub fn floating_shadow(&self) -> Vec<BoxShadow> {
         vec![BoxShadow {
@@ -588,9 +595,6 @@ fn platform_prefers_reduced_motion() -> bool {
     };
     let Ok(output) = output else { return false };
     let answer = String::from_utf8_lossy(&output.stdout);
-    match answer.trim() {
-        "1" => true,
-        "false" => true,
-        _ => false,
-    }
+    // macOS answers `1`, GNOME answers whether animations are on.
+    matches!(answer.trim(), "1" | "false")
 }

@@ -252,11 +252,10 @@ impl Menu {
 
     /// Sets the icon of the last item or submenu.
     pub fn icon(mut self, glyph: Icon) -> Self {
-        match self.entries.last_mut() {
-            Some(MenuEntry::Item { icon, .. } | MenuEntry::Submenu { icon, .. }) => {
-                *icon = Some(glyph)
-            }
-            _ => {}
+        if let Some(MenuEntry::Item { icon, .. } | MenuEntry::Submenu { icon, .. }) =
+            self.entries.last_mut()
+        {
+            *icon = Some(glyph)
         }
         self
     }

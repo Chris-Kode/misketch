@@ -50,12 +50,6 @@ impl Select {
         }
     }
 
-    /// Shows `selected` as chosen without emitting an event.
-    pub fn set_selected(&mut self, selected: Option<usize>, cx: &mut Context<Self>) {
-        self.selected = selected;
-        cx.notify();
-    }
-
     fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let entity = cx.entity();
         let options = self.options.clone();

@@ -50,7 +50,12 @@ pub fn bind_keys(cx: &mut App) {
 
 /// Opens a project window for `project` with placeholder data.
 pub fn open(project: SharedString, cx: &mut App) {
-    let options = app::window_options(&project, px(1440.), px(900.), cx);
+    let options = app::window_options(
+        &project,
+        metrics::WINDOW_DEFAULT_WIDTH,
+        metrics::WINDOW_DEFAULT_HEIGHT,
+        cx,
+    );
     cx.open_window(options, move |window, cx| {
         Theme::follow_system(window, cx);
         cx.new(|cx| Workspace::new(project, window, cx))
@@ -256,7 +261,10 @@ impl Workspace {
             "view.zoom_in" => self.step_zoom(1, cx),
             "view.zoom_out" => self.step_zoom(-1, cx),
             "view.zoom_reset" => self.set_zoom(1., cx),
-            "view.stop_following" => self.canvas.update(cx, |canvas, cx| canvas.follow(None, cx)),
+            "view.stop_following" if self.canvas.read(cx).is_following() => {
+                self.canvas.update(cx, |canvas, cx| canvas.follow(None, cx))
+            }
+            "view.stop_following" => {}
             "view.theme_system" => Theme::set_preference(AppearancePreference::System, cx),
             "view.theme_light" => Theme::set_preference(AppearancePreference::Light, cx),
             "view.theme_dark" => Theme::set_preference(AppearancePreference::Dark, cx),
@@ -728,7 +736,9 @@ impl Render for Workspace {
                     .absolute()
                     .bottom(metrics::SPACE_4)
                     .left_0()
-                    .right_0()
+                    // Over a narrow window the right panel covers part of the
+                    // canvas; center on what stays visible.
+                    .right(if overlay { right_width } else { px(0.) })
                     .flex()
                     .justify_center()
                     .child(toolbar),

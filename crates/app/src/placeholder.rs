@@ -321,16 +321,15 @@ pub fn inspector() -> Vec<InspectorSection> {
 /// Projects for the start screen.
 pub fn recent_projects() -> Vec<RecentProject> {
     [
-        ("Acme website", "~/Design/acme-website", "Today"),
-        ("Mobile onboarding", "~/Design/onboarding", "Yesterday"),
-        ("Icon explorations", "~/Sketches/icons", "3 days ago"),
-        ("Pitch deck", "~/Documents/pitch", "Last month"),
+        ("Acme website", "~/Design/acme-website"),
+        ("Mobile onboarding", "~/Design/onboarding"),
+        ("Icon explorations", "~/Sketches/icons"),
+        ("Pitch deck", "~/Documents/pitch"),
     ]
     .into_iter()
-    .map(|(name, path, opened)| RecentProject {
+    .map(|(name, path)| RecentProject {
         name: name.into(),
         path: path.into(),
-        opened: opened.into(),
     })
     .collect()
 }

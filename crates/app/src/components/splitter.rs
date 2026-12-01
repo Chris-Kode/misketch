@@ -7,7 +7,7 @@ use gpui::{
     App, CursorStyle, ElementId, IntoElement, MouseButton, Pixels, Window, div, prelude::*,
 };
 
-use super::drag::pointer_capture;
+use super::{Handler, drag::pointer_capture};
 use crate::theme::{Theme, metrics};
 
 /// Which way a splitter's hairline runs.
@@ -27,7 +27,7 @@ enum Orientation {
 pub struct Splitter {
     id: ElementId,
     orientation: Orientation,
-    on_drag: Option<Rc<dyn Fn(&Pixels, &mut Window, &mut App)>>,
+    on_drag: Option<Handler<Pixels>>,
 }
 
 #[derive(Default)]

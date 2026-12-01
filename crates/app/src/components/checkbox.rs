@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use gpui::{App, ElementId, IntoElement, SharedString, Window, div, prelude::*};
 
-use super::button::focus_handle_for;
+use super::{Handler, button::focus_handle_for};
 use crate::{
     icons::Icon,
     theme::{Theme, ThemeStyled, TypeStyle, metrics, radius},
@@ -40,7 +40,7 @@ pub struct Checkbox {
     state: CheckState,
     label: Option<SharedString>,
     disabled: bool,
-    on_toggle: Option<Rc<dyn Fn(&CheckState, &mut Window, &mut App)>>,
+    on_toggle: Option<Handler<CheckState>>,
 }
 
 impl Checkbox {

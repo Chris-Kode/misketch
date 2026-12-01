@@ -6,7 +6,7 @@ use std::rc::Rc;
 use gpui::{App, IntoElement, SharedString, Window, div, prelude::*};
 
 use crate::{
-    components::IconButton,
+    components::{Handler, IconButton},
     icons::Icon,
     theme::{Theme, ThemeStyled, metrics},
 };
@@ -189,8 +189,8 @@ const GROUPS: [&[Slot]; 3] = [
 pub struct Toolbar {
     active: Tool,
     remembered: Vec<Tool>,
-    on_select: Option<Rc<dyn Fn(&Tool, &mut Window, &mut App)>>,
-    on_variants: Option<Rc<dyn Fn(&Tool, &mut Window, &mut App)>>,
+    on_select: Option<Handler<Tool>>,
+    on_variants: Option<Handler<Tool>>,
 }
 
 impl Toolbar {

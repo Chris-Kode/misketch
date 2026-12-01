@@ -2,13 +2,14 @@
 //! bindings and the platform window chrome.
 
 use gpui::{
-    App, Bounds, KeyBinding, Pixels, Point, TitlebarOptions, WindowBounds, WindowOptions, actions,
-    point, px, size,
+    App, Bounds, KeyBinding, Menu, MenuItem, Pixels, Point, TitlebarOptions, WindowBounds,
+    WindowOptions, actions, point, px, size,
 };
 
 use crate::{
     assets::Assets,
     components::{dialog, field, popover, text_input::TextInput},
+    keymap::RunCommand,
     theme::{Theme, metrics},
 };
 
@@ -37,11 +38,55 @@ pub fn init(cx: &mut App) {
         ),
     ]);
     cx.on_action(|_: &Quit, cx| cx.quit());
+    if cfg!(target_os = "macos") {
+        cx.set_menus(application_menus());
+    }
 }
 
-/// How far the macOS traffic lights sit from the window's top-left corner,
-/// centered in the 40px top bar.
-pub const TRAFFIC_LIGHTS: Point<Pixels> = point(px(12.), px(13.));
+/// The macOS menu bar. Every item runs a command by id, the same commands
+/// the keymap and the command bar run.
+fn application_menus() -> Vec<Menu> {
+    let command = |label: &'static str, id: &'static str| {
+        MenuItem::action(label, RunCommand { id: id.into() })
+    };
+    let menu = |name: &'static str, items: Vec<MenuItem>| Menu {
+        items,
+        ..Menu::new(name)
+    };
+    vec![
+        menu("misketch", vec![MenuItem::action("Quit misketch", Quit)]),
+        menu(
+            "Edit",
+            vec![
+                command("Undo", "history.undo"),
+                command("Redo", "history.redo"),
+                MenuItem::separator(),
+                command("Duplicate", "layer.duplicate"),
+                command("Delete", "layer.delete"),
+            ],
+        ),
+        menu(
+            "View",
+            vec![
+                command("Command bar", "view.command_bar"),
+                command("Show or hide panels", "view.toggle_panels"),
+                MenuItem::separator(),
+                command("Zoom in", "view.zoom_in"),
+                command("Zoom out", "view.zoom_out"),
+                command("Zoom to 100%", "view.zoom_reset"),
+            ],
+        ),
+    ]
+}
+
+/// Where the macOS traffic lights sit: panel padding from the left edge,
+/// centered vertically in the top bar.
+fn traffic_lights() -> Point<Pixels> {
+    point(
+        metrics::PANEL_PADDING,
+        (metrics::TOP_BAR_HEIGHT - metrics::TRAFFIC_LIGHT) / 2.,
+    )
+}
 
 /// Room the top bar leaves at its left for the traffic lights on macOS; none
 /// elsewhere, where the platform draws its own title bar.
@@ -67,7 +112,7 @@ pub fn window_options(title: &str, width: Pixels, height: Pixels, cx: &App) -> W
         titlebar: Some(TitlebarOptions {
             title: Some(title.to_string().into()),
             appears_transparent: cfg!(target_os = "macos"),
-            traffic_light_position: cfg!(target_os = "macos").then_some(TRAFFIC_LIGHTS),
+            traffic_light_position: cfg!(target_os = "macos").then(traffic_lights),
         }),
         app_id: Some("misketch".into()),
         ..Default::default()

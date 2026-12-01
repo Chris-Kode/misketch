@@ -5,8 +5,6 @@
 //! from. [`crate::placeholder`] provides fake data until the real crates are
 //! wired in.
 
-use std::{rc::Rc, time::Duration};
-
 use gpui::{AnyElement, App, Bounds, Hsla, Pixels, Point, SharedString, Window};
 
 use crate::{actor::Actor, components::field::FieldLabel, icons::Icon};
@@ -210,8 +208,6 @@ pub struct RecentProject {
     pub name: SharedString,
     /// Folder, shortened for display (`~/Design/acme`).
     pub path: SharedString,
-    /// When it was last opened, preformatted (`2 days ago`).
-    pub opened: SharedString,
 }
 
 /// What another actor is doing on the canvas right now.
@@ -236,9 +232,3 @@ pub trait CanvasContent {
     /// 100%). Called every frame the region is drawn.
     fn render(&self, zoom: f32, window: &mut Window, cx: &mut App) -> AnyElement;
 }
-
-/// A shared callback, the common shape of every seam's "do this" side.
-pub type Callback<T> = Rc<dyn Fn(T, &mut Window, &mut App)>;
-
-/// How long the shell waits before treating a remote cursor as idle.
-pub const IDLE_AFTER: Duration = Duration::from_secs(30);

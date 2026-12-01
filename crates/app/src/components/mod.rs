@@ -1,6 +1,9 @@
 //! The design system's components (DESIGN.md §8), each a small element or
 //! view built on GPUI primitives and the [`crate::theme`] tokens.
 
+/// A shared event handler: what every component's `on_*` builder stores.
+pub type Handler<E> = std::rc::Rc<dyn Fn(&E, &mut gpui::Window, &mut gpui::App)>;
+
 pub mod button;
 pub mod checkbox;
 pub mod dialog;
@@ -23,13 +26,13 @@ pub use button::{Button, ButtonKind, IconButton};
 pub use checkbox::{CheckState, Checkbox};
 pub use dialog::Dialog;
 pub use empty_state::EmptyState;
-pub use field::{Field, FieldChange, FieldEvent};
-pub use list::{TreeExpansion, TreeNode, TreeRow, VirtualList};
+pub use field::{Field, FieldEvent};
+pub use list::{TreeExpansion, TreeNode, VirtualList};
 pub use panel_section::PanelSection;
-pub use popover::{Menu, MenuSlot, Popover};
+pub use popover::{Menu, MenuSlot};
 pub use row::Row;
 pub use scroll::ScrollArea;
-pub use select::{Select, SelectEvent};
+pub use select::Select;
 pub use splitter::Splitter;
 pub use swatch::Swatch;
 pub use text_input::{TextInput, TextInputEvent};

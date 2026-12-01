@@ -7,14 +7,14 @@ use gpui::{
     Window, div, prelude::*,
 };
 
-use super::text_input::TextInput;
+use super::{Handler, text_input::TextInput};
 use crate::{
     icons::Icon,
     keymap,
     theme::{Theme, ThemeStyled, TypeStyle, metrics, radius},
 };
 
-type RowHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+type RowHandler = Handler<ClickEvent>;
 
 /// A 28px row: optional disclosure chevron, 16px icon, label, optional mono
 /// trailing value and hover-only controls. Hover fills `--surface-hover`; your
@@ -40,7 +40,7 @@ pub struct Row {
     on_click: Option<RowHandler>,
     on_double_click: Option<RowHandler>,
     on_disclosure: Option<RowHandler>,
-    on_hover: Option<Rc<dyn Fn(&bool, &mut Window, &mut App)>>,
+    on_hover: Option<Handler<bool>>,
     inset: bool,
     rounded: bool,
     pin_controls: bool,
@@ -333,11 +333,11 @@ impl RenderOnce for Row {
                     this.on_hover(move |hovered, window, cx| handler(hovered, window, cx))
                 })
                 .on_click(move |event, window, cx| {
-                    if event.click_count() >= 2 {
-                        if let Some(handler) = on_double_click.as_ref() {
-                            handler(event, window, cx);
-                            return;
-                        }
+                    if event.click_count() >= 2
+                        && let Some(handler) = on_double_click.as_ref()
+                    {
+                        handler(event, window, cx);
+                        return;
                     }
                     if let Some(handler) = on_click.as_ref() {
                         handler(event, window, cx);

@@ -8,7 +8,7 @@ use gpui::{
 };
 
 use crate::{
-    actor::{Actor, ActorCursor, Avatar, NameTag, SelectionMode, SelectionOutline},
+    actor::{Actor, ActorCursor, Avatar, CursorGlide, NameTag, SelectionMode, SelectionOutline},
     app::{self, FocusNext, FocusPrevious},
     command_bar::CommandBar,
     components::{
@@ -24,7 +24,12 @@ use crate::{
 
 /// Opens the gallery window.
 pub fn open(cx: &mut App) {
-    let options = app::window_options("misketch gallery", px(1440.), px(900.), cx);
+    let options = app::window_options(
+        "misketch gallery",
+        metrics::WINDOW_DEFAULT_WIDTH,
+        metrics::WINDOW_DEFAULT_HEIGHT,
+        cx,
+    );
     cx.open_window(options, |window, cx| {
         Theme::follow_system(window, cx);
         cx.new(|cx| Gallery::new(window, cx))
@@ -47,7 +52,10 @@ struct Gallery {
     list: UniformListScrollHandle,
     tree: TreeExpansion<usize>,
     split: gpui::Pixels,
+    split_origin: gpui::Pixels,
     scroll: ScrollHandle,
+    glide: CursorGlide,
+    stage_origin: gpui::Point<gpui::Pixels>,
 }
 
 impl Gallery {
@@ -106,8 +114,11 @@ impl Gallery {
             checks: [CheckState::Checked, CheckState::Unchecked],
             list: UniformListScrollHandle::new(),
             tree,
-            split: px(96.),
+            split: metrics::ROW_HEIGHT * 3.,
+            split_origin: px(0.),
             scroll: ScrollHandle::new(),
+            glide: CursorGlide::at(point(px(130.), px(96.))),
+            stage_origin: point(px(0.), px(0.)),
         }
     }
 
@@ -227,6 +238,9 @@ impl crate::components::TreeNode for SampleNode {
 
 impl Render for Gallery {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.glide.is_moving() {
+            window.request_animation_frame();
+        }
         let theme = Theme::of(cx);
         let colors = *theme.colors();
         let claude = Actor::agent("Claude");
@@ -510,7 +524,7 @@ impl Render for Gallery {
 
         let list = block("virtual list · 10,000 rows", cx).child(
             div()
-                .h(px(112.))
+                .h(metrics::ROW_HEIGHT * 4.)
                 .w(metrics::RIGHT_PANEL_WIDTH)
                 .docked(theme)
                 .border_1()
@@ -536,11 +550,23 @@ impl Render for Gallery {
             div()
                 .flex()
                 .flex_col()
-                .h(px(220.))
+                .relative()
+                .h(metrics::ROW_HEIGHT * 8.)
                 .w(metrics::RIGHT_PANEL_WIDTH)
                 .docked(theme)
                 .border_1()
                 .border_color(colors.rule)
+                .child({
+                    let gallery = cx.entity();
+                    gpui::canvas(
+                        move |bounds, _, cx| {
+                            gallery.update(cx, |gallery, _| gallery.split_origin = bounds.top())
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .size_full()
+                })
                 .child(
                     div().h(split).flex_none().overflow_hidden().child(
                         PanelSection::new("Layout")
@@ -570,7 +596,8 @@ impl Render for Gallery {
                 )
                 .child(Splitter::horizontal("gallery-split").on_drag(cx.listener(
                     |this, y: &gpui::Pixels, _, cx| {
-                        this.split = (*y - px(560.)).clamp(px(40.), px(200.));
+                        this.split = (*y - this.split_origin)
+                            .clamp(metrics::ROW_HEIGHT * 2., metrics::ROW_HEIGHT * 6.);
                         cx.notify();
                     },
                 )))
@@ -617,7 +644,7 @@ impl Render for Gallery {
                     .child(NameTag::new(&claude).status(Some("needs an answer".into()))),
             )
             .child(
-                stage(px(150.))
+                stage(metrics::SPACE_7 * 3.)
                     .child(
                         SelectionOutline::new(
                             &claude,
@@ -632,16 +659,38 @@ impl Render for Gallery {
                         SelectionMode::Reading,
                     ))
                     .child(
-                        ActorCursor::new(&claude, point(px(130.), px(96.)))
+                        ActorCursor::new(&claude, self.glide.position())
                             .status(Some("editing".into())),
                     )
-                    .child(ActorCursor::new(&ben, point(px(300.), px(20.))).idle(true)),
+                    .child(ActorCursor::new(&ben, point(px(300.), px(20.))).idle(true))
+                    .child({
+                        // Click the stage to send Claude's cursor there.
+                        let gallery = cx.entity();
+                        gpui::canvas(
+                            move |bounds, _, cx| {
+                                gallery
+                                    .update(cx, |gallery, _| gallery.stage_origin = bounds.origin)
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .size_full()
+                    })
+                    .id("stage")
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                            let target = event.position - this.stage_origin;
+                            this.glide.travel_to(target, cx);
+                            cx.notify();
+                        }),
+                    ),
             );
 
         let empty = block("empty state · dialog · command bar", cx)
             .child(
                 div()
-                    .h(px(96.))
+                    .h(metrics::SPACE_7 * 2.)
                     .docked(theme)
                     .border_1()
                     .border_color(colors.rule)
@@ -650,7 +699,7 @@ impl Render for Gallery {
                             .action(Button::new("es-add", "Add comment").kind(ButtonKind::Quiet)),
                     ),
             )
-            .child(stage(px(176.)).child(self.dialog.clone()))
+            .child(stage(metrics::SPACE_7 * 4.).child(self.dialog.clone()))
             .child(self.command_bar.clone());
 
         let column = |width: gpui::Pixels| {
@@ -692,7 +741,7 @@ impl Render for Gallery {
                     .gap(metrics::SPACE_4)
                     .p(metrics::SPACE_4)
                     .child(
-                        column(px(272.))
+                        column(metrics::LEFT_PANEL_WIDTH + metrics::SPACE_6)
                             .child(type_scale)
                             .child(palette)
                             .child(icons)
