@@ -16,7 +16,7 @@ install -d "$prefix/bin" "$prefix/share/applications"
 install -m 755 "$here/misketch" "$prefix/bin/.misketch.new"
 mv -f "$prefix/bin/.misketch.new" "$prefix/bin/misketch"
 
-sed "s|^Exec=misketch|Exec=$prefix/bin/misketch|" "$here/misketch.desktop" > "$prefix/share/applications/misketch.desktop"
+sed "s|^Exec=misketch|Exec=\"$prefix/bin/misketch\"|" "$here/misketch.desktop" > "$prefix/share/applications/misketch.desktop"
 chmod 644 "$prefix/share/applications/misketch.desktop"
 
 (cd "$here/icons" && find hicolor -type f) | while read -r icon; do
