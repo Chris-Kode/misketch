@@ -194,8 +194,9 @@ pub enum OverlayPosition {
     },
 }
 
-/// How a change of screen looks.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+/// How a change of screen looks. The default is instant; an animated kind
+/// without a duration takes Figma's 300 ms.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Transition {
     /// The kind of animation.
     #[serde(default, skip_serializing_if = "is_default")]
@@ -204,8 +205,32 @@ pub struct Transition {
     #[serde(default, skip_serializing_if = "is_default")]
     pub easing: Easing,
     /// How long it takes, in milliseconds; 0 for an instant transition.
-    #[serde(default, skip_serializing_if = "is_default")]
+    #[serde(
+        default = "default_duration",
+        skip_serializing_if = "is_default_duration"
+    )]
     pub duration_ms: u32,
+}
+
+impl Default for Transition {
+    fn default() -> Self {
+        Self {
+            kind: TransitionKind::Instant,
+            easing: Easing::EaseOut,
+            duration_ms: DEFAULT_DURATION_MS,
+        }
+    }
+}
+
+/// Figma's duration for a new animated transition, in milliseconds.
+const DEFAULT_DURATION_MS: u32 = 300;
+
+fn default_duration() -> u32 {
+    DEFAULT_DURATION_MS
+}
+
+fn is_default_duration(duration: &u32) -> bool {
+    *duration == DEFAULT_DURATION_MS
 }
 
 impl Transition {

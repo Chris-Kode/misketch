@@ -8,6 +8,7 @@ use misketch_core::prototype::{
 use misketch_core::{Color, Document, NodeId, NodeKind};
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
 use super::shared::update_targets;
 use crate::registry::Registry;
@@ -29,75 +30,240 @@ pub(super) fn register(registry: &mut Registry) {
 
 /// The trigger grammar, written out for a language model: shorter and
 /// clearer than the generated schema of [`Trigger`].
-const TRIGGER: &str = "{\"type\": \"click\" | \"hover\" | \"press\" | \"drag\" | \"mouse_enter\" | \"mouse_leave\"}, {\"type\": \"after_delay\", \"delay_ms\": 800} or {\"type\": \"key_press\", \"key\": \"escape\"}. Hover and press undo their action when the pointer leaves or is released.";
+const TRIGGER: &str = "Hover and press undo their action when the pointer leaves or is released. Example: {\"type\": \"after_delay\", \"delay_ms\": 800}.";
 
 /// The transition grammar.
-const TRANSITION: &str = "{\"kind\": KIND, \"easing\": EASING, \"duration_ms\": 300}, every part optional (default instant). KIND: {\"type\": \"instant\" | \"dissolve\" | \"smart_animate\"} or {\"type\": \"move_in\" | \"move_out\" | \"push\" | \"slide_in\" | \"slide_out\", \"direction\": \"left\" | \"right\" | \"up\" | \"down\"} (the way the screen moves). EASING: {\"type\": \"ease_out\"} (default), \"linear\", \"ease_in\", \"ease_in_out\", \"ease_in_back\", \"ease_out_back\", \"ease_in_out_back\", or {\"type\": \"custom_bezier\", \"x1\": 0.4, \"y1\": 0, \"x2\": 0.2, \"y2\": 1}. Smart animate morphs layers with the same name between the two frames.";
+const TRANSITION: &str = "Every part is optional: the default is instant; an animated kind defaults to ease out over 300 ms. `direction` is the way the screen moves. Smart animate morphs layers with the same name between the two frames. Example: {\"kind\": {\"type\": \"push\", \"direction\": \"left\"}, \"easing\": {\"type\": \"ease_out\"}, \"duration_ms\": 300}.";
 
 /// The action grammar.
-const ACTION: &str = "{\"type\": \"navigate\", \"destination\": FRAME, \"transition\": T}; {\"type\": \"open_overlay\", \"overlay\": FRAME, \"position\": {\"type\": \"center\" | \"top_center\" | \"top_left\" | \"top_right\" | \"bottom_center\" | \"bottom_left\" | \"bottom_right\"} or {\"type\": \"manual\", \"x\": 0, \"y\": 0}, \"close_on_click_outside\": true, \"background\": \"#00000066\", \"transition\": T}; {\"type\": \"swap_overlay\", \"overlay\": FRAME, \"transition\": T}; {\"type\": \"close_overlay\"}; {\"type\": \"back\"}; {\"type\": \"scroll_to\", \"layer\": ID, \"transition\": T}; {\"type\": \"open_link\", \"url\": \"https://…\"}; {\"type\": \"set_variable\", \"variable\": ID, \"value\": {\"color\": \"#hex\"} | {\"number\": 1} | {\"string\": \"…\"} | {\"boolean\": true}}; {\"type\": \"change_to\", \"variant\": COMPONENT, \"transition\": T}. FRAME is a top-level frame on the same page; T is a transition as in prototype.connect and is optional; everything but the ids is optional.";
+const ACTION: &str = "Destinations and overlays are top-level frames on the same page; `transition` is optional everywhere; `close_on_click_outside` defaults to true; a set_variable value is one of {\"color\": \"#hex\"}, {\"number\": 1}, {\"string\": \"…\"}, {\"boolean\": true}. Example: {\"type\": \"open_overlay\", \"overlay\": 30, \"position\": {\"type\": \"bottom_center\"}, \"background\": \"#00000066\"}.";
 
-/// An object schema described by `grammar`, whose `type` is one of `types`.
-fn tagged(grammar: &str, types: &[&str], nullable: bool) -> Schema {
-    let object = serde_json::json!({
+/// A union branch: an object whose `type` is `tag`, with `fields`
+/// (required ones listed in `required`) and nothing else.
+fn variant(tag: &str, fields: &[(&str, Value)], required: &[&str]) -> Value {
+    let mut properties = serde_json::Map::new();
+    properties.insert("type".into(), json!({ "const": tag }));
+    for (name, schema) in fields {
+        properties.insert((*name).into(), schema.clone());
+    }
+    let mut branch = json!({ "properties": properties, "additionalProperties": false });
+    if !required.is_empty() {
+        branch["required"] = json!(required);
+    }
+    branch
+}
+
+/// One branch for every tag that carries no fields.
+fn plain(tags: &[&str]) -> Vec<Value> {
+    vec![json!({ "properties": { "type": { "enum": tags } }, "additionalProperties": false })]
+}
+
+/// Declares a schema once in `$defs` under `name`, described by
+/// `description`, and returns a reference to it.
+fn define(
+    generator: &mut SchemaGenerator,
+    name: &'static str,
+    description: &str,
+    schema: Value,
+) -> Value {
+    let mut schema = schema;
+    if let Some(object) = schema.as_object_mut() {
+        object.insert("description".into(), json!(description));
+    }
+    let definitions = generator.definitions_mut();
+    definitions.entry(name.to_owned()).or_insert(schema);
+    json!({ "$ref": format!("#/$defs/{name}") })
+}
+
+fn integer() -> Value {
+    json!({ "type": "integer", "minimum": 0 })
+}
+
+fn transition_ref(generator: &mut SchemaGenerator) -> Value {
+    let direction = json!({ "enum": ["left", "right", "up", "down"] });
+    let mut kinds = plain(&["instant", "dissolve", "smart_animate"]);
+    kinds.push(json!({
+        "properties": {
+            "type": { "enum": ["move_in", "move_out", "push", "slide_in", "slide_out"] },
+            "direction": direction
+        },
+        "required": ["direction"],
+        "additionalProperties": false
+    }));
+    let mut easings = plain(&[
+        "linear",
+        "ease_in",
+        "ease_out",
+        "ease_in_out",
+        "ease_in_back",
+        "ease_out_back",
+        "ease_in_out_back",
+    ]);
+    let number = json!({ "type": "number" });
+    easings.push(variant(
+        "custom_bezier",
+        &[
+            ("x1", number.clone()),
+            ("y1", number.clone()),
+            ("x2", number.clone()),
+            ("y2", number),
+        ],
+        &["x1", "y1", "x2", "y2"],
+    ));
+    define(
+        generator,
+        "Transition",
+        TRANSITION,
+        json!({
+            "type": "object",
+            "properties": {
+                "kind": { "oneOf": kinds },
+                "easing": { "oneOf": easings },
+                "duration_ms": integer()
+            },
+            "additionalProperties": false
+        }),
+    )
+}
+
+fn trigger_ref(generator: &mut SchemaGenerator) -> Value {
+    let mut triggers = plain(&[
+        "click",
+        "hover",
+        "press",
+        "drag",
+        "mouse_enter",
+        "mouse_leave",
+    ]);
+    triggers.push(variant(
+        "after_delay",
+        &[("delay_ms", integer())],
+        &["delay_ms"],
+    ));
+    triggers.push(variant(
+        "key_press",
+        &[("key", json!({ "type": "string" }))],
+        &["key"],
+    ));
+    define(
+        generator,
+        "Trigger",
+        TRIGGER,
+        json!({ "type": "object", "oneOf": triggers }),
+    )
+}
+
+fn action_ref(generator: &mut SchemaGenerator) -> Value {
+    let transition = transition_ref(generator);
+    let id = integer();
+    let mut positions = plain(&[
+        "center",
+        "top_center",
+        "top_left",
+        "top_right",
+        "bottom_center",
+        "bottom_left",
+        "bottom_right",
+    ]);
+    let number = json!({ "type": "number" });
+    positions.push(variant(
+        "manual",
+        &[("x", number.clone()), ("y", number)],
+        &["x", "y"],
+    ));
+    let value = json!({
         "type": "object",
-        "description": grammar,
-        "properties": { "type": { "enum": types } },
-        "required": ["type"],
-        "additionalProperties": true
+        "properties": {
+            "color": { "type": "string" },
+            "number": { "type": "number" },
+            "string": { "type": "string" },
+            "boolean": { "type": "boolean" },
+            "alias": integer()
+        },
+        "minProperties": 1,
+        "maxProperties": 1,
+        "additionalProperties": false
     });
-    // Wrapped, so the field's own description does not replace the grammar.
-    let schema = if nullable {
-        serde_json::json!({ "anyOf": [object, { "type": "null" }] })
-    } else {
-        serde_json::json!({ "anyOf": [object] })
-    };
-    Schema::try_from(schema).expect("an object is a schema")
+    let actions = vec![
+        variant(
+            "navigate",
+            &[
+                ("destination", id.clone()),
+                ("transition", transition.clone()),
+            ],
+            &["destination"],
+        ),
+        variant(
+            "open_overlay",
+            &[
+                ("overlay", id.clone()),
+                ("position", json!({ "oneOf": positions })),
+                ("close_on_click_outside", json!({ "type": "boolean" })),
+                ("background", json!({ "type": "string" })),
+                ("transition", transition.clone()),
+            ],
+            &["overlay"],
+        ),
+        variant(
+            "swap_overlay",
+            &[("overlay", id.clone()), ("transition", transition.clone())],
+            &["overlay"],
+        ),
+        variant(
+            "scroll_to",
+            &[("layer", id.clone()), ("transition", transition.clone())],
+            &["layer"],
+        ),
+        variant(
+            "open_link",
+            &[("url", json!({ "type": "string" }))],
+            &["url"],
+        ),
+        variant(
+            "set_variable",
+            &[("variable", id.clone()), ("value", value)],
+            &["variable", "value"],
+        ),
+        change_to(transition),
+    ];
+    let mut actions = actions;
+    actions.extend(plain(&["close_overlay", "back"]));
+    define(
+        generator,
+        "Action",
+        ACTION,
+        json!({ "type": "object", "oneOf": actions }),
+    )
 }
 
-const TRIGGER_TYPES: &[&str] = &[
-    "click",
-    "hover",
-    "press",
-    "drag",
-    "mouse_enter",
-    "mouse_leave",
-    "after_delay",
-    "key_press",
-];
-
-const ACTION_TYPES: &[&str] = &[
-    "navigate",
-    "open_overlay",
-    "swap_overlay",
-    "close_overlay",
-    "back",
-    "scroll_to",
-    "open_link",
-    "set_variable",
-    "change_to",
-];
-
-fn optional_trigger_schema(_: &mut SchemaGenerator) -> Schema {
-    tagged(TRIGGER, TRIGGER_TYPES, true)
+/// The change-to branch: a variant id and an optional transition.
+fn change_to(transition: Value) -> Value {
+    variant(
+        "change_to",
+        &[("variant", integer()), ("transition", transition)],
+        &["variant"],
+    )
 }
 
-fn action_schema(_: &mut SchemaGenerator) -> Schema {
-    tagged(ACTION, ACTION_TYPES, false)
+fn nullable(reference: Value) -> Schema {
+    Schema::try_from(json!({ "anyOf": [reference, { "type": "null" }] }))
+        .expect("an object is a schema")
 }
 
-fn optional_action_schema(_: &mut SchemaGenerator) -> Schema {
-    tagged(ACTION, ACTION_TYPES, true)
+fn optional_trigger_schema(generator: &mut SchemaGenerator) -> Schema {
+    nullable(trigger_ref(generator))
 }
 
-fn optional_transition_schema(_: &mut SchemaGenerator) -> Schema {
-    Schema::try_from(serde_json::json!({
-        "anyOf": [
-            { "type": "object", "description": TRANSITION, "additionalProperties": true },
-            { "type": "null" }
-        ]
-    }))
-    .expect("an object is a schema")
+fn action_schema(generator: &mut SchemaGenerator) -> Schema {
+    Schema::try_from(json!({ "allOf": [action_ref(generator)] })).expect("an object is a schema")
+}
+
+fn optional_action_schema(generator: &mut SchemaGenerator) -> Schema {
+    nullable(action_ref(generator))
+}
+
+fn optional_transition_schema(generator: &mut SchemaGenerator) -> Schema {
+    nullable(transition_ref(generator))
 }
 
 /// Checks that `action` on layer `source` points at things that exist and
