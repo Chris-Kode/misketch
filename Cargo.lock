@@ -2996,9 +2996,11 @@ dependencies = [
 name = "misketch"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "gpui-pre",
  "gpui-pre-platform",
  "misketch-core",
+ "unicode-segmentation",
 ]
 
 [[package]]
