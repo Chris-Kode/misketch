@@ -10,7 +10,6 @@ use crate::{
     assets::Assets,
     commands,
     components::{dialog, field, popover, text_input::TextInput},
-    menu_bar,
     theme::{Theme, metrics},
 };
 
@@ -30,8 +29,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("shift-tab", FocusPrevious, None),
     ]);
     commands::init(cx);
-    let host: Vec<_> = commands::host_commands().collect();
-    menu_bar::install(&host, cx);
+    crate::updates::Updates::init(cx);
 }
 
 /// Where the macOS traffic lights sit: panel padding from the left edge,

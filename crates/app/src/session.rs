@@ -148,6 +148,17 @@ impl Session {
         &self.renderer
     }
 
+    /// Copies the file at `path` into the project's assets and returns its
+    /// content hash, for `image.create`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the file cannot be read.
+    pub fn insert_asset(&self, path: &Path) -> std::io::Result<String> {
+        let project = self.project.lock().unwrap_or_else(PoisonError::into_inner);
+        project.assets().insert_file(path)
+    }
+
     /// Why the last save failed, if it did, as a message for the person.
     pub fn save_error(&self) -> Option<&str> {
         self.save_error.as_deref()

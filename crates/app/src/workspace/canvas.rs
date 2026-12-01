@@ -8,7 +8,7 @@ use std::{collections::HashMap, rc::Rc};
 
 use gpui::{
     App, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, PinchEvent,
-    Pixels, Point, ScrollEvent, SharedString, Window, canvas, div, prelude::*,
+    Pixels, ScrollEvent, SharedString, Window, canvas, div, prelude::*,
 };
 
 use crate::{
@@ -63,22 +63,6 @@ impl CanvasView {
             glides: HashMap::new(),
             following: None,
         }
-    }
-
-    /// The current viewport.
-    pub fn viewport(&self) -> Viewport {
-        self.viewport
-    }
-
-    /// Zooms to `zoom` around the region's center (zoom commands).
-    pub fn zoom_to(&mut self, zoom: f32, cx: &mut Context<Self>) {
-        let center = Point::new(self.bounds.size.width / 2., self.bounds.size.height / 2.);
-        self.set_viewport(self.viewport.zoomed_at(zoom, center), cx);
-    }
-
-    /// Returns to 100% with the document origin at the region's corner.
-    pub fn reset_view(&mut self, cx: &mut Context<Self>) {
-        self.set_viewport(Viewport::default(), cx);
     }
 
     /// Shows other actors. Cursors that moved glide to their new position.

@@ -26,6 +26,7 @@ mod session;
 mod start_screen;
 mod theme;
 mod toolbar;
+mod updates;
 mod window_state;
 mod workspace;
 
