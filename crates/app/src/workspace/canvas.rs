@@ -46,8 +46,8 @@ use crate::{
         tiles::TileLayer,
         titles::FrameTitles,
         tools::{
-            self, GuideTool, HandTool, Pointer, Requests, TextEditing, Tool, ToolContext, ToolView,
-            VectorEditing,
+            self, EditedPaint, GradientTool, GuideTool, HandTool, Pointer, Requests, TextEditing,
+            Tool, ToolContext, ToolView, VectorEditing,
         },
         viewport::{Projection, View, ViewMotion},
     },
@@ -113,6 +113,10 @@ pub struct CanvasView {
     hand: Option<HandTool>,
     /// A guide being dragged out of a ruler or moved.
     guide: Option<GuideTool>,
+    /// A gradient handle being dragged.
+    gradient: Option<GradientTool>,
+    /// The fill whose paint popover is open in the inspector.
+    edited_paint: Option<EditedPaint>,
     space_held: bool,
     pointer: Option<Pointer>,
     move_pending: bool,
@@ -189,6 +193,8 @@ impl CanvasView {
             vector: None,
             hand: None,
             guide: None,
+            gradient: None,
+            edited_paint: None,
             space_held: false,
             pointer: None,
             move_pending: false,
@@ -381,6 +387,8 @@ impl CanvasView {
             hand
         } else if let Some(guide) = &mut self.guide {
             guide
+        } else if let Some(gradient) = &mut self.gradient {
+            gradient
         } else if let Some(editing) = &mut self.editing {
             editing
         } else if let Some(vector) = &mut self.vector {
@@ -397,6 +405,8 @@ impl CanvasView {
             hand
         } else if let Some(guide) = &self.guide {
             guide
+        } else if let Some(gradient) = &self.gradient {
+            gradient
         } else if let Some(editing) = &self.editing {
             editing
         } else if let Some(vector) = &self.vector {
@@ -515,6 +525,11 @@ impl CanvasView {
         if event.button != MouseButton::Left {
             return;
         }
+        if let Some(mut gradient) = self.grab_gradient(event.position, cx) {
+            self.with_tool(cx, |_, tcx| gradient.press(&pointer, tcx));
+            self.gradient = Some(gradient);
+            return;
+        }
         if let Some(mut guide) = self.grab_guide(event.position, cx) {
             self.with_tool(cx, |_, tcx| guide.press(&pointer, tcx));
             self.guide = Some(guide);
@@ -558,6 +573,13 @@ impl CanvasView {
             self.with_tool(cx, |_, tcx| {
                 hand.moved(&pointer, tcx);
                 hand.release(&pointer, tcx);
+            });
+            return;
+        }
+        if let Some(mut gradient) = self.gradient.take() {
+            self.with_tool(cx, |_, tcx| {
+                gradient.moved(&pointer, tcx);
+                gradient.release(&pointer, tcx);
             });
             return;
         }
@@ -988,6 +1010,11 @@ impl CanvasView {
             overlay.hover.push(bounds.corners());
         }
         self.current_tool().overlay(&mut overlay, &view);
+        if overlay.vector.is_none()
+            && let Some(paint) = self.edited_paint
+        {
+            overlay.vector = tools::gradient::marks(document, paint);
+        }
         overlay
     }
 
@@ -1047,7 +1074,10 @@ impl CanvasView {
     }
 
     fn is_busy(&self) -> bool {
-        self.hand.is_some() || self.guide.is_some() || self.current_tool().is_busy()
+        self.hand.is_some()
+            || self.guide.is_some()
+            || self.gradient.is_some()
+            || self.current_tool().is_busy()
     }
 }
 
@@ -1385,6 +1415,37 @@ impl CanvasView {
             start: characters(range.start),
             end: characters(range.end),
         })
+    }
+
+    /// Shows the gradient handles of `paint` (a layer and the index of one
+    /// of its fills) while its paint popover is open in the inspector, or
+    /// hides them with `None`. Fills that are not gradients show nothing.
+    pub fn set_edited_paint(&mut self, paint: Option<EditedPaint>, cx: &mut Context<Self>) {
+        if self.edited_paint != paint {
+            self.edited_paint = paint;
+            cx.notify();
+        }
+    }
+
+    /// Opens the popover of comment thread `id` at its pin (from the
+    /// comments list). The view does not move.
+    #[allow(dead_code, reason = "the workspace's comments list calls it")]
+    pub fn open_comment_thread(
+        &mut self,
+        id: CommentId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_comment(CommentTarget::Thread(id), window, cx);
+    }
+
+    /// The gradient handle a press at `position` grabs, if a gradient's
+    /// handles are showing.
+    fn grab_gradient(&self, position: ScreenPoint<Pixels>, cx: &App) -> Option<GradientTool> {
+        let paint = self.edited_paint?;
+        let document = self.session.read(cx).editor().document();
+        let handle = tools::gradient::handle_at(document, paint, &self.projection(), position)?;
+        Some(GradientTool::new(paint, handle))
     }
 
     /// Your view options (rulers, grids, pixel grid, …).
