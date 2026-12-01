@@ -434,15 +434,25 @@ impl Node {
     }
 
     /// The node's rotation in degrees. Positive is counterclockwise on screen.
+    ///
+    /// A mirrored node is read as rotated and then flipped horizontally
+    /// within its own box, as Figma reports it: flipping an unrotated layer
+    /// either way leaves its rotation at 0 (a vertical flip reads as 180),
+    /// and flipping a layer rotated by 30 shows -30.
     pub fn rotation(&self) -> f64 {
-        let [a, b, ..] = self.transform.as_coeffs();
+        let [mut a, mut b, c, d, ..] = self.transform.as_coeffs();
+        if a * d - b * c < 0.0 {
+            // Undo the horizontal flip: negate the image of the x axis.
+            (a, b) = (-a, -b);
+        }
         let degrees = -b.atan2(a).to_degrees();
         // Avoid reporting -0.0 for unrotated nodes.
         if degrees == 0.0 { 0.0 } else { degrees }
     }
 
     /// Rotates the node to `degrees` (positive is counterclockwise on screen)
-    /// around the center of its box, which stays where it is.
+    /// around the center of its box, which stays where it is. A mirrored
+    /// node stays mirrored; `degrees` is read as [`Node::rotation`] reports.
     pub fn set_rotation(&mut self, degrees: f64) {
         let center = Point::new(self.size.width / 2.0, self.size.height / 2.0);
         let center_in_parent = self.transform * center;

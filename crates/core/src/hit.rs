@@ -5,11 +5,11 @@
 //! fully enclosed by a marquee) belong to the editor, which gets enough
 //! information here to apply them.
 
-use kurbo::{Line, ParamCurve, ParamCurveNearest, Point, Rect, Shape};
+use kurbo::{Line, ParamCurve, Point, Rect};
 
 use crate::page_index::{Located, Placed, Role};
-use crate::shape::{OutlinePath, is_closed, side_weight_ring};
-use crate::{Document, NodeId, NodeKind, StrokeAlign, derived};
+use crate::shape::OutlinePath;
+use crate::{Document, NodeId, NodeKind, derived};
 
 /// A node under a point, from [`Document::hit_test`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -181,46 +181,13 @@ fn part_at(located: Located, point: Point, tolerance: f64) -> Option<HitPart> {
 /// Whether `local` is on the node's stroke, widened by `tolerance` (both in
 /// local units).
 fn on_stroke(placed: &Placed, local: Point, tolerance: f64) -> bool {
-    let node = &placed.node;
-    if let Some((outer, inner)) = side_weight_ring(node) {
-        return contains(outer.inflate(tolerance, tolerance), local)
-            && !contains(inner.inset(tolerance), local);
-    }
-    let weight = node.stroke.weight;
-    if weight <= 0.0 {
-        return false;
-    }
-    placed.geometry.outline.paths.iter().any(|path| {
-        let closed = node.kind != NodeKind::Line && is_closed(&path.path);
-        let align = if closed {
-            node.stroke.align
-        } else {
-            StrokeAlign::Center
-        };
-        let reach = match align {
-            StrokeAlign::Center => weight / 2.0,
-            StrokeAlign::Inside | StrokeAlign::Outside => weight,
-        } + tolerance;
-        let Some(distance) = distance_within(path, local, reach) else {
-            return false;
-        };
-        match align {
-            StrokeAlign::Center => true,
-            StrokeAlign::Inside => distance <= tolerance || path.covers(local),
-            StrokeAlign::Outside => distance <= tolerance || !path.covers(local),
-        }
-    })
-}
-
-/// The distance from `point` to the nearest segment of `path`, if it is at
-/// most `reach`.
-fn distance_within(path: &OutlinePath, point: Point, reach: f64) -> Option<f64> {
-    path.path
-        .segments()
-        .filter(|segment| contains(segment.bounding_box().inflate(reach, reach), point))
-        .map(|segment| segment.nearest(point, 1e-6).distance_sq.sqrt())
-        .filter(|distance| *distance <= reach)
-        .reduce(f64::min)
+    let fill = &placed.geometry.fill;
+    placed
+        .geometry
+        .stroke
+        .contains(&placed.node, local, tolerance, || {
+            fill.paths.iter().any(|path| path.covers(local))
+        })
 }
 
 /// Whether the node's outline, or the region it encloses, overlaps `rect`

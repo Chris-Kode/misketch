@@ -213,10 +213,13 @@ fn place(
     earlier: Option<&Arc<Placed>>,
 ) -> Option<Arc<Placed>> {
     let same_node = earlier.filter(|earlier| Arc::ptr_eq(&earlier.node, node));
-    // A boolean group's geometry also depends on its children, which the
-    // cache checks; anything else is unchanged when its node is.
+    // A boolean group's geometry also depends on its children and text on
+    // the fonts, which the cache checks; anything else is unchanged when its
+    // node is.
     let geometry = match same_node {
-        Some(earlier) if node.kind != NodeKind::Boolean => earlier.geometry.clone(),
+        Some(earlier) if !matches!(node.kind, NodeKind::Boolean | NodeKind::Text) => {
+            earlier.geometry.clone()
+        }
         _ => derived::geometry(document, node.id())?,
     };
     let child_role = if node.kind == NodeKind::Boolean || role != Role::Layer {
