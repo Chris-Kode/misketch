@@ -17,7 +17,8 @@ use crate::geometry::{StrokeClip, max_scale, to_skia_fill_rule, to_skia_path, to
 use crate::images::ImageCache;
 use crate::paint::{Placement, plus_darker, skia_blend, skia_color, source};
 use crate::scene::{
-    Entry, Scene, Shape, blur_extent, blur_sigma, drawing_order, draws_children, effect_reach,
+    Entry, Region, Scene, Shape, blur_extent, blur_sigma, drawing_order, draws_children,
+    effect_reach,
 };
 
 /// Pixels being drawn: a pixmap placed at `origin` in device space.
@@ -308,7 +309,7 @@ impl Painter<'_> {
         let stroke_pieces = usize::from(shape.stroke.outline.is_some())
             + shape.stroke.lines.len()
             + shape.stroke.fills.len();
-        let primitives = visible(&node.fills) * usize::from(shape.path.is_some())
+        let primitives = visible(&node.fills) * usize::from(!shape.regions.is_empty())
             + visible(&node.strokes) * stroke_pieces;
         let single_primitive = !children && node.kind != NodeKind::Text && primitives <= 1;
         isolated_blend
@@ -376,38 +377,22 @@ impl Painter<'_> {
                 );
             }
             self.draw_color_glyphs(shape, to_device, surface, clip, opacity);
-        } else if let Some(path) = shape.path.as_ref().filter(|_| self.drawing()) {
-            let rule = to_skia_fill_rule(shape.fill_rule);
-            self.paint_with(
+        } else if self.drawing() {
+            self.fill_regions(
                 surface,
+                &shape.regions,
                 &node.fills,
                 placement,
                 opacity,
                 clip,
-                |pixmap, paint, mask| {
-                    pixmap.fill_path(path, paint, rule, transform, mask);
-                },
             );
         }
 
         if draws_children(node) {
-            let clip_path = shape.path.as_ref().filter(|_| node.clips_content);
-            match clip_path {
-                Some(path) => {
-                    let mask = clip_mask(
-                        surface,
-                        clip,
-                        path,
-                        to_skia_fill_rule(shape.fill_rule),
-                        transform,
-                        false,
-                    );
-                    if let Some(mask) = mask {
-                        self.draw_children(id, to_device, surface, Some(&mask));
-                    }
-                }
-                None if node.clips_content => {}
-                None => self.draw_children(id, to_device, surface, clip),
+            if !node.clips_content {
+                self.draw_children(id, to_device, surface, clip);
+            } else if let Some(mask) = shape_mask(surface, clip, &shape.regions, transform, false) {
+                self.draw_children(id, to_device, surface, Some(&mask));
             }
         }
 
@@ -433,11 +418,10 @@ impl Painter<'_> {
         let style = &node.stroke;
         if let (Some((width, kind)), Some(path)) = (geometry.outline, &shape.path) {
             let stroke = skia_stroke(style, width, true);
-            let rule = to_skia_fill_rule(shape.fill_rule);
             let limited = match kind {
                 StrokeClip::None => None,
-                StrokeClip::Inside => clip_mask(surface, clip, path, rule, transform, false),
-                StrokeClip::Outside => clip_mask(surface, clip, path, rule, transform, true),
+                StrokeClip::Inside => shape_mask(surface, clip, &shape.regions, transform, false),
+                StrokeClip::Outside => shape_mask(surface, clip, &shape.regions, transform, true),
             };
             let mask = if kind == StrokeClip::None {
                 clip
@@ -488,6 +472,64 @@ impl Painter<'_> {
                     );
                 },
             );
+        }
+    }
+
+    /// Fills a shape's area with a paint stack. A shape made of several
+    /// paths is filled through a mask of their union, so overlapping paths
+    /// are painted once.
+    fn fill_regions(
+        &self,
+        surface: &mut Surface,
+        regions: &[Region],
+        paints: &[misketch_core::Paint],
+        placement: Placement,
+        opacity: f64,
+        clip: Option<&Mask>,
+    ) {
+        let transform = to_skia_transform(placement.to_surface);
+        match regions {
+            [] => {}
+            [region] => {
+                let rule = to_skia_fill_rule(region.rule);
+                self.paint_with(
+                    surface,
+                    paints,
+                    placement,
+                    opacity,
+                    clip,
+                    |pixmap, paint, mask| {
+                        pixmap.fill_path(&region.path, paint, rule, transform, mask);
+                    },
+                );
+            }
+            regions => {
+                let Some(mask) = shape_mask(surface, clip, regions, transform, false) else {
+                    return;
+                };
+                let area = placement.area;
+                let Some(rect) = tiny_skia::Rect::from_xywh(
+                    area.x() as f32,
+                    area.y() as f32,
+                    area.width() as f32,
+                    area.height() as f32,
+                ) else {
+                    return;
+                };
+                // The area is in surface pixels: draw it untransformed.
+                self.paint_with(
+                    surface,
+                    paints,
+                    placement,
+                    opacity,
+                    Some(&mask),
+                    |pixmap, paint, mask| {
+                        let mut paint = paint.clone();
+                        paint.shader.transform(transform);
+                        pixmap.fill_rect(rect, &paint, Transform::identity(), mask);
+                    },
+                );
+            }
         }
     }
 
@@ -559,7 +601,7 @@ impl Painter<'_> {
             };
             let limited = paint_source.limit.as_ref().and_then(|limit| {
                 let path = to_skia_path(limit)?;
-                clip_mask(
+                path_mask(
                     surface,
                     clip,
                     &path,
@@ -689,11 +731,11 @@ impl Painter<'_> {
         let transform = to_skia_transform(surface.to_surface(to_device));
         let mut paint = tiny_skia::Paint::default();
         paint.set_color(tiny_skia::Color::WHITE);
-        if let Some(path) = &entry.shape.path {
+        for region in &entry.shape.regions {
             surface.pixmap.fill_path(
-                path,
+                &region.path,
                 &paint,
-                to_skia_fill_rule(entry.shape.fill_rule),
+                to_skia_fill_rule(region.rule),
                 transform,
                 None,
             );
@@ -810,8 +852,15 @@ impl Painter<'_> {
                 to_skia_transform(Affine::translate(offset) * layer.to_surface(to_device));
             let mut paint = tiny_skia::Paint::default();
             paint.set_color(tiny_skia::Color::WHITE);
-            let rule = to_skia_fill_rule(shape.fill_rule);
-            pixmap.fill_path(path, &paint, rule, transform, None);
+            for region in &shape.regions {
+                pixmap.fill_path(
+                    &region.path,
+                    &paint,
+                    to_skia_fill_rule(region.rule),
+                    transform,
+                    None,
+                );
+            }
             let stroke = tiny_skia::Stroke {
                 width: (spread.abs() * 2.0) as f32,
                 line_join: tiny_skia::LineJoin::Round,
@@ -888,16 +937,9 @@ impl Painter<'_> {
         gaussian_blur(backdrop.data_mut(), width, height, 4, sigma);
 
         let transform = to_skia_transform(surface.to_surface(to_device));
-        let inside = match &shape.path {
-            Some(path) => clip_mask(
-                surface,
-                clip,
-                path,
-                to_skia_fill_rule(shape.fill_rule),
-                transform,
-                false,
-            ),
-            None => {
+        let inside = match shape.regions.is_empty() {
+            false => shape_mask(surface, clip, &shape.regions, transform, false),
+            true => {
                 let Some(mut placed) = Pixmap::new(surface.pixmap.width(), surface.pixmap.height())
                 else {
                     return;
@@ -998,7 +1040,7 @@ fn dash_pattern(dashes: &[f64]) -> Option<tiny_skia::StrokeDash> {
 
 /// A mask the size of `surface` that is the inside (or outside, when
 /// `invert`) of `path`, further limited by `clip`.
-fn clip_mask(
+fn path_mask(
     surface: &Surface,
     clip: Option<&Mask>,
     path: &tiny_skia::Path,
@@ -1008,6 +1050,43 @@ fn clip_mask(
 ) -> Option<Mask> {
     let mut mask = Mask::new(surface.pixmap.width(), surface.pixmap.height())?;
     mask.fill_path(path, rule, true, transform);
+    limit_mask(&mut mask, clip, invert);
+    Some(mask)
+}
+
+/// A mask the size of `surface` that is the inside (or outside, when
+/// `invert`) of a shape's filled area, further limited by `clip`. `None`
+/// when the shape has no area.
+pub(crate) fn shape_mask(
+    surface: &Surface,
+    clip: Option<&Mask>,
+    regions: &[Region],
+    transform: Transform,
+    invert: bool,
+) -> Option<Mask> {
+    if regions.is_empty() {
+        return None;
+    }
+    let mut mask = Mask::new(surface.pixmap.width(), surface.pixmap.height())?;
+    fill_regions_mask(&mut mask, regions, transform);
+    limit_mask(&mut mask, clip, invert);
+    Some(mask)
+}
+
+/// Adds a shape's filled area to `mask`.
+pub(crate) fn fill_regions_mask(mask: &mut Mask, regions: &[Region], transform: Transform) {
+    for region in regions {
+        mask.fill_path(
+            &region.path,
+            to_skia_fill_rule(region.rule),
+            true,
+            transform,
+        );
+    }
+}
+
+/// Inverts `mask` when asked, then keeps only what `clip` lets through.
+fn limit_mask(mask: &mut Mask, clip: Option<&Mask>, invert: bool) {
     if invert {
         mask.invert();
     }
@@ -1016,7 +1095,6 @@ fn clip_mask(
             *value = mul_u8(*value, *limit);
         }
     }
-    Some(mask)
 }
 
 /// Composites a layer surface onto a surface with opacity, blend mode and

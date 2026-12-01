@@ -19,10 +19,12 @@ pub(crate) struct Shape {
     /// The outline that fills fill and strokes stroke. For text, every glyph
     /// run together.
     pub outline: BezPath,
-    /// The outline for the rasterizer; `None` when it encloses nothing.
+    /// The whole outline for the rasterizer, to stroke; `None` when it
+    /// encloses nothing.
     pub path: Option<tiny_skia::Path>,
-    /// Which regions of the outline are inside.
-    pub fill_rule: FillRule,
+    /// The filled area: the union of these paths, each filled with its own
+    /// rule.
+    pub regions: Vec<Region>,
     /// Text only: glyph runs with the span whose fills paint them.
     pub runs: Vec<Run>,
     /// Text only: glyphs with their own colors (emoji), drawn as images on
@@ -33,6 +35,27 @@ pub(crate) struct Shape {
     /// What the node paints itself (fills, strokes, markers), excluding
     /// children and effects. `None` when it paints nothing.
     pub ink: Option<Rect>,
+}
+
+/// One path of an outline with the rule that decides its inside.
+#[derive(Debug)]
+pub(crate) struct Region {
+    /// The path, in local coordinates.
+    pub outline: BezPath,
+    /// The path for the rasterizer.
+    pub path: tiny_skia::Path,
+    /// Which enclosed areas are inside.
+    pub rule: FillRule,
+}
+
+impl Region {
+    fn new(outline: BezPath, rule: FillRule) -> Option<Self> {
+        Some(Self {
+            path: to_skia_path(&outline)?,
+            outline,
+            rule,
+        })
+    }
 }
 
 /// Glyph outlines painted with one set of fills.
@@ -351,7 +374,7 @@ pub(crate) fn draws_children(node: &Node) -> bool {
 fn shape_of(document: &Document, id: NodeId, node: &Node) -> Shape {
     let mut runs = Vec::new();
     let mut color_glyphs = Vec::new();
-    let (outline, fill_rule) = if node.kind == NodeKind::Text {
+    let (outline, regions) = if node.kind == NodeKind::Text {
         let layout = text::layout(&node.text, node.size);
         color_glyphs = layout.color_glyphs.clone();
         let mut outline = BezPath::new();
@@ -363,18 +386,21 @@ fn shape_of(document: &Document, id: NodeId, node: &Node) -> Shape {
                 span: run.span,
             });
         }
-        (outline, FillRule::NonZero)
+        let regions = Region::new(outline.clone(), FillRule::NonZero)
+            .into_iter()
+            .collect();
+        (outline, regions)
     } else {
-        let outline = shape::outline(document, id);
-        let fill_rule = outline
-            .paths
-            .first()
-            .map_or(FillRule::NonZero, |path| path.fill_rule);
-        let mut merged = BezPath::new();
-        for path in outline.paths {
-            merged.extend(path.path);
+        let paths = shape::outline(document, id).paths;
+        let mut outline = BezPath::new();
+        for path in &paths {
+            outline.extend(path.path.iter());
         }
-        (merged, fill_rule)
+        let regions = paths
+            .into_iter()
+            .filter_map(|path| Region::new(path.path, path.fill_rule))
+            .collect();
+        (outline, regions)
     };
     let stroke = StrokeGeometry::of(node, &outline);
     let path = to_skia_path(&outline);
@@ -386,7 +412,7 @@ fn shape_of(document: &Document, id: NodeId, node: &Node) -> Shape {
     Shape {
         outline,
         path,
-        fill_rule,
+        regions,
         runs,
         color_glyphs,
         stroke,

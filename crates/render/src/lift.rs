@@ -19,8 +19,8 @@ use misketch_core::{BlendMode, Change, Document, NodeId, NodeKind, Op};
 use tiny_skia::{IntRect, Mask, Pixmap};
 
 use crate::canvas::{Snapshot, TILE_SIZE};
-use crate::draw::{Painter, Side, Split, Surface, over};
-use crate::geometry::{overlaps, to_skia_fill_rule, to_skia_transform};
+use crate::draw::{Painter, Side, Split, Surface, fill_regions_mask, over};
+use crate::geometry::{overlaps, to_skia_transform};
 use crate::images::ImageCache;
 use crate::render_region;
 use crate::scene::drawing_order;
@@ -320,18 +320,19 @@ impl Base {
             if !node.clips_content || node.kind == NodeKind::Page {
                 continue;
             }
-            let Some(path) = &entry.shape.path else {
+            if entry.shape.regions.is_empty() {
                 continue;
-            };
+            }
             let transform = to_skia_transform(page_to_device * document.world_transform(ancestor));
-            let rule = to_skia_fill_rule(entry.shape.fill_rule);
+            let mut region = Mask::new(TILE_SIZE, TILE_SIZE)?;
+            fill_regions_mask(&mut region, &entry.shape.regions, transform);
             match &mut mask {
-                Some(mask) => mask.intersect_path(path, rule, true, transform),
-                None => {
-                    let mut fresh = Mask::new(TILE_SIZE, TILE_SIZE)?;
-                    fresh.fill_path(path, rule, true, transform);
-                    mask = Some(fresh);
+                Some(mask) => {
+                    for (value, limit) in mask.data_mut().iter_mut().zip(region.data()) {
+                        *value = ((u16::from(*value) * u16::from(*limit) + 127) / 255) as u8;
+                    }
                 }
+                None => mask = Some(region),
             }
         }
         mask.filter(|mask| mask.data().iter().any(|coverage| *coverage != 255))
@@ -484,7 +485,7 @@ fn eligible(snapshot: &Snapshot, roots: &[NodeId], images: &ImageCache) -> bool 
                     || snapshot
                         .scene
                         .get(*id)
-                        .is_some_and(|entry| entry.shape.path.is_some())
+                        .is_some_and(|entry| !entry.shape.regions.is_empty())
             })
     });
     let masked = roots.iter().chain(&ancestors).any(|id| {
