@@ -10,8 +10,8 @@ use super::solver::{
 };
 use crate::touch::Origin;
 use crate::{
-    Constraint, Edit, Effect, LayoutGrid, LetterSpacing, LineHeight, Node, NodeId, NodeKind,
-    Sizing, TextAutoResize, TextStyle,
+    Constraint, Edit, LayoutGrid, LetterSpacing, LineHeight, Node, NodeId, NodeKind, Sizing,
+    TextAutoResize, TextStyle,
 };
 
 /// Who decided a node's new size.
@@ -353,15 +353,7 @@ fn scale_properties(node: &mut Node, factor: f64) {
         .iter_mut()
         .for_each(|radius| *radius *= factor);
     for effect in &mut node.effects {
-        match effect {
-            Effect::DropShadow(shadow) | Effect::InnerShadow(shadow) => {
-                shadow.x *= factor;
-                shadow.y *= factor;
-                shadow.blur *= factor;
-                shadow.spread *= factor;
-            }
-            Effect::LayerBlur(blur) | Effect::BackgroundBlur(blur) => blur.radius *= factor,
-        }
+        effect.scale(factor);
     }
     scale_text_style(&mut node.text.style, factor);
     for span in &mut node.text.spans {

@@ -42,6 +42,17 @@ The first launch of an unsigned build: right-click the app and choose Open, or a
 - [ ] Appearance › System follows the macOS setting while the app runs.
 - [ ] With Reduce Motion on (System Settings › Accessibility), nothing animates.
 
+## Prototypes and presenting
+
+- [ ] ⇧E switches the canvas and the inspector to Prototype mode together; dragging a frame's blue handle onto another frame makes a connection, and clicking a connection selects its source layer.
+- [ ] ⌥⌘↩ (and View › Present, and a flow's ▷ in the inspector or on its canvas badge) opens the presentation window as a separate, focused window; presenting again restarts it there.
+- [ ] Transitions (push, slide, dissolve, smart animate) play smoothly at 2x on a Retina display, at the durations set in the inspector.
+- [ ] Two-finger scrolling in a scrolling frame scrolls its content the natural way, with fixed layers staying put.
+- [ ] The pointer is a pointing hand over hotspots; clicking elsewhere flashes the hotspots once.
+- [ ] Back steps back (closing an overlay first); Restart starts over and shows edits made in the main window since.
+- [ ] An "open link" interaction opens the address in the default browser.
+- [ ] Esc or closing the window ends the presentation; with Reduce Motion on, transitions jump to their end.
+
 ## Claude
 
 - [ ] With Claude Code installed and signed in, launched from Finder or the Dock (not a terminal): asking from ⌘K or the thread starts a run; Claude's cursor, name tag and selection show on the canvas; History groups the run with Follow, Stop and Revert run; Esc twice stops it.

@@ -128,6 +128,7 @@ fn note_properties(
         && (fields.contains(&"property_values") || fields.contains(&"component"))
     {
         resolve.insert(id);
+        resolve.extend(edit.inheriting_instances(id));
     }
     if fields.contains(&"property_refs") {
         resolve.extend(edit.property_owner(id));

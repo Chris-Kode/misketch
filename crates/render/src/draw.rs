@@ -5,7 +5,7 @@
 use std::cell::Cell;
 use std::collections::HashSet;
 
-use kurbo::{Affine, Rect, Vec2};
+use kurbo::{Affine, Point, Rect, Vec2};
 use misketch_core::{
     BlendMode, Document, Effect, MaskKind, Node, NodeId, NodeKind, PaintKind, Shadow, StrokeCap,
     StrokeJoin,
@@ -13,6 +13,7 @@ use misketch_core::{
 use tiny_skia::{IntRect, Mask, MaskType, Pixmap, PixmapPaint, Transform};
 
 use crate::effects::gaussian_blur;
+use crate::filters::{self, add_noise, progressive_blur, ramp_radius, roughen};
 use crate::geometry::{max_scale, to_skia_fill_rule, to_skia_path, to_skia_transform};
 use crate::images::{ImageCache, LayerKey};
 use crate::paint::{Placement, plus_darker, skia_blend, skia_color, source};
@@ -104,6 +105,9 @@ pub(crate) struct Painter<'a> {
     pub zoom: f64,
     /// Draw only one side of lifted layers; `None` draws everything.
     split: Option<&'a Split>,
+    /// Whether layers with effects are kept for reuse (by other tiles of
+    /// the same snapshot); pointless for one-off renders.
+    shares_layers: bool,
     /// Whether drawing has reached the lifted layers.
     passed: Cell<bool>,
 }
@@ -146,11 +150,21 @@ impl<'a> Painter<'a> {
             images,
             zoom,
             split: None,
+            shares_layers: false,
             passed: Cell::new(false),
         }
     }
 
     /// The same painter drawing only one side of `split`.
+    /// The same painter keeping layers with effects for reuse by the other
+    /// tiles drawn from the same snapshot.
+    pub(crate) fn sharing_layers(self) -> Self {
+        Self {
+            shares_layers: true,
+            ..self
+        }
+    }
+
     pub(crate) fn split(self, split: &'a Split) -> Self {
         Self {
             split: Some(split),
@@ -281,7 +295,7 @@ impl Painter<'_> {
         };
         self.draw_content(id, node, entry, to_device, &mut layer, None, 1.0);
         self.apply_effects(node, &entry.shape, to_device, &mut layer);
-        self.draw_backdrop_blur(node, &entry.shape, to_device, &layer, surface, clip);
+        self.draw_backdrop_effects(node, &entry.shape, to_device, &layer, surface, clip);
         composite(
             surface,
             &layer.pixmap,
@@ -306,15 +320,11 @@ impl Painter<'_> {
     ) -> Option<std::sync::Arc<Pixmap>> {
         const LARGEST: u64 = 4096 * 1024;
         let effects = node.effects.iter().filter(|effect| effect.is_visible());
-        let worth_it = effects
-            .clone()
-            .any(|effect| !matches!(effect, Effect::BackgroundBlur(_)))
-            && !effects
-                .clone()
-                .any(|effect| matches!(effect, Effect::BackgroundBlur(_)))
+        let worth_it = effects.clone().any(|effect| !effect.reads_backdrop())
+            && !effects.clone().any(Effect::reads_backdrop)
             && (!draws_children(node) || self.document.children(id).is_empty())
             && u64::from(device_bounds.width()) * u64::from(device_bounds.height()) <= LARGEST;
-        if !worth_it {
+        if !worth_it || !self.shares_layers {
             return None;
         }
         let [a, b, c, d, e, f] = to_device.as_coeffs();
@@ -870,7 +880,13 @@ impl Painter<'_> {
             return;
         }
         let (width, height) = (layer.pixmap.width(), layer.pixmap.height());
-        let content = layer.pixmap.clone();
+        let to_local = layer.to_surface(to_device).inverse();
+        let mut content = layer.pixmap.clone();
+        for effect in &effects {
+            if let Effect::Texture(texture) = effect {
+                content = roughen(&content, texture, to_local);
+            }
+        }
         let content_alpha: Vec<u8> = content
             .data()
             .as_chunks::<4>()
@@ -907,6 +923,11 @@ impl Painter<'_> {
         }
         composite_pixmap(&mut result, &content, BlendMode::Normal);
         for effect in &effects {
+            if let Effect::Noise(noise) = effect {
+                add_noise(&mut result, &content_alpha, noise, to_local);
+            }
+        }
+        for effect in &effects {
             if let Effect::InnerShadow(shadow) = effect {
                 let mut alpha =
                     self.shadow_alpha(node, shape, to_device, layer, &content_alpha, shadow, true);
@@ -932,8 +953,27 @@ impl Painter<'_> {
         }
         for effect in &effects {
             if let Effect::LayerBlur(blur) = effect {
-                let sigma = blur_sigma(blur.radius) * scale;
-                gaussian_blur(result.data_mut(), width as usize, height as usize, 4, sigma);
+                let (width, height) = (width as usize, height as usize);
+                match &blur.progressive {
+                    None => gaussian_blur(
+                        result.data_mut(),
+                        width,
+                        height,
+                        4,
+                        blur_sigma(blur.radius) * scale,
+                    ),
+                    Some(_) => progressive_blur(
+                        result.data_mut(),
+                        width,
+                        height,
+                        4,
+                        blur_sigma(blur.largest_radius()) * scale,
+                        |x, y| {
+                            blur_sigma(ramp_radius(blur, node.size, to_local * Point::new(x, y)))
+                                * scale
+                        },
+                    ),
+                }
             }
         }
         layer.pixmap = result;
@@ -1010,9 +1050,10 @@ impl Painter<'_> {
         shifted
     }
 
-    /// Draws the blurred backdrop inside the layer's shape, beneath where the
-    /// layer will be composited.
-    fn draw_backdrop_blur(
+    /// Draws what the layer's backdrop effects (background blurs, glass)
+    /// make of what is beneath it, inside the layer's shape, before the
+    /// layer itself is composited on top.
+    fn draw_backdrop_effects(
         &self,
         node: &Node,
         shape: &Shape,
@@ -1021,36 +1062,18 @@ impl Painter<'_> {
         surface: &mut Surface,
         clip: Option<&Mask>,
     ) {
-        let radius = node
+        let effects: Vec<&Effect> = node
             .effects
             .iter()
-            .filter_map(|effect| match effect {
-                Effect::BackgroundBlur(blur) if blur.visible && blur.radius > 0.0 => {
-                    Some(blur.radius)
-                }
-                _ => None,
-            })
-            .fold(0.0, f64::max);
-        if radius <= 0.0 {
+            .filter(|effect| effect.is_visible() && effect.reads_backdrop())
+            .collect();
+        if effects.is_empty() {
             return;
         }
-        let sigma = blur_sigma(radius) * max_scale(to_device);
-        let pad = (blur_extent(radius) * max_scale(to_device)).ceil() as i32;
+        let scale = max_scale(to_device);
         let Some(region) = layer.rect().intersect(&surface.rect()) else {
             return;
         };
-        let Some(sample) = outset(region, pad).intersect(&surface.rect()) else {
-            return;
-        };
-        let Some(local) = surface.local_area(sample) else {
-            return;
-        };
-        let Some(mut backdrop) = surface.pixmap.clone_rect(local) else {
-            return;
-        };
-        let (width, height) = (backdrop.width() as usize, backdrop.height() as usize);
-        gaussian_blur(backdrop.data_mut(), width, height, 4, sigma);
-
         let transform = to_skia_transform(surface.to_surface(to_device));
         let inside = match shape.regions.is_empty() {
             false => shape_mask(surface, clip, &shape.regions, transform, false),
@@ -1077,25 +1100,94 @@ impl Painter<'_> {
         let Some(inside) = inside else {
             return;
         };
-        // Replace what is beneath by the blurred copy, in proportion to the
-        // shape's coverage.
-        let surface_width = surface.pixmap.width() as usize;
-        let coverage = inside.data();
-        let target = surface.pixmap.data_mut();
-        for row in 0..height {
-            for column in 0..width {
-                let at = (local.y() as usize + row) * surface_width + local.x() as usize + column;
-                let amount = coverage[at];
-                if amount == 0 {
-                    continue;
+        let surface_to_local = surface.to_surface(to_device).inverse();
+        for effect in effects {
+            let reach = match effect {
+                Effect::BackgroundBlur(blur) => blur_extent(blur.largest_radius()),
+                Effect::Glass(glass) => blur_extent(glass.frost) + glass.depth.max(0.0) * 2.0,
+                _ => 0.0,
+            };
+            let pad = (reach * scale).ceil() as i32 + 1;
+            let Some(sample) = outset(region, pad).intersect(&surface.rect()) else {
+                continue;
+            };
+            let Some(local) = surface.local_area(sample) else {
+                continue;
+            };
+            let Some(mut backdrop) = surface.pixmap.clone_rect(local) else {
+                continue;
+            };
+            let (width, height) = (backdrop.width() as usize, backdrop.height() as usize);
+            // Backdrop pixels to the layer's local coordinates.
+            let to_local =
+                surface_to_local * Affine::translate((f64::from(local.x()), f64::from(local.y())));
+            let surface_width = surface.pixmap.width() as usize;
+            let window = |plane: &[u8]| -> Vec<u8> {
+                (0..height)
+                    .flat_map(|row| {
+                        let start = (local.y() as usize + row) * surface_width + local.x() as usize;
+                        plane[start..start + width].iter().copied()
+                    })
+                    .collect()
+            };
+            match effect {
+                Effect::BackgroundBlur(blur) => match &blur.progressive {
+                    None => gaussian_blur(
+                        backdrop.data_mut(),
+                        width,
+                        height,
+                        4,
+                        blur_sigma(blur.radius) * scale,
+                    ),
+                    Some(_) => progressive_blur(
+                        backdrop.data_mut(),
+                        width,
+                        height,
+                        4,
+                        blur_sigma(blur.largest_radius()) * scale,
+                        |x, y| {
+                            blur_sigma(ramp_radius(blur, node.size, to_local * Point::new(x, y)))
+                                * scale
+                        },
+                    ),
+                },
+                Effect::Glass(glass) => {
+                    let angle = glass.light_angle.to_radians();
+                    let light = Vec2::new(angle.cos(), -angle.sin());
+                    let coverage = window(inside.data());
+                    let pixels = filters::glass(
+                        backdrop.data(),
+                        &coverage,
+                        width,
+                        height,
+                        glass,
+                        scale,
+                        light,
+                    );
+                    backdrop.data_mut().copy_from_slice(&pixels);
                 }
-                let from = (row * width + column) * 4;
-                for channel in 0..4 {
-                    let blurred = backdrop.data()[from + channel];
-                    let current = target[at * 4 + channel];
-                    let mixed = u16::from(mul_u8(blurred, amount))
-                        + u16::from(mul_u8(current, 255 - amount));
-                    target[at * 4 + channel] = mixed.min(255) as u8;
+                _ => {}
+            }
+            // Replace what is beneath by the result, in proportion to the
+            // shape's coverage.
+            let coverage = inside.data();
+            let target = surface.pixmap.data_mut();
+            for row in 0..height {
+                for column in 0..width {
+                    let at =
+                        (local.y() as usize + row) * surface_width + local.x() as usize + column;
+                    let amount = coverage[at];
+                    if amount == 0 {
+                        continue;
+                    }
+                    let from = (row * width + column) * 4;
+                    for channel in 0..4 {
+                        let made = backdrop.data()[from + channel];
+                        let current = target[at * 4 + channel];
+                        let mixed = u16::from(mul_u8(made, amount))
+                            + u16::from(mul_u8(current, 255 - amount));
+                        target[at * 4 + channel] = mixed.min(255) as u8;
+                    }
                 }
             }
         }
@@ -1222,7 +1314,29 @@ fn composite(
     blend: BlendMode,
     clip: Option<&Mask>,
 ) {
-    let (dx, dy) = (origin.0 - surface.origin.0, origin.1 - surface.origin.1);
+    let (mut dx, mut dy) = (origin.0 - surface.origin.0, origin.1 - surface.origin.1);
+    // The rasterizer paints one column or row too many when a pixmap is
+    // placed at a negative offset, so only the part on the surface is drawn.
+    let cropped;
+    let mut layer = layer;
+    if dx < 0 || dy < 0 {
+        let (left, top) = ((-dx).max(0), (-dy).max(0));
+        let Some(visible) = IntRect::from_xywh(
+            left,
+            top,
+            (layer.width() as i32 - left).max(0) as u32,
+            (layer.height() as i32 - top).max(0) as u32,
+        ) else {
+            return;
+        };
+        let Some(part) = layer.clone_rect(visible) else {
+            return;
+        };
+        cropped = part;
+        layer = &cropped;
+        dx = dx.max(0);
+        dy = dy.max(0);
+    }
     let opacity = opacity.clamp(0.0, 1.0) as f32;
     if blend == BlendMode::PlusDarker {
         let Some(mut placed) = Pixmap::new(surface.pixmap.width(), surface.pixmap.height()) else {

@@ -14,7 +14,7 @@ use misketch_core::{
     NodeKind, Paint, PaintKind, StrokeCap, StrokeJoin, StrokeStyle,
 };
 
-use crate::draw::{Painter, round_out};
+use crate::draw::{Painter, Surface, round_out};
 use crate::geometry::rect_path;
 use crate::paint::{Ramp, gradient_space, image_placement, ramp_position, skia_color};
 use crate::scene::{Entry, Region, blur_extent, blur_sigma, drawing_order, draws_children};
@@ -119,6 +119,10 @@ impl Writer<'_> {
             return;
         }
         let to_page = parent_to_page * node.transform;
+        if needs_raster(node) {
+            self.write_raster(out, id, parent_to_page);
+            return;
+        }
         let _ = write!(out, r#"<g transform="{}""#, matrix(node.transform));
         if node.opacity < 1.0 {
             let _ = write!(out, r#" opacity="{}""#, number(node.opacity));
@@ -139,6 +143,36 @@ impl Writer<'_> {
         out.push('>');
         self.write_content(out, id, node, entry, to_page);
         out.push_str("</g>");
+    }
+
+    /// The node drawn by the rasterizer, embedded as an image at twice the
+    /// export scale, for effects SVG cannot express.
+    fn write_raster(&mut self, out: &mut String, id: NodeId, parent_to_page: Affine) {
+        let painter = self.painter;
+        let Some(bounds) = painter.scene.page_bounds(painter.document, id) else {
+            return;
+        };
+        let scale = (painter.zoom * 2.0).clamp(1.0, 8.0);
+        let Some(rect) = round_out(bounds.scale_from_origin(scale)) else {
+            return;
+        };
+        let Some(mut surface) = Surface::new(rect) else {
+            return;
+        };
+        let raster = Painter::new(painter.document, painter.scene, painter.images, scale);
+        raster.draw_root(id, Affine::scale(scale), &mut surface);
+        let png = crate::Image::from_pixmap(surface.pixmap).to_png();
+        let placed = parent_to_page.inverse();
+        let _ = write!(
+            out,
+            r#"<image transform="{}" x="{}" y="{}" width="{}" height="{}" preserveAspectRatio="none" xlink:href="data:image/png;base64,{}"/>"#,
+            matrix(placed),
+            number(f64::from(rect.x()) / scale),
+            number(f64::from(rect.y()) / scale),
+            number(f64::from(rect.width()) / scale),
+            number(f64::from(rect.height()) / scale),
+            base64(&png)
+        );
     }
 
     fn write_content(
@@ -627,7 +661,13 @@ impl Writer<'_> {
         let effects: Vec<&Effect> = node
             .effects
             .iter()
-            .filter(|effect| effect.is_visible() && !matches!(effect, Effect::BackgroundBlur(_)))
+            .filter(|effect| {
+                effect.is_visible()
+                    && matches!(
+                        effect,
+                        Effect::DropShadow(_) | Effect::InnerShadow(_) | Effect::LayerBlur(_)
+                    )
+            })
             .collect();
         if effects.is_empty() {
             return None;
@@ -642,7 +682,8 @@ impl Writer<'_> {
                         + shadow.spread.abs()
                         + blur_extent(shadow.blur)
                 }
-                Effect::LayerBlur(blur) | Effect::BackgroundBlur(blur) => blur_extent(blur.radius),
+                Effect::LayerBlur(blur) => blur_extent(blur.radius),
+                _ => 0.0,
             })
             .fold(0.0, f64::max)
             + 2.0;
@@ -774,6 +815,19 @@ fn write_mark(out: &mut String, mark: &Mark, value: &str, opacity: f64) {
             }
         }
     }
+}
+
+/// Whether a node has effects SVG cannot express, so it is embedded as an
+/// image: noise, texture, glass and progressive layer blurs.
+fn needs_raster(node: &Node) -> bool {
+    node.effects
+        .iter()
+        .filter(|effect| effect.is_visible())
+        .any(|effect| match effect {
+            Effect::Noise(_) | Effect::Texture(_) | Effect::Glass(_) => true,
+            Effect::LayerBlur(blur) => blur.progressive.is_some(),
+            _ => false,
+        })
 }
 
 fn region_attributes(region: Rect) -> String {

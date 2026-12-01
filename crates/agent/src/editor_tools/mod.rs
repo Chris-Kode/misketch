@@ -42,7 +42,13 @@ const FEATURED: &[&str] = &[
     "variable.list",
     "component.create",
     "instance.create",
-    "style.apply",
+    // Prototyping: connect screens, then click through and look.
+    "prototype.connect",
+    "interaction.add",
+    "flow.add",
+    "prototype.play",
+    "prototype.click",
+    "prototype.screenshot",
     // Answering where a person asked: an @mention in a comment.
     "comment.reply",
 ];
@@ -336,7 +342,7 @@ impl<A: EditorAccess> ToolHost for EditorTools<A> {
             "Runs any misketch commands in order in one call and returns each result; stops at the first failure \
              (earlier commands stay applied). Use it for several edits at once and for every command without a tool \
              of its own (alignment, auto layout, effects, pages, undo, …). Each step is {\"command\": id such as \
-             \"auto_layout.add\", \"arguments\": {...}}; call describe_commands for ids and arguments.",
+             \"auto_layout.add\", \"arguments\": {...}}; call describe_commands for ids, and for the arguments of a command before you first use it.",
             json!({
                 "type": "object",
                 "properties": {

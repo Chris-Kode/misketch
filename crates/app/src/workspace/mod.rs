@@ -36,7 +36,7 @@ use self::{
     comments::{CommentsEvent, CommentsList},
     find::{FindBar, FindEvent},
     history::HistoryPanel,
-    inspector::{InspectorEvent, InspectorPanel},
+    inspector::{InspectorEvent, InspectorMode, InspectorPanel},
     layers::LayersPanel,
     thread::{ThreadEvent, ThreadPanel},
 };
@@ -282,8 +282,44 @@ impl Workspace {
                     crate::presentation::Start::Screen(flow_start),
                     cx,
                 ),
-                // The canvas follows prototype mode once it can draw it.
-                InspectorEvent::ModeChanged(_) => {}
+                // The canvas shows connections in Prototype mode.
+                InspectorEvent::ModeChanged(mode) => paint_canvas.update(cx, |canvas, cx| {
+                    canvas.set_prototype_mode(mode == InspectorMode::Prototype, cx)
+                }),
+            },
+        )
+        .detach();
+
+        // The canvas's prototype mode (shift-E), its connections and flow
+        // badges drive the inspector and the presentation window.
+        cx.subscribe_in(
+            &canvas,
+            window,
+            |this, _, event: &canvas::PrototypeEvent, window, cx| match *event {
+                canvas::PrototypeEvent::ModeChanged(on) => {
+                    let mode = if on {
+                        InspectorMode::Prototype
+                    } else {
+                        InspectorMode::Design
+                    };
+                    this.inspector
+                        .update(cx, |inspector, cx| inspector.set_mode(mode, window, cx));
+                }
+                // The inspector lists the source layer's interactions; opening
+                // the selected one's popover waits for an inspector API.
+                canvas::PrototypeEvent::ConnectionSelected(Some(connection)) => {
+                    this.inspector.update(cx, |inspector, cx| {
+                        inspector.set_mode(InspectorMode::Prototype, window, cx)
+                    });
+                    let layers = serde_json::json!({ "layers": [connection.source] });
+                    this.run_editor_command("selection.set", layers, cx);
+                }
+                canvas::PrototypeEvent::ConnectionSelected(None) => {}
+                canvas::PrototypeEvent::PresentFlow(frame) => crate::presentation::present(
+                    &this.session,
+                    crate::presentation::Start::Screen(frame),
+                    cx,
+                ),
             },
         )
         .detach();

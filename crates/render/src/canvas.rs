@@ -762,7 +762,8 @@ impl Shared {
 
     fn draw(&self, snapshot: &Snapshot, key: TileKey) -> Image {
         let scale = key.scale();
-        let painter = Painter::new(&snapshot.document, &snapshot.scene, &self.images, scale);
+        let painter =
+            Painter::new(&snapshot.document, &snapshot.scene, &self.images, scale).sharing_layers();
         let offset = Vec2::new(f64::from(key.x), f64::from(key.y)) * f64::from(TILE_SIZE);
         let page_to_device = Affine::translate(-offset) * Affine::scale(scale);
         let rect = IntRect::from_xywh(0, 0, TILE_SIZE, TILE_SIZE).expect("tile size is valid");
