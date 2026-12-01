@@ -3,7 +3,9 @@
 //! project. It adds a few frames with shapes, text and an auto layout row,
 //! and `<layers>` small rectangles in a grid to load the canvas. With
 //! `MISKETCH_CANVAS_AGENT` set, a stand-in agent also joins and wanders
-//! over the page, reading and selecting layers, to show presence.
+//! over the page, reading and selecting layers, to show presence; with
+//! `MISKETCH_CANVAS_VIEW=rulers,layout_grids,outlines` (any of the view
+//! options), those start shown.
 
 use gpui::{App, Entity};
 use serde_json::{Value, json};
@@ -85,11 +87,40 @@ pub fn populate(session: &Entity<Session>, cx: &mut App) {
         .collect();
     layers.extend(grid);
     session.update(cx, |session, cx| {
-        if let Err(error) = session.run_json("layer.create", json!({ "layers": layers }), cx) {
-            eprintln!("misketch: demo document failed: {error}");
+        match session.run_json("layer.create", json!({ "layers": layers }), cx) {
+            Ok(created) => {
+                let board = created["keys"]["Board"].clone();
+                let card = created["keys"]["Card"].clone();
+                let _ = session.run_json(
+                    "layout_grid.add",
+                    json!({ "layers": [board], "grid": {
+                        "type": "columns", "count": 4, "gutter": 16, "margin": 24,
+                        "color": "#FF00001A" } }),
+                    cx,
+                );
+                let _ = session.run_json(
+                    "layout_grid.add",
+                    json!({ "layers": [card], "grid": {
+                        "type": "grid", "size": 8, "color": "#1F5EFF1A" } }),
+                    cx,
+                );
+            }
+            Err(error) => eprintln!("misketch: demo document failed: {error}"),
         }
         let _ = session.run_json("selection.clear", Value::Null, cx);
         let _ = session.run_json("view.zoom_to_fit", Value::Null, cx);
+        if std::env::var_os("MISKETCH_CANVAS_VIEW").is_some() {
+            for option in std::env::var("MISKETCH_CANVAS_VIEW")
+                .unwrap_or_default()
+                .split(',')
+            {
+                let _ = session.run_json(
+                    "view.set_option",
+                    json!({ "option": option, "enabled": true }),
+                    cx,
+                );
+            }
+        }
     });
     if std::env::var_os("MISKETCH_CANVAS_AGENT").is_some() {
         wander(session.read(cx).remote());

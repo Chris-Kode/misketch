@@ -34,6 +34,15 @@ const FEATURED: &[&str] = &[
     "layer.set",
     "layer.delete",
     "text.set_characters",
+    // What the file already has, so Claude reuses it as a designer would.
+    "component.list",
+    "style.list",
+    "variable.list",
+    "component.create",
+    "instance.create",
+    "style.apply",
+    // Answering where a person asked: an @mention in a comment.
+    "comment.reply",
 ];
 
 /// A batch that names or creates more layers than this travels once to the
@@ -250,13 +259,29 @@ impl<A: EditorAccess> EditorTools<A> {
             .map(|ids| ids.iter().filter_map(Value::as_str).collect())
             .unwrap_or_default();
         if ids.is_empty() {
-            let lines: Vec<String> = self
+            // Grouped by category so families (auto layout, components,
+            // styles, variables) read as one block.
+            let mut groups: Vec<(String, Vec<String>)> = Vec::new();
+            for info in self
                 .catalog()
                 .iter()
                 .filter(|info| info.kind != CommandKind::Host)
-                .map(|info| format!("{}: {}", info.id, first_sentence(info.description)))
+            {
+                let category = serde_json::to_value(info.category)
+                    .ok()
+                    .and_then(|value| value.as_str().map(str::to_owned))
+                    .unwrap_or_default();
+                let line = format!("{}: {}", info.id, first_sentence(info.description));
+                match groups.iter_mut().find(|(name, _)| *name == category) {
+                    Some((_, lines)) => lines.push(line),
+                    None => groups.push((category, vec![line])),
+                }
+            }
+            let text: Vec<String> = groups
+                .into_iter()
+                .map(|(category, lines)| format!("[{category}]\n{}", lines.join("\n")))
                 .collect();
-            return ToolOutput::text(lines.join("\n"));
+            return ToolOutput::text(text.join("\n\n"));
         }
         let mut described = serde_json::Map::new();
         for id in ids {

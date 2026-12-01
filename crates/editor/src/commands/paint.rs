@@ -1,23 +1,25 @@
 //! Fill and stroke paint lists, and stroke settings.
 
-use misketch_core::{Node, Paint};
+use misketch_core::{ImageFilters, ImagePaint, ImageScaleMode, Node, Paint, PaintKind};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
 use super::shared::{set_properties, update_targets};
 use crate::properties::{PaintInput, Properties, StrokeArgs};
 use crate::registry::Registry;
-use crate::{Category, Command, CommandError, CommandKind, Context, Targets};
+use crate::{Category, Command, CommandError, CommandKind, Context, HostAction, Targets};
 
 pub(super) fn register(registry: &mut Registry) {
     registry.add::<FillSet>();
     registry.add::<FillAdd>();
     registry.add::<FillRemove>();
     registry.add::<FillMove>();
+    registry.add::<FillSetImage>();
     registry.add::<FillSetVisible>();
     registry.add::<StrokeSet>();
     registry.add::<StrokeAdd>();
     registry.add::<StrokeRemove>();
+    registry.add::<StrokeMove>();
     registry.add::<StrokeSetStyle>();
 }
 
@@ -165,11 +167,77 @@ impl Command for FillMove {
 
     fn run(self, context: &mut Context) -> Result<(), CommandError> {
         edit_paints(context, &self.layers, PaintList::Fills, |fills| {
-            if self.from < fills.len() {
-                let paint = fills.remove(self.from);
-                fills.insert(self.to.min(fills.len()), paint);
-            }
+            move_paint(fills, self.from, self.to);
         })
+    }
+}
+
+/// Moves the paint at `from` to `to`, if there is one at `from`.
+fn move_paint(paints: &mut Vec<Paint>, from: usize, to: usize) {
+    if from < paints.len() {
+        let paint = paints.remove(from);
+        paints.insert(to.min(paints.len()), paint);
+    }
+}
+
+/// Fills layers with an image.
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
+pub struct FillSetImage {
+    /// Layers to fill. Omit to use the selection.
+    #[serde(default)]
+    pub layers: Targets,
+    /// The fill to replace, 0 being the bottom (one past the last adds
+    /// one). Omit to replace all fills with the image.
+    pub index: Option<usize>,
+    /// The content hash of an image in the project's assets. Omit to ask
+    /// the person to pick a file.
+    pub asset: Option<String>,
+    /// How the image fills the box: `fill` (cover, default), `fit`, `crop`
+    /// or `tile`.
+    pub mode: Option<ImageScaleMode>,
+}
+
+impl Command for FillSetImage {
+    type Output = ();
+    const ID: &'static str = "fill.set_image";
+    const LABEL: &'static str = "Set image fill";
+    const DESCRIPTION: &'static str = "Fills layers with an image from the project's assets (replacing one fill, or all of them). Without `asset`, the person is asked to pick an image file. Returns nothing.";
+    const CATEGORY: Category = Category::Style;
+    const KIND: CommandKind = CommandKind::Edit;
+    const NEEDS_SELECTION: bool = true;
+
+    fn run(self, context: &mut Context) -> Result<(), CommandError> {
+        let layers = context.targets(&self.layers)?;
+        let Some(asset) = self.asset else {
+            context.host(HostAction::PickImageFill {
+                layers,
+                index: self.index,
+            });
+            return Ok(());
+        };
+        if context.assets().get(&asset).is_none() {
+            return Err(CommandError::failed(format!(
+                "There is no asset {asset}. Add the image with image.import first."
+            )));
+        }
+        let paint = Paint::from(PaintKind::Image(ImagePaint {
+            asset,
+            mode: self.mode.unwrap_or_default(),
+            transform: None,
+            scale: 1.0,
+            quarter_turns: 0,
+            filters: ImageFilters::default(),
+        }));
+        edit_paints(
+            context,
+            &Targets::layers(layers),
+            PaintList::Fills,
+            |fills| match self.index {
+                Some(index) if index < fills.len() => fills[index] = paint.clone(),
+                Some(_) => fills.push(paint.clone()),
+                None => *fills = vec![paint.clone()],
+            },
+        )
     }
 }
 
@@ -291,6 +359,35 @@ impl Command for StrokeRemove {
     fn run(self, context: &mut Context) -> Result<(), CommandError> {
         edit_paints(context, &self.layers, PaintList::Strokes, |strokes| {
             remove_at(strokes, self.index);
+        })
+    }
+}
+
+/// Reorders stroke paints.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+pub struct StrokeMove {
+    /// Layers to change. Omit to use the selection.
+    #[serde(default)]
+    pub layers: Targets,
+    /// Current position of the stroke paint, 0 being the bottom.
+    pub from: usize,
+    /// New position of the stroke paint, 0 being the bottom.
+    pub to: usize,
+}
+
+impl Command for StrokeMove {
+    type Output = ();
+    const ID: &'static str = "stroke.move";
+    const LABEL: &'static str = "Reorder strokes";
+    const DESCRIPTION: &'static str =
+        "Moves one stroke paint to another position in the stroke list of layers. Returns nothing.";
+    const CATEGORY: Category = Category::Style;
+    const KIND: CommandKind = CommandKind::Edit;
+    const NEEDS_SELECTION: bool = true;
+
+    fn run(self, context: &mut Context) -> Result<(), CommandError> {
+        edit_paints(context, &self.layers, PaintList::Strokes, |strokes| {
+            move_paint(strokes, self.from, self.to);
         })
     }
 }

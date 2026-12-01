@@ -13,7 +13,7 @@ use crate::{
     command_bar::CommandBar,
     components::{
         Button, ButtonKind, CheckState, Checkbox, Dialog, EmptyState, Field, IconButton, Menu,
-        MenuSlot, PanelSection, Row, ScrollArea, Select, Splitter, Swatch, TextInput,
+        MenuSlot, PanelSection, Row, ScrollArea, Select, Splitter, Swatch, TextArea, TextInput,
         TreeExpansion, VirtualList, field::FieldLabel, tooltip::Tooltip,
     },
     icons::Icon,
@@ -43,6 +43,7 @@ struct Gallery {
     focus_handle: FocusHandle,
     fields: Vec<Entity<Field>>,
     rename: Entity<TextInput>,
+    message: Entity<TextArea>,
     select: Entity<Select>,
     menu: Entity<Menu>,
     tooltip: gpui::AnyView,
@@ -58,6 +59,7 @@ struct Gallery {
     scroll: ScrollHandle,
     glide: CursorGlide,
     stage_origin: gpui::Point<gpui::Pixels>,
+    inspector: Entity<crate::inspector::gallery::InspectorGallery>,
 }
 
 impl Gallery {
@@ -89,6 +91,16 @@ impl Gallery {
             input.set_text("Header frame", cx);
             input
         });
+        let message = cx.new(|cx| {
+            let mut area = TextArea::new(window, cx);
+            area.set_placeholder("Ask Claude");
+            area.set_max_lines(4);
+            area.set_text(
+                "Make the header 64px tall.\nKeep the logo where it is, and use the existing Brand / Primary style for the button.",
+                cx,
+            );
+            area
+        });
         let select = cx.new(|cx| Select::new(["Fixed", "Hug", "Fill"], Some(1), cx));
         let menu = Self::sample_menu(window, cx);
         let tooltip = Tooltip::builder("Frame", Some("f".into()))(window, cx);
@@ -106,6 +118,7 @@ impl Gallery {
             focus_handle,
             fields,
             rename,
+            message,
             select,
             menu,
             tooltip,
@@ -121,6 +134,7 @@ impl Gallery {
             scroll: ScrollHandle::new(),
             glide: CursorGlide::at(point(px(130.), px(96.))),
             stage_origin: point(px(0.), px(0.)),
+            inspector: cx.new(|cx| crate::inspector::gallery::InspectorGallery::new(window, cx)),
         }
     }
 
@@ -708,6 +722,19 @@ impl Render for Gallery {
             .child(stage(metrics::SPACE_7 * 4.).child(self.dialog.clone()))
             .child(self.command_bar.clone());
 
+        let text_area = block("text area · enter sends, shift-enter adds a line", cx).child(
+            div()
+                .px(metrics::SPACE_2)
+                .py(metrics::SPACE_1)
+                .rounded(radius::R2)
+                .bg(colors.surface_raised)
+                .border_1()
+                .border_color(colors.rule)
+                .type_style(TypeStyle::Body)
+                .text_color(colors.text)
+                .child(self.message.clone()),
+        );
+
         let column = |width: gpui::Pixels| {
             div()
                 .flex()
@@ -760,7 +787,12 @@ impl Render for Gallery {
                             .child(icons)
                             .child(buttons),
                     )
-                    .child(column(metrics::RIGHT_PANEL_WIDTH).child(fields).child(menu))
+                    .child(
+                        column(metrics::RIGHT_PANEL_WIDTH)
+                            .child(fields)
+                            .child(menu)
+                            .child(text_area),
+                    )
                     .child(
                         column(metrics::RIGHT_PANEL_WIDTH)
                             .child(rows)
@@ -771,7 +803,8 @@ impl Render for Gallery {
                         column(metrics::COMMAND_BAR_WIDTH)
                             .child(actors)
                             .child(empty),
-                    ),
+                    )
+                    .child(column(metrics::INSPECTOR_POPOVER_WIDTH).child(self.inspector.clone())),
             )
             .children(
                 self.context_menu

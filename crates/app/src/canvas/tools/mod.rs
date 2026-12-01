@@ -6,20 +6,31 @@
 //! changes. Adding a tool (pen, pencil, comment) is adding a file here that
 //! implements [`Tool`] and a line in [`for_toolbar`].
 
+mod comment;
 mod create;
+mod guide;
 mod hand;
 mod move_tool;
+mod pen;
+mod pencil;
 mod text;
+mod vector_edit;
 
 use gpui::{App, CursorStyle, Entity, Modifiers, Pixels, Point as ScreenPoint};
 use misketch_core::geometry::Point;
 use misketch_core::{Document, NodeId};
 use misketch_editor::{Command, Editor};
 
+pub use self::comment::CommentTool;
 pub use self::create::ShapeTool;
+pub use self::guide::{GuideTool, guide_cursor};
 pub use self::hand::HandTool;
 pub use self::move_tool::{MoveTool, number};
+pub use self::pen::PenTool;
+pub use self::pencil::PencilTool;
 pub use self::text::{TextEditing, TextTool, is_text};
+pub use self::vector_edit::VectorEditing;
+use super::comments::CommentTarget;
 use super::overlay::Overlay;
 use super::viewport::{Projection, View};
 use crate::session::Session;
@@ -45,8 +56,12 @@ pub struct Requests {
     pub finished: bool,
     /// Start editing this text layer in place.
     pub edit_text: Option<NodeId>,
-    /// Stop editing text.
+    /// Start editing this vector layer's points.
+    pub edit_vector: Option<NodeId>,
+    /// Stop editing text or points.
     pub stop_editing: bool,
+    /// Open the comment popover on a draft or a thread.
+    pub comment: Option<CommentTarget>,
     /// Move the view (the hand tool).
     pub view: Option<View>,
 }
@@ -145,7 +160,17 @@ impl<'a> ToolContext<'a> {
         self.requests.edit_text = Some(layer);
     }
 
-    /// Ends text editing once this event is handled.
+    /// Starts editing `layer`'s points once this event is handled.
+    pub fn edit_vector(&mut self, layer: NodeId) {
+        self.requests.edit_vector = Some(layer);
+    }
+
+    /// Opens the comment popover once this event is handled.
+    pub fn open_comment(&mut self, target: CommentTarget) {
+        self.requests.comment = Some(target);
+    }
+
+    /// Ends text or point editing once this event is handled.
     pub fn stop_editing(&mut self) {
         self.requests.stop_editing = true;
     }
@@ -155,10 +180,28 @@ impl<'a> ToolContext<'a> {
         self.requests.view = Some(view);
     }
 
+    /// Which snapping the person has turned on in preferences.
+    pub fn snapping(&self) -> Snapping {
+        let settings = crate::settings::Settings::get(self.cx);
+        Snapping {
+            layers: settings.snap_to_layers,
+            pixels: settings.snap_to_pixels,
+        }
+    }
+
     /// The app, for clipboard access and the like.
     pub fn app(&mut self) -> &mut App {
         self.cx
     }
+}
+
+/// The snapping preferences tools honor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Snapping {
+    /// Snap to other layers' edges, centers and spacing (smart guides).
+    pub layers: bool,
+    /// Snap positions and sizes to whole pixels.
+    pub pixels: bool,
 }
 
 /// What a tool shows and reads, without changing anything.
@@ -224,8 +267,8 @@ pub fn command_held(modifiers: &Modifiers) -> bool {
     }
 }
 
-/// The tool behind a toolbar choice. Tools that are not built yet (pen,
-/// pencil, comment, scale) fall back to the move tool.
+/// The tool behind a toolbar choice. The scale tool is not built yet and
+/// falls back to the move tool.
 pub fn for_toolbar(kind: ToolKind) -> Box<dyn Tool> {
     match kind {
         ToolKind::Frame
@@ -238,8 +281,9 @@ pub fn for_toolbar(kind: ToolKind) -> Box<dyn Tool> {
         | ToolKind::Star => Box::new(ShapeTool::new(kind)),
         ToolKind::Text => Box::new(TextTool::default()),
         ToolKind::Hand => Box::new(HandTool::default()),
-        ToolKind::Move | ToolKind::Scale | ToolKind::Pen | ToolKind::Pencil | ToolKind::Comment => {
-            Box::new(MoveTool::default())
-        }
+        ToolKind::Pen => Box::new(PenTool::default()),
+        ToolKind::Pencil => Box::new(PencilTool::default()),
+        ToolKind::Comment => Box::new(CommentTool),
+        ToolKind::Move | ToolKind::Scale => Box::new(MoveTool::default()),
     }
 }

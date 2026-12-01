@@ -13,15 +13,21 @@
 //! - [`tools`]: one state machine per tool;
 //! - [`presence`]: other actors' cursors and selections;
 //! - [`titles`], [`grid`], [`measure`]: frame titles, the pixel grid and
-//!   alt distances.
+//!   alt distances;
+//! - [`rulers`], [`outlines`], [`comments`]: rulers, guides and layout
+//!   grids, outline mode, comment pins and threads.
 
+pub mod comments;
 #[cfg(debug_assertions)]
 pub mod demo;
 pub mod grid;
+pub mod import;
 pub mod measure;
+pub mod outlines;
 pub mod overlay;
 pub mod picking;
 pub mod presence;
+pub mod rulers;
 pub mod selection_box;
 pub mod tiles;
 pub mod titles;

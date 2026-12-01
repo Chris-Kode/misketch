@@ -208,11 +208,12 @@ impl HistoryPanel {
     }
 }
 
-/// The run actions shown on hover (DESIGN.md §7.5): Follow while the agent
-/// works, and Revert run.
+/// The run actions shown on hover (DESIGN.md §7.5): Follow and Stop while
+/// the agent works, and Revert run.
 fn run_controls(run: RunId, agent: ActorId, state: RunState) -> impl IntoElement {
     let follow = RunCommand::with_arguments("view.follow", json!({ "actor": agent }));
     let revert = RunCommand::with_arguments("history.revert_run", json!({ "run": run }));
+    let stop = RunCommand::new("agent.stop");
     div()
         .flex()
         .gap(metrics::SPACE_1)
@@ -223,6 +224,14 @@ fn run_controls(run: RunId, agent: ActorId, state: RunState) -> impl IntoElement
                     .on_click(move |_, window, cx| {
                         cx.stop_propagation();
                         window.dispatch_action(Box::new(follow.clone()), cx)
+                    }),
+            )
+            .child(
+                Button::new(("stop-run", run.0), "Stop")
+                    .kind(ButtonKind::Quiet)
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        window.dispatch_action(Box::new(stop.clone()), cx)
                     }),
             )
         })

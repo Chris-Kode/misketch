@@ -172,7 +172,7 @@ No blur, no translucency, no inner glows, no stacked shadows.
 
 - **Canvas** fills everything not taken by a panel. It is the only region with color. A 1px dot grid in `--rule` appears from 400% zoom; rulers are optional and off by default.
 - **Top bar** (40px): file name and page switcher at the left; at the right, the actor row (avatars of everyone in the file, the agent included), share, and the zoom level in mono.
-- **Left panel** (240px, resizable 200–400): *Layers* above, *History* below, split by a draggable hairline.
+- **Left panel** (240px, resizable 200–400): *Layers* above, *History* below, split by a draggable hairline. The upper region has two modes, *Layers* and *Assets*: both names sit in its title row, the current one in `--text`, the other in `--text-3` (hover `--text-2`); click a name to switch. No tabs, no underline.
 - **Right panel** (264px, fixed): *Inspector* for the current selection above, *Thread* below.
 - **Toolbar**: floating, bottom center, 40px tall, one row of tools. It is the only floating element present at rest.
 - **Command bar** (`⌘K`): floating, top center, 560px wide. Runs any command by name and takes a plain-language request for the agent in the same field.
@@ -254,6 +254,8 @@ Shown wherever an agent run is visible (tag menu, thread, history group): **Stop
 **Tooltip.** `--text` fill with `--surface` text (inverted), `--type-ui`, `--radius-2`, shows after 500ms.
 
 **Canvas overlays.** Dimension badge: mono `--type-tag`, `--accent` fill, `--on-accent` text, square corners. Smart guides and distance lines: 1px `--danger`. Frame titles: `--type-ui` in `--text-2` above the frame. Overlays keep a constant screen size at every zoom level.
+
+**Asset tile** (Assets panel). Two columns with an 8px gap inside the panel padding. A 64px tall thumbnail well in `--canvas` with `--radius-2`, the component drawn centered and scaled to fit with 8px inset, then the name in `--type-ui` `--text-2` (one line, truncated). Hover: the well gets a 1px `--rule-strong` outline; pressed or dragging: `--accent`. Groups (page, then each `/` folder in names) are headed by a 28px row in `--type-label` `--text-2`.
 
 **Empty states.** One line of `--type-body` in `--text-2` and one quiet button. No illustration.
 

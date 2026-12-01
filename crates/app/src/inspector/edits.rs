@@ -49,17 +49,19 @@ impl Write {
         }))
     }
 
+    /// Does several things in one change: `change` gets the selection as it
+    /// was when the gesture began and runs commands on the session (create
+    /// a style, then apply it).
+    pub fn steps(
+        change: impl Fn(&Selection, &mut Session, &mut Context<Session>) + 'static,
+    ) -> Self {
+        Self(Rc::new(change))
+    }
+
     /// Runs `command` as it is.
     pub fn command<C: Command + Clone>(command: C) -> Self {
         Self(Rc::new(move |_, session, cx| {
             report(session.run(command.clone(), cx))
-        }))
-    }
-
-    /// Runs the command `id` with JSON `arguments`.
-    pub fn command_json(id: &'static str, arguments: serde_json::Value) -> Self {
-        Self(Rc::new(move |_, session, cx| {
-            report(session.run_json(id, arguments.clone(), cx))
         }))
     }
 }
@@ -96,6 +98,11 @@ impl Edits {
             session,
             state: Rc::default(),
         }
+    }
+
+    /// The session the edits go to.
+    pub fn session(&self) -> &Entity<Session> {
+        &self.session
     }
 
     /// Shows `write` while a scrub or drag is in progress. The first preview

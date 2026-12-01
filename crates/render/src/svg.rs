@@ -15,9 +15,10 @@ use misketch_core::{
 };
 
 use crate::draw::{Painter, round_out};
-use crate::geometry::{StrokeClip, rect_path};
+use crate::geometry::rect_path;
 use crate::paint::{Ramp, gradient_space, image_placement, ramp_position, skia_color};
 use crate::scene::{Entry, Region, blur_extent, blur_sigma, drawing_order, draws_children};
+use misketch_core::shape::StrokeClip;
 
 /// The SVG document for `root`, covering `bounds` (page coordinates) and
 /// sized at the painter's zoom. `None` bounds give an empty one-pixel SVG.
@@ -206,7 +207,8 @@ impl Writer<'_> {
         }
 
         let stroke = &shape.stroke;
-        if let Some((width, kind)) = stroke.outline {
+        if let Some(outline) = &stroke.outline {
+            let (width, kind) = (outline.width, outline.clip);
             let mark = Mark::Stroke {
                 width,
                 style: &node.stroke,
@@ -214,12 +216,12 @@ impl Writer<'_> {
             };
             match kind {
                 StrokeClip::None => {
-                    self.write_painted(out, &shape.outline, &node.strokes, node.size, region, mark)
+                    self.write_painted(out, &outline.path, &node.strokes, node.size, region, mark)
                 }
                 StrokeClip::Inside => {
                     let limit = self.limit_to(&shape.regions, region);
                     let _ = write!(out, "<g {limit}>");
-                    self.write_painted(out, &shape.outline, &node.strokes, node.size, region, mark);
+                    self.write_painted(out, &outline.path, &node.strokes, node.size, region, mark);
                     out.push_str("</g>");
                 }
                 StrokeClip::Outside => {
@@ -232,7 +234,7 @@ impl Writer<'_> {
                         region_paths(&shape.regions, "fill=\"black\""),
                     );
                     let _ = write!(out, r#"<g mask="url(#{mask})">"#);
-                    self.write_painted(out, &shape.outline, &node.strokes, node.size, region, mark);
+                    self.write_painted(out, &outline.path, &node.strokes, node.size, region, mark);
                     out.push_str("</g>");
                 }
             }

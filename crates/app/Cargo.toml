@@ -13,10 +13,12 @@ gpui.workspace = true
 gpui_platform.workspace = true
 image = { version = "0.25", default-features = false }
 imagesize = "0.13"
+misketch-agent.workspace = true
 misketch-core.workspace = true
 misketch-editor.workspace = true
 misketch-render.workspace = true
 misketch-update.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 unicode-segmentation = "1"
 

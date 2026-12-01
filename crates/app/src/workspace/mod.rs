@@ -8,6 +8,7 @@
 //! [`CommandSource`]. The editor replaces the placeholder document by
 //! feeding the panels the same data types.
 
+mod assets;
 mod canvas;
 mod dialogs;
 mod history;
@@ -16,17 +17,19 @@ mod inspector;
 mod layers;
 mod thread;
 mod top_bar;
+mod transfer;
 
 use std::{path::Path, time::Instant};
 
-use misketch_core::ProjectError;
+use misketch_core::{NodeId, ProjectError};
 
 use gpui::{
-    App, Context, DismissEvent, Entity, FocusHandle, Focusable, IntoElement, Pixels, SharedString,
-    Subscription, Window, WindowHandle, div, prelude::*, px, relative,
+    App, Bounds, Context, DismissEvent, Entity, ExternalPaths, FocusHandle, Focusable, IntoElement,
+    Pixels, Point, SharedString, Subscription, Window, WindowHandle, div, prelude::*, px, relative,
 };
 
 use self::{
+    assets::{AssetsPanel, DraggedComponent},
     canvas::{CanvasEvent, CanvasView},
     history::HistoryPanel,
     inspector::InspectorPanel,
@@ -40,7 +43,7 @@ use crate::{
     components::toast::{Toast, ToastKind},
     components::{ButtonKind, Dialog, Menu, MenuSlot, PanelSection, Splitter},
     keymap::{self, RunCommand},
-    menu_bar, placeholder,
+    menu_bar,
     seams::CommandInfo,
     session::{Session, SessionEvent},
     theme::{Theme, ThemeStyled, metrics, motion},
@@ -164,6 +167,9 @@ pub struct Workspace {
     left_width: Pixels,
     layers_share: f32,
     layers: Entity<LayersPanel>,
+    assets: Entity<AssetsPanel>,
+    showing_assets: bool,
+    canvas_bounds: Option<Bounds<Pixels>>,
     history: Entity<HistoryPanel>,
     inspector: Entity<InspectorPanel>,
     thread: Entity<ThreadPanel>,
@@ -192,6 +198,7 @@ impl Workspace {
         let project: SharedString = session.read(cx).name().to_string().into();
         crate::recent_projects::record(session.read(cx).folder());
         let layers = cx.new(|cx| LayersPanel::new(session.clone(), window, cx));
+        let assets = cx.new(|cx| AssetsPanel::new(session.clone(), window, cx));
         let history = cx.new(|cx| HistoryPanel::new(session.clone(), window, cx));
         let inspector = cx.new(|cx| InspectorPanel::new(session.clone(), window, cx));
         let thread = cx.new(|cx| ThreadPanel::new(session.clone(), window, cx));
@@ -199,8 +206,16 @@ impl Workspace {
             &thread,
             window,
             |this, _, event: &ThreadEvent, window, cx| match event {
-                ThreadEvent::Send(text) => this.ask_agent(text, cx),
-                ThreadEvent::ViewChanges(_) => this.focus_region(Region::History, window, cx),
+                ThreadEvent::RevealRun(run) => {
+                    let run = misketch_editor::RunId(*run);
+                    this.history
+                        .update(cx, |history, cx| history.reveal_run(run, cx));
+                    this.focus_region(Region::History, window, cx);
+                }
+                ThreadEvent::OpenMcpSettings => {
+                    let dialog = crate::agent::mcp_settings_dialog(&this.session, window, cx);
+                    this.open_dialog(dialog, window, cx);
+                }
             },
         )
         .detach();
@@ -209,10 +224,6 @@ impl Workspace {
             CanvasEvent::ToolFinished => this.select_tool(Tool::Move, cx),
         })
         .detach();
-
-        thread.update(cx, |panel, cx| {
-            panel.set_messages(placeholder::thread(), cx)
-        });
 
         let session_events = cx.subscribe_in(&session, window, Self::on_session_event);
         cx.observe(&crate::updates::Updates::entity(cx), |_, _, cx| cx.notify())
@@ -233,6 +244,9 @@ impl Workspace {
             left_width: metrics::LEFT_PANEL_WIDTH,
             layers_share: 0.62,
             layers,
+            assets,
+            showing_assets: false,
+            canvas_bounds: None,
             history,
             inspector,
             thread,
@@ -281,6 +295,26 @@ impl Workspace {
             "view.next_region" => self.cycle_region(1, window, cx),
             "view.previous_region" => self.cycle_region(-1, window, cx),
             "view.share" => self.open_share_dialog(window, cx),
+            "file.import" => self.open_import(cx),
+            // The person's ⌘⇧E asks what and how to export; the agent runs
+            // export.run with the layers' own settings.
+            "export.run" if command.arguments().get("path").is_none() => {
+                self.open_export(window, cx)
+            }
+            "panels.layers" | "panels.assets" => {
+                self.showing_assets = id == "panels.assets";
+                if !self.panels_visible {
+                    self.toggle_panels(window, cx);
+                }
+                self.focus_region(Region::Layers, window, cx);
+                cx.notify();
+            }
+            "agent.stop" => crate::agent::Agent::for_session(&self.session, cx)
+                .update(cx, |agent, cx| agent.stop(cx)),
+            "mcp.settings" => {
+                let dialog = crate::agent::mcp_settings_dialog(&self.session, window, cx);
+                self.open_dialog(dialog, window, cx);
+            }
             // Esc first stops following, then clears the selection.
             "selection.clear" if self.canvas.read(cx).is_following() => {
                 self.run_editor_command("view.follow", serde_json::json!({}), cx)
@@ -361,15 +395,9 @@ impl Workspace {
         }
     }
 
-    /// Asking Claude from the command bar or the thread. The agent view
-    /// takes the request once it is wired in; until then the person hears
-    /// that it is not available.
-    fn ask_agent(&mut self, _request: &str, cx: &mut Context<Self>) {
-        self.show_toast(
-            ToastKind::Error,
-            "Claude is not connected in this build yet. Use the command bar to run commands.",
-            cx,
-        );
+    /// Asking Claude from the command bar: the request goes to the thread.
+    fn ask_agent(&mut self, request: &str, cx: &mut Context<Self>) {
+        self.thread.update(cx, |thread, cx| thread.ask(request, cx));
     }
 
     /// The catalog for this project, editor commands first.
@@ -442,6 +470,7 @@ impl Workspace {
 
     fn region_handle(&self, region: Region, cx: &App) -> FocusHandle {
         match region {
+            Region::Layers if self.showing_assets => self.assets.focus_handle(cx),
             Region::Layers => self.layers.focus_handle(cx),
             Region::History => self.history.focus_handle(cx),
             Region::Canvas => self.canvas.focus_handle(cx),
@@ -532,6 +561,37 @@ impl Workspace {
         self.open_dialog(dialog, window, cx);
     }
 
+    /// The page point under `position` (window coordinates) on the canvas,
+    /// through your viewport.
+    fn page_point(&self, position: Point<Pixels>, cx: &App) -> Option<Point<f64>> {
+        let bounds = self.canvas_bounds?;
+        let editor = self.session.read(cx).editor();
+        let viewport = editor.actor(editor.you())?.viewport;
+        let offset = position - bounds.center();
+        Some(Point::new(
+            viewport.center.x + f64::from(offset.x) / viewport.zoom,
+            viewport.center.y + f64::from(offset.y) / viewport.zoom,
+        ))
+    }
+
+    /// Places an instance of `component` centered on the pointer, which is
+    /// over the canvas.
+    fn drop_component(&mut self, component: NodeId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(at) = self.page_point(window.mouse_position(), cx) else {
+            return;
+        };
+        let size = self
+            .session
+            .read(cx)
+            .editor()
+            .document()
+            .world_bounds(component);
+        let x = (at.x - size.width() / 2.).round();
+        let y = (at.y - size.height() / 2.).round();
+        let place = assets::insert_instance(component, Some((x, y)));
+        self.run(&place, window, cx);
+    }
+
     fn open_share_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let people = cx.new(|cx| top_bar::ShareList::new(self.session.clone(), window, cx));
         let dialog = cx.new(|cx| {
@@ -598,8 +658,30 @@ impl Workspace {
                     .h(relative(share))
                     .min_h(metrics::ROW_HEIGHT * 3.)
                     .relative()
-                    .child(PanelSection::new("Layers").first().flush())
-                    .child(div().flex_1().min_h_0().child(self.layers.clone()))
+                    .child(
+                        PanelSection::new("Layers")
+                            .modes(&["Layers", "Assets"], usize::from(self.showing_assets), {
+                                let workspace = cx.entity();
+                                move |mode, window, cx| {
+                                    let id = if mode == 1 {
+                                        "panels.assets"
+                                    } else {
+                                        "panels.layers"
+                                    };
+                                    workspace
+                                        .update(cx, |this, cx| this.run_command(id, window, cx))
+                                }
+                            })
+                            .first()
+                            .flush(),
+                    )
+                    .child(div().flex_1().min_h_0().map(|this| {
+                        if self.showing_assets {
+                            this.child(self.assets.clone())
+                        } else {
+                            this.child(self.layers.clone())
+                        }
+                    }))
                     .children(self.render_region_ring(Region::Layers, window, cx)),
             )
             .child(Splitter::horizontal("layers-history").on_drag(cx.listener(
@@ -769,7 +851,28 @@ impl Render for Workspace {
                 this.open_tool_variants(*tool, window, cx)
             }));
         let canvas_region = div()
+            .id("canvas-region")
             .relative()
+            .on_drop(cx.listener(|this, dragged: &DraggedComponent, window, cx| {
+                this.drop_component(dragged.component, window, cx)
+            }))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                let at = this.page_point(window.mouse_position(), cx);
+                this.import_files(paths.paths(), at, cx)
+            }))
+            .child({
+                // Measures the canvas region, to turn drop points into page
+                // coordinates.
+                let workspace = cx.entity();
+                gpui::canvas(
+                    move |bounds, _, cx| {
+                        workspace.update(cx, |this, _| this.canvas_bounds = Some(bounds))
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full()
+            })
             .flex_1()
             .min_w_0()
             .h_full()

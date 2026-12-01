@@ -5,6 +5,7 @@
 use gpui::{Context, IntoElement, Window, div, prelude::*};
 use misketch_core::{
     Node, NodeKind, SideWeights, StrokeAlign, StrokeCap, StrokeJoin, StrokeMarker, StrokeStyle,
+    StyleSlot,
 };
 use misketch_editor::{Properties, StrokeArgs};
 
@@ -12,6 +13,7 @@ use super::{
     Controls, cell, held_row,
     paints::{PaintList, PaintsEditor},
     row,
+    style_slot::StyleSlotControl,
 };
 use crate::{
     components::{IconButton, PanelSection},
@@ -100,6 +102,7 @@ fn sides_of(stroke: &StrokeStyle) -> SideWeights {
 /// Stroke paints and settings.
 pub struct StrokeSection {
     paints: PaintsEditor<StrokeSection>,
+    style: StyleSlotControl<StrokeSection>,
     weight: NumberControl,
     align: Choice<StrokeAlign>,
     sides: [NumberControl; 4],
@@ -246,6 +249,7 @@ impl Section for StrokeSection {
         let end_marker = controls.select(markers(), marker(false));
         Self {
             paints: PaintsEditor::new(PaintList::Strokes, edits, |section| &mut section.paints),
+            style: StyleSlotControl::new(StyleSlot::Strokes, edits, |section| &mut section.style),
             weight,
             align,
             sides,
@@ -268,6 +272,7 @@ impl Section for StrokeSection {
         cx: &mut Context<Self>,
     ) -> bool {
         let applies = self.paints.show(inspection, window, cx);
+        self.style.show(inspection);
         self.weight.show(inspection, window, cx);
         self.align.show(inspection, cx);
         let mut has_sides = true;
@@ -362,11 +367,17 @@ impl StrokeSection {
 
 impl Render for StrokeSection {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let paints = self.paints.render(window, cx);
-        let settings = self.paints.has_paints().then(|| self.render_settings(cx));
-        PanelSection::new("Stroke")
-            .action(self.paints.add_button())
-            .child(paints)
-            .children(settings)
+        // A stroke style stands in for the paints; weight and the other
+        // settings stay the layer's own.
+        let styled = self.style.applied().is_some();
+        let style = self.style.render(window, cx);
+        let paints = (!styled).then(|| self.paints.render(window, cx));
+        let button = self.style.button(cx);
+        let settings = (styled || self.paints.has_paints()).then(|| self.render_settings(cx));
+        let mut section = PanelSection::new("Stroke").action(button);
+        if !styled {
+            section = section.action(self.paints.add_button());
+        }
+        section.child(style).children(paints).children(settings)
     }
 }

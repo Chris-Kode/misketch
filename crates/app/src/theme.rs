@@ -278,6 +278,8 @@ pub mod metrics {
     pub const PANEL_PADDING: Pixels = SPACE_3;
     /// Gap between groups inside a panel section.
     pub const GROUP_GAP: Pixels = SPACE_2;
+    /// The thumbnail well of an asset tile (DESIGN.md §8).
+    pub const ASSET_THUMBNAIL: Pixels = px(64.);
     /// Layer indent per tree level.
     pub const INDENT: Pixels = SPACE_4;
 
@@ -371,6 +373,8 @@ pub mod metrics {
     pub const COLOR_SQUARE_HEIGHT: Pixels = px(160.);
     /// Width of the alpha field beside the color inputs. Not in DESIGN.md.
     pub const COLOR_ALPHA_FIELD: Pixels = px(72.);
+    /// Height of the export preview in the inspector. Not in DESIGN.md.
+    pub const EXPORT_PREVIEW_HEIGHT: Pixels = px(96.);
 }
 
 /// Corner radii (DESIGN.md §5.2). `R0` documents the square default.
