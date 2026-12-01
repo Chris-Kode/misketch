@@ -124,6 +124,8 @@ pub struct TextEditing {
     caret: Caret,
     /// The press that started a mouse selection, by its granularity.
     selecting: Option<Granularity>,
+    /// Text being composed by an input method, as byte offsets.
+    marked: Option<Range<usize>>,
     /// Whether the gesture holding this session's changes is open.
     gesture: bool,
 }
@@ -146,6 +148,7 @@ impl TextEditing {
             anchor: 0,
             caret: Caret::new(end),
             selecting: None,
+            marked: None,
             gesture: false,
         }
     }
@@ -180,12 +183,98 @@ impl TextEditing {
         self.replace(range, text, cx);
     }
 
+    /// The input method's view of the text: replaces `range` (byte
+    /// offsets; the composition or the selection when `None`) with `text`
+    /// and ends any composition.
+    pub fn commit_text(&mut self, range: Option<Range<usize>>, text: &str, cx: &mut ToolContext) {
+        let range = range
+            .or(self.marked.take())
+            .unwrap_or_else(|| self.selection());
+        self.marked = None;
+        self.replace(range, text, cx);
+    }
+
+    /// Replaces `range` (as in [`TextEditing::commit_text`]) with `text`
+    /// still being composed, selecting `selected` within it (byte offsets
+    /// relative to `text`), or placing the caret after it.
+    pub fn compose_text(
+        &mut self,
+        range: Option<Range<usize>>,
+        text: &str,
+        selected: Option<Range<usize>>,
+        cx: &mut ToolContext,
+    ) {
+        let range = range
+            .or(self.marked.clone())
+            .unwrap_or_else(|| self.selection());
+        self.replace(range.clone(), text, cx);
+        let start = floor_boundary(&self.characters(cx.document()), range.start);
+        self.marked = (!text.is_empty()).then(|| start..start + text.len());
+        if let Some(selected) = selected {
+            self.anchor = start + selected.start.min(text.len());
+            self.caret = Caret::new(start + selected.end.min(text.len()));
+        }
+    }
+
+    /// Ends the input method's composition, keeping its text.
+    pub fn unmark(&mut self) {
+        self.marked = None;
+    }
+
+    /// The text being composed, as byte offsets.
+    pub fn marked(&self) -> Option<Range<usize>> {
+        self.marked.clone()
+    }
+
+    /// Whether the caret is before the anchor (the selection was made
+    /// backward).
+    pub fn is_reversed(&self) -> bool {
+        self.caret.offset < self.anchor
+    }
+
+    /// Selects `range` (byte offsets).
+    pub fn select(&mut self, range: Range<usize>) {
+        self.anchor = range.start;
+        self.caret = Caret::new(range.end);
+    }
+
+    /// The page corners of the box around `range` (byte offsets), for the
+    /// input method's candidate window.
+    pub fn range_corners(&self, document: &Document, range: Range<usize>) -> Option<[Point; 4]> {
+        let layout = self.layout(document)?;
+        let rect = layout
+            .selection_rects(range.clone())
+            .into_iter()
+            .reduce(|union, rect| union.union(rect))
+            .unwrap_or_else(|| layout.caret_rect(Caret::new(range.start)));
+        let to_page = document.world_transform(self.layer);
+        Some(
+            [
+                Point::new(rect.x0, rect.y0),
+                Point::new(rect.x1, rect.y0),
+                Point::new(rect.x1, rect.y1),
+                Point::new(rect.x0, rect.y1),
+            ]
+            .map(|corner| to_page * corner),
+        )
+    }
+
+    /// The caret offset under a page point.
+    pub fn offset_at(&self, document: &Document, page: Point) -> Option<usize> {
+        Some(
+            self.layout(document)?
+                .hit(self.local_point(document, page))
+                .offset,
+        )
+    }
+
     /// The selected range, in byte offsets.
     pub fn selection(&self) -> Range<usize> {
         self.anchor.min(self.caret.offset)..self.anchor.max(self.caret.offset)
     }
 
-    fn characters(&self, document: &Document) -> String {
+    /// The layer's text as it is now.
+    pub fn characters(&self, document: &Document) -> String {
         document
             .node(self.layer)
             .map(|node| node.text.characters.clone())
@@ -360,7 +449,22 @@ impl Tool for TextEditing {
                 to: to_page * Point::new(rect.x0, rect.y1),
             }
         });
+        let composing = self
+            .marked
+            .clone()
+            .map(|marked| {
+                layout
+                    .selection_rects(marked)
+                    .into_iter()
+                    .map(|rect| Segment {
+                        from: to_page * Point::new(rect.x0, rect.y1),
+                        to: to_page * Point::new(rect.x1, rect.y1),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         overlay.text = Some(TextMarks {
+            composing,
             selection: layout
                 .selection_rects(selection)
                 .into_iter()
@@ -442,19 +546,9 @@ impl Tool for TextEditing {
                     self.insert(&text, cx);
                 }
             }
-            _ => {
-                let typed = keystroke
-                    .key_char
-                    .as_ref()
-                    .filter(|_| !secondary && !modifiers.control);
-                match typed {
-                    Some(text) => {
-                        let text = text.clone();
-                        self.insert(&text, cx);
-                    }
-                    None => return false,
-                }
-            }
+            // Typed text arrives through the input handler, so input
+            // methods can compose it.
+            _ => return false,
         }
         true
     }
