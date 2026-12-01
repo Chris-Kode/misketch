@@ -8,6 +8,7 @@
 
 mod comment;
 mod create;
+mod guide;
 mod hand;
 mod move_tool;
 mod pen;
@@ -22,6 +23,7 @@ use misketch_editor::{Command, Editor};
 
 pub use self::comment::CommentTool;
 pub use self::create::ShapeTool;
+pub use self::guide::{GuideTool, guide_cursor};
 pub use self::hand::HandTool;
 pub use self::move_tool::{MoveTool, number};
 pub use self::pen::PenTool;

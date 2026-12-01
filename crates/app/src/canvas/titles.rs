@@ -139,6 +139,14 @@ impl FrameTitles {
             .map(|(_, bounds)| *bounds)
     }
 
+    /// The titled (top-level) frames as of the last paint.
+    pub fn frames(&self) -> &[NodeId] {
+        self.cache
+            .as_ref()
+            .map(|cache| cache.frames.as_slice())
+            .unwrap_or_default()
+    }
+
     /// The frame whose title is under `position`, if any.
     pub fn at(&self, position: ScreenPoint<Pixels>) -> Option<NodeId> {
         self.painted
