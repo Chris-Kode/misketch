@@ -2,14 +2,14 @@
 //! more than one mode, choosing the mode the frame and its contents use
 //! ("Auto" inherits it from the parent). Runs `variable.set_mode`.
 
-use gpui::{Context, Entity, IntoElement, SharedString, Subscription, Window, div, prelude::*};
+use gpui::{Context, Entity, IntoElement, SharedString, Subscription, Window, prelude::*};
 use misketch_core::{CollectionId, ModeId, NodeKind};
 use misketch_editor::{Targets, commands::VariableSetMode};
 
+use super::labeled;
 use crate::{
     components::{PanelSection, Select, select::SelectEvent},
     inspector::{Edits, Inspection, Section, Shared, Write},
-    theme::{Theme, ThemeStyled, TypeStyle, metrics},
 };
 
 const CONTAINERS: [NodeKind; 4] = [
@@ -152,23 +152,11 @@ impl VariableModesSection {
 
 impl Render for VariableModesSection {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = *Theme::of(cx).colors();
-        let rows = self.selects.iter().map(|select| {
-            div()
-                .flex()
-                .items_center()
-                .gap(metrics::SPACE_2)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .type_style(TypeStyle::Ui)
-                        .text_color(colors.text_2)
-                        .child(select.name.clone()),
-                )
-                .child(div().flex_1().min_w_0().child(select.select.clone()))
-        });
+        let rows: Vec<_> = self
+            .selects
+            .iter()
+            .map(|select| labeled(select.name.clone(), select.select.clone(), cx))
+            .collect();
         PanelSection::new("Variable modes").children(rows)
     }
 }

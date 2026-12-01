@@ -105,6 +105,7 @@ pub struct Edits {
     text_range: Rc<std::cell::Cell<Option<TextRange>>>,
     editing_paint: Rc<std::cell::Cell<Option<(NodeId, usize)>>>,
     color_pick: Rc<RefCell<ColorPick>>,
+    play: Rc<std::cell::Cell<Option<NodeId>>>,
 }
 
 /// A request for a color from the canvas' eyedropper.
@@ -127,6 +128,7 @@ impl Edits {
             text_range: Rc::default(),
             editing_paint: Rc::default(),
             color_pick: Rc::default(),
+            play: Rc::default(),
         }
     }
 
@@ -181,6 +183,18 @@ impl Edits {
                 picker.pick(super::color::to_hsva(color), cx)
             });
         }
+    }
+
+    /// Asks for the prototype to be presented from the frame `flow_start`;
+    /// the panel announces it.
+    pub fn request_play(&self, flow_start: NodeId, window: &mut Window) {
+        self.play.set(Some(flow_start));
+        window.refresh();
+    }
+
+    /// Takes the pending request to present a flow, if any.
+    pub fn take_play_request(&self) -> Option<NodeId> {
+        self.play.take()
     }
 
     /// The text being edited in place, if any (see [`TextRange`]).

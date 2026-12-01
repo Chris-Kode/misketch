@@ -3,17 +3,22 @@
 
 mod alignment;
 mod auto_layout;
+mod color_row;
 mod components;
 mod constraints;
 mod effects;
 mod export;
 mod fill;
+mod flow_start;
+mod interactions;
 mod layer;
 mod layout_grids;
 mod local_styles;
 mod page;
 mod paint_popover;
 mod paints;
+mod prototype_settings;
+mod scroll_behavior;
 mod stroke;
 mod style_slot;
 mod text;
@@ -36,11 +41,11 @@ use crate::{
         field::FieldLabel,
         popover::Popover,
     },
-    theme::metrics,
+    theme::{Theme, ThemeStyled, TypeStyle, metrics},
 };
 
-/// Every section, in panel order.
-pub fn all(edits: &Edits, window: &mut Window, cx: &mut App) -> Vec<SectionSlot> {
+/// The Design mode's sections, in panel order.
+pub fn design(edits: &Edits, window: &mut Window, cx: &mut App) -> Vec<SectionSlot> {
     vec![
         SectionSlot::new::<page::PageSection>(edits, window, cx),
         SectionSlot::new::<local_styles::LocalStylesSection>(edits, window, cx),
@@ -57,6 +62,16 @@ pub fn all(edits: &Edits, window: &mut Window, cx: &mut App) -> Vec<SectionSlot>
         SectionSlot::new::<layout_grids::LayoutGridsSection>(edits, window, cx),
         SectionSlot::new::<text::TextSection>(edits, window, cx),
         SectionSlot::new::<export::ExportSection>(edits, window, cx),
+    ]
+}
+
+/// The Prototype mode's sections, in panel order.
+pub fn prototype(edits: &Edits, window: &mut Window, cx: &mut App) -> Vec<SectionSlot> {
+    vec![
+        SectionSlot::new::<prototype_settings::PrototypeSettingsSection>(edits, window, cx),
+        SectionSlot::new::<flow_start::FlowStartSection>(edits, window, cx),
+        SectionSlot::new::<interactions::InteractionsSection>(edits, window, cx),
+        SectionSlot::new::<scroll_behavior::ScrollBehaviorSection>(edits, window, cx),
     ]
 }
 
@@ -164,6 +179,26 @@ pub(crate) fn row_with(
                 .w(metrics::HIT_TARGET)
                 .child(trailing),
         )
+}
+
+/// A row naming a setting in `--text-2` in a 72px label column with its
+/// control filling the rest (variable modes, scroll behavior, prototype settings).
+pub fn labeled(label: impl Into<SharedString>, control: impl IntoElement, cx: &App) -> Div {
+    let colors = *Theme::of(cx).colors();
+    div()
+        .flex()
+        .items_center()
+        .gap(metrics::SPACE_2)
+        .child(
+            div()
+                .flex_none()
+                .w(metrics::SETTING_LABEL)
+                .truncate()
+                .type_style(TypeStyle::Ui)
+                .text_color(colors.text_2)
+                .child(label.into()),
+        )
+        .child(div().flex_1().min_w_0().child(control))
 }
 
 /// Room above a row whose field carries another actor's tag, so the tag

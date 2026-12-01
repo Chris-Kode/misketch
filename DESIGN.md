@@ -173,7 +173,7 @@ No blur, no translucency, no inner glows, no stacked shadows.
 - **Canvas** fills everything not taken by a panel. It is the only region with color. A 1px dot grid in `--rule` appears from 400% zoom; rulers are optional and off by default.
 - **Top bar** (40px): file name and page switcher at the left; at the right, the actor row (avatars of everyone in the file, the agent included), share, and the zoom level in mono.
 - **Left panel** (240px, resizable 200–400): *Layers* above, *History* below, split by a draggable hairline. The upper region has two modes, *Layers* and *Assets*: both names sit in its title row, the current one in `--text`, the other in `--text-2` (hover `--text`); click a name to switch. No tabs, no underline.
-- **Right panel** (264px, fixed): *Inspector* for the current selection above, *Thread* below.
+- **Right panel** (264px, fixed): *Inspector* for the current selection above, *Thread* below. The Inspector has two modes, *Design* (how the selection looks) and *Prototype* (what it does when the prototype is played), switched in its title row exactly as *Layers* and *Assets* are. The title row stays put while the sections scroll.
 - **Toolbar**: floating, bottom center, 40px tall, one row of tools. It is the only floating element present at rest.
 - **Command bar** (`⌘K`): floating, top center, 560px wide. Runs any command by name and takes a plain-language request for the agent in the same field.
 - Both side panels collapse with `⌘\`. With panels hidden, presence, toolbar and command bar still work, so the canvas alone is a complete interface.
@@ -245,7 +245,9 @@ Shown wherever an agent run is visible (tag menu, thread, history group): **Stop
 
 **Menu and popover.** Floating level. Rows as above; shortcut in mono `--text-3` at the right; groups divided by a hairline with 4px margin. Popovers close on Esc or a press outside.
 
-**Inspector popover.** A popover opened from an inspector row (color picker, effect settings, style, font, component and variable pickers): 240px wide (the inspector's content width), 12px padding, floating to the left of the panel level with its row and following the row as the panel scrolls.
+**Setting row.** A setting named in `--type-ui` `--text-2` in a 72px label column, its control (select, field, color row) filling the rest of the row. Used where controls need a name rather than a one-letter field label: variable modes, scroll behavior, prototype settings and interaction details.
+
+**Inspector popover.** A popover opened from an inspector row (color picker, effect settings, interaction settings, style, font, component and variable pickers): 240px wide (the inspector's content width), 12px padding, floating to the left of the panel level with its row and following the row as the panel scrolls.
 
 **Color picker.** Saturation/brightness square 160px tall; hue and alpha sliders with a 12px track (`--radius-1`, hairline border) and an 8 × 16px square thumb with a 1px `--text` border; a segmented Hex / RGB / HSL / HSB switch; inputs with a 72px alpha field; document colors as 12px swatches. Translucent colors sit on a checkerboard of 4px cells in `--surface-raised` and `--surface-active`. Gradient stops are 8 × 16px markers on the same 12px track, the chosen one bordered in `--accent`.
 

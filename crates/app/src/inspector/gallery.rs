@@ -6,7 +6,7 @@ use gpui::{AnyElement, App, Context, Entity, IntoElement, Window, div, prelude::
 
 use crate::{
     components::{
-        Field,
+        Field, IconButton, Select,
         alignment_grid::{AlignmentGrid, GridChoice},
         checkerboard::checkerboard,
         color_picker::{ColorPicker, Hsva},
@@ -17,6 +17,7 @@ use crate::{
         slider::{Slider, SliderEvent},
     },
     icons::Icon,
+    inspector::sections::labeled,
     theme::{Theme, ThemeStyled, TypeStyle, metrics, radius},
 };
 
@@ -32,6 +33,8 @@ pub struct InspectorGallery {
     chosen_stop: usize,
     /// A bindable field, and one bound to a variable.
     variable_fields: [Entity<Field>; 2],
+    /// The select of the setting row sample.
+    device: Entity<Select>,
 }
 
 impl InspectorGallery {
@@ -79,7 +82,9 @@ impl InspectorGallery {
                 field
             }),
         ];
+        let device = cx.new(|cx| Select::new(["No device", "iPhone 16", "iPad"], Some(1), cx));
         Self {
+            device,
             variable_fields,
             picker,
             fonts,
@@ -234,6 +239,38 @@ impl Render for InspectorGallery {
             .child(Self::sample(
                 "Search list",
                 popover(self.fonts.clone().into_any_element()),
+                cx,
+            ))
+            .child(Self::sample(
+                "Setting row",
+                labeled("Device", self.device.clone(), cx),
+                cx,
+            ))
+            .child(Self::sample(
+                "Interaction row",
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(metrics::SPACE_1)
+                    .child(IconButton::new(
+                        "gallery-interaction",
+                        Icon::Settings,
+                        "Interaction",
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .type_style(TypeStyle::Ui)
+                            .text_color(theme.colors().text)
+                            .child("On click → Navigate to Details"),
+                    )
+                    .child(IconButton::new(
+                        "gallery-interaction-remove",
+                        Icon::Minus,
+                        "Remove",
+                    )),
                 cx,
             ))
     }
