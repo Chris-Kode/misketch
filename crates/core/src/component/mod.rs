@@ -31,13 +31,18 @@ pub(crate) use sync::sync;
 /// An instance's `property_values` are its own: a nested instance's value
 /// falls back to the value its main component's nested instance sets (see
 /// [`Document::instance_properties`]) rather than being copied from it.
-const LINK_FIELDS: [&str; 6] = [
+const LINK_FIELDS: [&str; 11] = [
     "source",
     "overrides",
     "description",
     "component_properties",
     "swapped",
     "property_values",
+    "linked_libraries",
+    "library_imports",
+    "library_key",
+    "library_version",
+    "library_page",
 ];
 
 /// Properties of an instance's root that belong to the instance itself.
@@ -431,6 +436,8 @@ fn mirror_of(source: &Node) -> Node {
     node.description.clear();
     node.component_properties.clear();
     node.swapped = None;
+    node.library_key = None;
+    node.library_version.clear();
     node
 }
 

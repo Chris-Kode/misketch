@@ -429,6 +429,20 @@ node_fields! {
     /// The mode this node (and everything below it, unless overridden) uses
     /// for each variable collection.
     variable_modes: BTreeMap<CollectionId, ModeId> = BTreeMap::new(),
+
+    /// The document root only: the projects linked as libraries.
+    linked_libraries: Vec<crate::LinkedLibrary> = Vec::new(),
+    /// The document root only: which local styles, variables and variable
+    /// collections are copies of library assets.
+    library_imports: crate::LibraryImports = crate::LibraryImports::default(),
+    /// Layers copied from a library: the library and the layer they copy.
+    library_key: Option<crate::LibraryKey> = None,
+    /// A component or component set copied from a library: the version of
+    /// the library asset it was copied at.
+    library_version: String = String::new(),
+    /// Pages only: the hidden page holding components copied from
+    /// libraries.
+    library_page: bool = false,
 }
 
 impl Node {
