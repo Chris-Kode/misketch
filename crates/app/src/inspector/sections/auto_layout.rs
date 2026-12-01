@@ -1,19 +1,26 @@
-//! Auto layout: for frames, the flow (horizontal, vertical, wrap), gap with
-//! its "auto" (space between) state, padding combined or per side, the 3×3
-//! alignment grid, strokes included and first on top; for the layers inside
-//! auto layout (and for the frames themselves), width and height sizing
-//! with min and max, and absolute position.
+//! Auto layout: for frames, the flow (horizontal, vertical, wrap, grid),
+//! gap with its "auto" (space between) state, the gap between wrapped lines
+//! or grid rows (with "auto" for wrapped lines), a grid's column and row
+//! tracks, padding combined or per side, the 3×3 alignment grid, strokes
+//! included and first on top; for the layers inside auto layout (and for
+//! the frames themselves), width and height sizing with min and max,
+//! absolute position, and a grid child's cell (or automatic placement).
 
 use gpui::{Context, IntoElement, Window, div, prelude::*};
 use misketch_core::{
-    BoundProperty, CrossAlign, LayoutMode, Node, NodeKind, Padding, PrimaryAlign, Sizing,
+    AlignContent, BoundProperty, CrossAlign, GridCell, LayoutMode, Node, NodeKind, Padding,
+    PrimaryAlign, Sizing,
 };
 use misketch_editor::{
-    AutoLayoutArgs, PaddingInput, Properties, SizingArgs,
-    commands::{AutoLayoutAdd, AutoLayoutRemove},
+    AutoLayoutArgs, PaddingInput, Properties, SizingArgs, Targets,
+    commands::{AutoLayoutAdd, AutoLayoutRemove, GridPlace, GridSet},
 };
 
-use super::{Controls, cell, held_row, row, row_with};
+use super::{
+    Controls, cell,
+    grid_tracks::{Axis, TrackList},
+    held_row, row, row_with,
+};
 use crate::{
     components::{
         IconButton, PanelSection,
@@ -35,6 +42,7 @@ enum Flow {
     Horizontal,
     Vertical,
     Wrap,
+    Grid,
 }
 
 fn has_auto_layout(node: &Node) -> bool {
@@ -132,6 +140,43 @@ fn bound(read: fn(&Node) -> Option<f64>, write: fn(Option<f64>) -> SizingArgs) -
     )
 }
 
+/// Whether `node` sits in a grid auto layout.
+fn in_grid(selection: &Selection, node: &Node) -> bool {
+    selection
+        .parent_of(node)
+        .is_some_and(|parent| parent.layout.mode == LayoutMode::Grid)
+}
+
+/// A part of a grid child's cell, shown plus `offset` (columns and rows
+/// are counted from 1 on screen, from 0 in the file); `None` (hidden) while
+/// the child is placed automatically. Changes run `grid.place`.
+fn grid_cell(part: fn(&mut GridCell) -> &mut u32, offset: u32) -> Property<f64> {
+    Property::new(
+        &["grid_cell"],
+        move |node| {
+            node.grid_cell
+                .map(|mut cell| f64::from(*part(&mut cell) + offset))
+        },
+        |_, _| None,
+    )
+    .routed(move |node, value| {
+        let mut cell = node.grid_cell?;
+        let shown = value.round().max(1.) as u32;
+        *part(&mut cell) = shown - offset;
+        Some(place(node, Some(cell)))
+    })
+}
+
+fn place(node: &Node, cell: Option<GridCell>) -> Write {
+    Write::command(GridPlace {
+        layers: Targets::layers([node.id()]),
+        column: cell.map(|cell| cell.column),
+        row: cell.map(|cell| cell.row),
+        column_span: cell.map(|cell| cell.column_span),
+        row_span: cell.map(|cell| cell.row_span),
+    })
+}
+
 /// One side of a padding.
 type Side = fn(&mut Padding) -> &mut f64;
 
@@ -153,11 +198,23 @@ pub struct AutoLayoutSection {
     height: Choice<Sizing>,
     bounds: [NumberControl; 4],
     absolute: Toggle,
+    /// Space between wrapped lines: packed or spread.
+    packed_lines: Toggle,
+    columns: TrackList,
+    rows: TrackList,
+    auto_cell: Toggle,
+    /// A grid child's column, row and spans.
+    cell: [NumberControl; 4],
     alignment: Option<(LayoutMode, PrimaryAlign, CrossAlign)>,
     has_layout: bool,
     can_add: bool,
     is_child: bool,
     wraps: bool,
+    is_grid: bool,
+    /// Whether the selection is all children of grids.
+    in_grid: bool,
+    /// Whether they have explicit cells (not placed automatically).
+    placed: bool,
     sides_expanded: bool,
     bounds_expanded: bool,
 }
@@ -169,9 +226,11 @@ impl Section for AutoLayoutSection {
                 Opt::icon(Flow::Horizontal, Icon::AutoLayoutHorizontal, "Horizontal"),
                 Opt::icon(Flow::Vertical, Icon::AutoLayoutVertical, "Vertical"),
                 Opt::icon(Flow::Wrap, Icon::AutoLayoutWrap, "Wrap"),
+                Opt::icon(Flow::Grid, Icon::Grid, "Grid"),
             ],
             layout(
                 |node| match (node.layout.mode, node.layout.wrap) {
+                    (LayoutMode::Grid, _) => Flow::Grid,
                     (LayoutMode::Vertical, _) => Flow::Vertical,
                     (_, true) => Flow::Wrap,
                     _ => Flow::Horizontal,
@@ -184,7 +243,63 @@ impl Section for AutoLayoutSection {
                     wrap: Some(*flow == Flow::Wrap),
                     ..AutoLayoutArgs::default()
                 },
+            )
+            // A frame becomes a grid through `grid.set`, which gives it
+            // tracks (two equal columns) and places its children.
+            .routed(|node, flow| {
+                (*flow == Flow::Grid && node.layout.mode != LayoutMode::Grid).then(|| {
+                    Write::command(GridSet {
+                        layers: Targets::layers([node.id()]),
+                        ..GridSet::default()
+                    })
+                })
+            }),
+            edits,
+        );
+        let packed_lines = Toggle::pressed(
+            Icon::DistributeVertical,
+            "Auto line gap (space between)",
+            layout(
+                |node| node.layout.align_content == AlignContent::SpaceBetween,
+                |_, auto| AutoLayoutArgs {
+                    align_content: Some(if *auto {
+                        AlignContent::SpaceBetween
+                    } else {
+                        AlignContent::Packed
+                    }),
+                    ..AutoLayoutArgs::default()
+                },
             ),
+            edits,
+        );
+        let auto_cell = Toggle::checkbox(
+            "Auto placement",
+            Property::new(
+                &["grid_cell"],
+                |node| Some(node.grid_cell.is_none()),
+                |_, _| None,
+            )
+            .routed(|node, auto| {
+                if *auto {
+                    return Some(place(node, None));
+                }
+                // Pin the child to the cell it is in now.
+                let id = node.id();
+                Some(Write::steps(move |start, session, cx| {
+                    let document = session.editor().document();
+                    let Some(parent) = document.parent(id) else {
+                        return;
+                    };
+                    let center = document.world_bounds(id).center();
+                    let Some(cell) = document.grid_cell_at(parent, center) else {
+                        return;
+                    };
+                    let Some(node) = document.node(id).cloned() else {
+                        return;
+                    };
+                    place(&node, Some(cell)).apply(start, session, cx);
+                }))
+            }),
             edits,
         );
         let space_between = Toggle::pressed(
@@ -360,9 +475,26 @@ impl Section for AutoLayoutSection {
                 ),
             ),
         ];
+        let cell = [
+            ("Col", grid_cell(|cell| &mut cell.column, 1)),
+            ("Row", grid_cell(|cell| &mut cell.row, 1)),
+            ("Cols", grid_cell(|cell| &mut cell.column_span, 0)),
+            ("Rows", grid_cell(|cell| &mut cell.row_span, 0)),
+        ];
+        let cell = cell.map(|(label, property)| {
+            controls.number_in(label, "", (1., f64::from(u32::MAX)), property)
+        });
         Self {
             edits: edits.clone(),
             flow,
+            packed_lines,
+            columns: TrackList::new(Axis::Columns, edits),
+            rows: TrackList::new(Axis::Rows, edits),
+            auto_cell,
+            cell,
+            is_grid: false,
+            in_grid: false,
+            placed: false,
             gap,
             cross_gap,
             space_between,
@@ -396,6 +528,18 @@ impl Section for AutoLayoutSection {
         self.is_child = selection.all(|node| in_auto_layout(selection, node));
         self.flow.show(inspection, cx);
         self.wraps = self.flow.value() == Some(&Flow::Wrap);
+        self.is_grid = self.flow.value() == Some(&Flow::Grid);
+        self.packed_lines.show(inspection);
+        if self.is_grid {
+            self.columns.show(inspection, window, cx);
+            self.rows.show(inspection, window, cx);
+        }
+        self.in_grid = selection.all(|node| in_grid(selection, node));
+        self.auto_cell.show(inspection);
+        self.placed = false;
+        for control in &mut self.cell {
+            self.placed |= control.show(inspection, window, cx);
+        }
         self.gap.show(inspection, window, cx);
         self.cross_gap.show(inspection, window, cx);
         self.space_between.show(inspection);
@@ -495,24 +639,35 @@ impl AutoLayoutSection {
         };
         // The alignment grid takes the first column; gap (and the gap
         // between wrapped lines) the second, with "auto" beside it.
+        // A grid's gaps separate columns (G) and rows (R).
         let spacing = div()
             .flex()
             .flex_col()
             .gap(metrics::GROUP_GAP)
             .child(self.gap.field())
-            .when(self.wraps, |this| this.child(self.cross_gap.field()));
+            .when(self.wraps || self.is_grid, |this| {
+                this.child(self.cross_gap.field())
+            });
+        let autos = div()
+            .flex()
+            .flex_col()
+            .gap(metrics::GROUP_GAP)
+            .when(!self.is_grid, |this| {
+                this.child(self.space_between.element("space-between"))
+            })
+            .when(self.wraps, |this| {
+                this.child(self.packed_lines.element("packed-lines"))
+            });
         div()
             .flex()
             .flex_col()
             .gap(metrics::GROUP_GAP)
             .child(row([self.flow.element("layout-flow")]))
-            .child(
-                row_with(
-                    [cell(grid), cell(spacing)],
-                    self.space_between.element("space-between"),
-                )
-                .items_start(),
-            )
+            .child(row_with([cell(grid), cell(spacing)], autos).items_start())
+            .when(self.is_grid, |this| {
+                this.child(self.columns.render(cx))
+                    .child(self.rows.render(cx))
+            })
             .child(padding)
             .child(self.strokes_included.element("strokes-included"))
             .child(self.first_on_top.element("first-on-top"))
@@ -543,6 +698,20 @@ impl AutoLayoutSection {
             })
             .when(self.is_child, |this| {
                 this.child(self.absolute.element("absolute"))
+            })
+            .when(self.in_grid, |this| {
+                let [column, row_index, column_span, row_span] = &self.cell;
+                this.child(self.auto_cell.element("auto-cell"))
+                    .when(self.placed, |this| {
+                        this.child(held_row(
+                            row([cell(column.field()), cell(row_index.field())]),
+                            column.is_held() || row_index.is_held(),
+                        ))
+                        .child(held_row(
+                            row([cell(column_span.field()), cell(row_span.field())]),
+                            column_span.is_held() || row_span.is_held(),
+                        ))
+                    })
             })
     }
 }
