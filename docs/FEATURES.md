@@ -6,6 +6,27 @@ A study of Figma Design's feature set, mapped onto misketch. Every feature here 
 
 **Tier:** `1` the editor is unusable without it · `2` expected by anyone coming from Figma · `3` depth and polish.
 
+## Where things stand
+
+The work lands in layers: the headless engine first, then the interface on top of it. A feature is `done` only when a person can use it in the client *and* the agent can use it through the same command.
+
+| Layer | State |
+|---|---|
+| Document model, per-actor undo, project folders, autosave format | merged |
+| Geometry: outlines, corner smoothing, arcs, booleans, bounds, hit testing, vector editing model | merged |
+| Layout: constraints, group fitting, auto layout (wrap, baseline, hug/fill, min/max), scale tool | merged |
+| Text: fonts, shaping, layout, carets, mixed styles | merged |
+| Components and instances, styles, variables with modes | merged |
+| Renderer: all paints, strokes, effects, masks, blend modes; tiles with lifting for drags; PNG/JPG/WebP/SVG/PDF export | merged |
+| SVG import | merged |
+| Editor: actors, 119 commands, history with runs and gestures, snapping | merged; commands for components, styles, variables, booleans and vector editing still to add |
+| Agent: MCP server, Claude Code driver, MCP configuration | merged; wiring into the client in progress |
+| Self-update, CI and the macOS release workflow | merged; first release dry run pending |
+| Client shell: theme, components, window layout, command bar, menus | merged, on placeholder data |
+| Client wiring: real projects, layers, history, canvas and tools, inspector, thread | in progress |
+
+The tables below keep `planned` until the feature is usable end to end.
+
 ## 1. Files and projects
 
 | Feature | Figma behavior | Tier | Status |
