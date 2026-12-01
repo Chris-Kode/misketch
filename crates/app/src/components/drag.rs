@@ -43,11 +43,17 @@ pub fn pointer_capture(
 
 actions!(gesture, [CancelGesture]);
 
-const KEY_CONTEXT: &str = "Gesture";
+/// The key context in which Esc means [`CancelGesture`]; a modal view can
+/// use it too, so Esc closes it ahead of Esc's other meanings.
+pub const ESCAPE_CONTEXT: &str = "Gesture";
 
 /// Binds Esc to cancelling a gesture in progress. Call once at startup.
 pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("escape", CancelGesture, Some(KEY_CONTEXT))]);
+    cx.bind_keys([KeyBinding::new(
+        "escape",
+        CancelGesture,
+        Some(ESCAPE_CONTEXT),
+    )]);
 }
 
 /// Calls `on_escape` when Esc is pressed while `focus` is focused, ahead of
@@ -61,7 +67,7 @@ pub fn escape_capture(
     div()
         .absolute()
         .size_0()
-        .key_context(KEY_CONTEXT)
+        .key_context(ESCAPE_CONTEXT)
         .track_focus(focus)
         .on_action(move |_: &CancelGesture, window, cx| on_escape(window, cx))
 }

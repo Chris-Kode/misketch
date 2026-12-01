@@ -3,7 +3,7 @@
 //! for shadows; radius for blurs) and remove.
 
 use gpui::{Context, Entity, IntoElement, SharedString, Window, div, prelude::*};
-use misketch_core::{Blur, Color, Effect, Shadow, StyleSlot};
+use misketch_core::{Blur, BoundProperty, Color, Effect, Shadow, StyleSlot};
 use misketch_editor::Properties;
 
 use super::{Controls, cell, held_row, row, side_popover, style_slot::StyleSlotControl};
@@ -176,8 +176,16 @@ impl EffectDetail {
             edits,
         );
         let mut controls = Controls::new(edits, window, cx);
-        let x = controls.number("X", amount(index, |shadow| &mut shadow.x, None));
-        let y = controls.number("Y", amount(index, |shadow| &mut shadow.y, None));
+        let x = controls.number(
+            "X",
+            amount(index, |shadow| &mut shadow.x, None)
+                .bindable(BoundProperty::EffectX { effect: index }),
+        );
+        let y = controls.number(
+            "Y",
+            amount(index, |shadow| &mut shadow.y, None)
+                .bindable(BoundProperty::EffectY { effect: index }),
+        );
         let blur = controls.number_in(
             "B",
             "",
@@ -186,9 +194,14 @@ impl EffectDetail {
                 index,
                 |shadow| &mut shadow.blur,
                 Some(|blur| &mut blur.radius),
-            ),
+            )
+            .bindable(BoundProperty::EffectBlur { effect: index }),
         );
-        let spread = controls.number("S", amount(index, |shadow| &mut shadow.spread, None));
+        let spread = controls.number(
+            "S",
+            amount(index, |shadow| &mut shadow.spread, None)
+                .bindable(BoundProperty::EffectSpread { effect: index }),
+        );
         let hex = controls.text(
             "#",
             effect(
@@ -200,7 +213,8 @@ impl EffectDetail {
                             .map_or(color, |parsed| parsed.with_alpha(color.a))
                     })
                 },
-            ),
+            )
+            .bindable(BoundProperty::EffectColor { effect: index }),
         );
         let opacity = controls.number_in(
             "",
