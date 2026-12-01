@@ -10,6 +10,7 @@ repository = "https://github.com/Chris-Kode/misketch"
 
 [workspace.dependencies]
 misketch-core = { path = "crates/core" }
+misketch-import = { path = "crates/import" }
 misketch-render = { path = "crates/render" }
 misketch-editor = { path = "crates/editor" }
 misketch-agent = { path = "crates/agent" }

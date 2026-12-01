@@ -7,13 +7,14 @@ misketch is a local design tool (in the spirit of Figma) where a person and an a
 ```
 crates/core     misketch-core     document model, edits, geometry, text layout, auto layout, project files
 crates/render   misketch-render   document → pixels, tiles for the canvas, export (PNG, JPG, WebP, SVG, PDF)
+crates/import   misketch-import   files from other tools → layers (SVG)
 crates/editor   misketch-editor   actors, selection, the command set, per-actor history
 crates/agent    misketch-agent    Claude Code process driver, MCP server exposing the command set
 crates/update   misketch-update   self-update from GitHub releases
 crates/app      misketch (bin)    the GPUI client: canvas, panels, tools, command bar, thread
 ```
 
-Dependencies point one way: `core ← render ← editor ← agent ← app`, and `update ← app`. Only `app` depends on GPUI. Everything below `app` is headless, so the whole product can run without a window (`misketch mcp`, exports, the agent editing a project that is not open).
+Dependencies point one way: `core ← render, import ← editor ← agent ← app`, and `update ← app`. Only `app` depends on GPUI. Everything below `app` is headless, so the whole product can run without a window (`misketch mcp`, exports, the agent editing a project that is not open).
 
 Each crate hides one body of knowledge behind a small interface:
 
@@ -21,6 +22,7 @@ Each crate hides one body of knowledge behind a small interface:
 |---|---|---|
 | `core` | How the tree stays consistent, how undo data is captured, fonts and shaping, flex layout, the on-disk format | `Document`, `document.edit()` → `Change`, `text::layout`, `Project::open/save` |
 | `render` | Rasterization, caching, tiling, encoders | `Renderer::render(&Document, node, scale) -> Image`, a canvas tile source, `export(...)` |
+| `import` | Foreign file formats | `import_svg(&mut edit, &assets, svg, parent) -> NodeId` |
 | `editor` | Actor state, command dispatch, history bookkeeping | `Editor::run(actor, command)`, `Editor::commands()`, read accessors |
 | `agent` | The Claude Code stream-json protocol, MCP wire protocol, process lifecycle | `Agent::send(prompt)`, an event stream, `serve_mcp(editor)` |
 | `update` | GitHub API, asset selection, verification, swapping the binary | `Updater::check()`, `Updater::install(release)` |
