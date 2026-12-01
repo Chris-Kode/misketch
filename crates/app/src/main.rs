@@ -7,12 +7,14 @@
 mod actor;
 mod app;
 mod assets;
+mod canvas;
 mod command_bar;
 mod commands;
 mod components;
 mod fuzzy;
 mod gallery;
 mod icons;
+mod inspector;
 mod keymap;
 mod menu_bar;
 mod placeholder;

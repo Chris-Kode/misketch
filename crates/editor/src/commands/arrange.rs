@@ -1,8 +1,8 @@
 //! Position, size and rotation, and arranging layers relative to each
 //! other: align, distribute, tidy up.
 
-use kurbo::{Rect, Vec2};
-use misketch_core::{NodeId, NodeKind};
+use kurbo::{Affine, Point, Rect, Size, Vec2};
+use misketch_core::{Document, NodeId, NodeKind};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -18,6 +18,7 @@ pub(super) fn register(registry: &mut Registry) {
     registry.add::<LayerSetPosition>();
     registry.add::<LayerResize>();
     registry.add::<LayerRotate>();
+    registry.add::<LayerSetBounds>();
     registry.add::<LayerAlign>();
     registry.add::<LayerDistribute>();
     registry.add::<LayerTidyUp>();
@@ -186,13 +187,19 @@ pub struct LayerRotate {
     pub layers: Targets,
     /// Degrees to add to the current rotation; positive is counterclockwise.
     pub degrees: f64,
+    /// X of the point to rotate around, in page coordinates. Omit `pivot_x`
+    /// and `pivot_y` to rotate around the center of the layers' combined
+    /// bounds (a single layer turns around its own center).
+    pub pivot_x: Option<f64>,
+    /// Y of the point to rotate around, in page coordinates.
+    pub pivot_y: Option<f64>,
 }
 
 impl Command for LayerRotate {
     type Output = ();
     const ID: &'static str = "layer.rotate";
     const LABEL: &'static str = "Rotate";
-    const DESCRIPTION: &'static str = "Rotates each layer around its own center by `degrees` (counterclockwise). Set an absolute angle with layer.set `rotation`. Returns nothing.";
+    const DESCRIPTION: &'static str = "Rotates layers by `degrees` (counterclockwise) around a pivot: by default the center of their combined bounds, as when dragging a rotation handle (in a drag gesture the pivot stays where the gesture began). Set an absolute angle with layer.set `rotation`. Returns nothing.";
     const CATEGORY: Category = Category::Arrange;
     const KIND: CommandKind = CommandKind::Edit;
     const NEEDS_SELECTION: bool = true;
@@ -203,17 +210,147 @@ impl Command for LayerRotate {
 
     fn run(self, context: &mut Context) -> Result<(), CommandError> {
         let layers = context.targets(&self.layers)?;
-        context.edit(|edit| {
-            for id in layers {
-                let Some(center) = edit.node(id).map(|node| node.local_bounds().center()) else {
-                    continue;
+        let pivot = match (self.pivot_x, self.pivot_y) {
+            (None, None) => {
+                let origin = context.gesture_origin();
+                let center = match layers.as_slice() {
+                    [single] => origin
+                        .node(*single)
+                        .map(|node| origin.world_transform(*single) * node.local_bounds().center()),
+                    _ => origin
+                        .bounds_of(layers.iter().copied())
+                        .map(|bounds| bounds.center()),
                 };
-                let pivot = edit.world_transform(id) * center;
-                edit.rotate_around([id], self.degrees, pivot);
+                center.unwrap_or_else(|| {
+                    let document = context.document();
+                    document
+                        .bounds_of(layers.iter().copied())
+                        .unwrap_or_default()
+                        .center()
+                })
+            }
+            (x, y) => Point::new(x.unwrap_or_default(), y.unwrap_or_default()),
+        };
+        context.edit(|edit| edit.rotate_around(layers, self.degrees, pivot));
+        Ok(())
+    }
+}
+
+/// Scales layers to new combined bounds.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+pub struct LayerSetBounds {
+    /// Layers to resize. Omit to use the selection.
+    #[serde(default)]
+    pub layers: Targets,
+    /// The left edge of the new combined bounds, in page coordinates. With a
+    /// negative `width`, the right edge.
+    pub x: f64,
+    /// The top edge of the new combined bounds, in page coordinates. With a
+    /// negative `height`, the bottom edge.
+    pub y: f64,
+    /// The new combined width in pixels; negative mirrors the layers left to
+    /// right.
+    pub width: f64,
+    /// The new combined height in pixels; negative mirrors the layers top to
+    /// bottom.
+    pub height: f64,
+}
+
+impl Command for LayerSetBounds {
+    type Output = ();
+    const ID: &'static str = "layer.set_bounds";
+    const LABEL: &'static str = "Resize selection";
+    const DESCRIPTION: &'static str = "Fits layers to new combined bounds in page coordinates, as dragging a selection handle does: each layer's box scales with the combined box and keeps its rotation, a negative width or height mirrors across the opposite edge, and children follow their constraints and auto layout. In a drag gesture every call starts from the bounds the gesture began with. Returns nothing.";
+    const CATEGORY: Category = Category::Arrange;
+    const KIND: CommandKind = CommandKind::Edit;
+    const NEEDS_SELECTION: bool = true;
+
+    fn run(self, context: &mut Context) -> Result<(), CommandError> {
+        let layers = context.targets(&self.layers)?;
+        let origin = context.gesture_origin();
+        let base = if layers.iter().all(|id| origin.contains(*id)) {
+            origin
+        } else {
+            context.document()
+        };
+        let layers = geometry::topmost(base, &layers);
+        let old = base
+            .bounds_of(layers.iter().copied())
+            .expect("targets are never empty");
+        let target = Rect::new(self.x, self.y, self.x + self.width, self.y + self.height);
+        let alone = layers.len() == 1;
+        let placements: Vec<(NodeId, Size, Affine)> = layers
+            .iter()
+            .filter_map(|id| Some((*id, scaled_placement(base, *id, old, target, alone)?)))
+            .map(|(id, (size, world))| (id, size, world))
+            .collect();
+        context.edit(|edit| {
+            for (id, size, world) in placements {
+                let parent = edit.parent(id).map(|parent| edit.world_transform(parent));
+                edit.resize(id, size.to_rect());
+                let local = parent.unwrap_or_default().inverse() * world;
+                edit.update(id, |node| node.transform = local);
             }
         });
         Ok(())
     }
+}
+
+/// Where layer `id` of `document` goes when its selection's bounds `old`
+/// become `target` (whose negative sides mirror): its new size and its new
+/// page transform. Each layer keeps its rotation (mirrored when the target
+/// mirrors) and its center follows the scaling. A lone layer is sized so
+/// its rotated box fills `target` exactly; in a selection, each layer's
+/// sides stretch by the selection's scale along them.
+fn scaled_placement(
+    document: &Document,
+    id: NodeId,
+    old: Rect,
+    target: Rect,
+    alone: bool,
+) -> Option<(Size, Affine)> {
+    let node = document.node(id)?;
+    let ratio = |new: f64, old: f64| if old.abs() < 1e-9 { 1.0 } else { new / old };
+    let (sx, sy) = (
+        ratio(target.width(), old.width()),
+        ratio(target.height(), old.height()),
+    );
+    let map = Affine::translate(target.origin().to_vec2())
+        * Affine::scale_non_uniform(sx, sy)
+        * Affine::translate(-old.origin().to_vec2());
+    let world = document.world_transform(id);
+    let [a, b, c, d, ..] = world.as_coeffs();
+    let (along_x, along_y) = (Vec2::new(a, b), Vec2::new(c, d));
+    let unit = |vector: Vec2| vector / vector.hypot().max(1e-9);
+    let mirror = |vector: Vec2| Vec2::new(vector.x * sx.signum(), vector.y * sy.signum());
+    let (x_axis, y_axis) = (unit(mirror(along_x)), unit(mirror(along_y)));
+    let stretched = |vector: Vec2| Vec2::new(vector.x * sx, vector.y * sy).hypot();
+    let mut size = Size::new(
+        node.size.width * stretched(along_x),
+        node.size.height * stretched(along_y),
+    );
+    if alone && let Some(exact) = filling_size(x_axis, target.size()) {
+        size = exact;
+    }
+    let linear = Affine::new([x_axis.x, x_axis.y, y_axis.x, y_axis.y, 0.0, 0.0]);
+    let center = map * (world * node.local_bounds().center());
+    let origin = center - (linear * Point::new(size.width / 2.0, size.height / 2.0)).to_vec2();
+    Some((size, Affine::translate(origin.to_vec2()) * linear))
+}
+
+/// The size of a box turned so its width runs along `x_axis` whose
+/// axis-aligned bounds are `bounds`, or `None` near 45° where no single
+/// answer exists (or when the bounds cannot be filled).
+fn filling_size(x_axis: Vec2, bounds: Size) -> Option<Size> {
+    let (cos, sin) = (x_axis.x.abs(), x_axis.y.abs());
+    let determinant = cos * cos - sin * sin;
+    if determinant.abs() < 0.05 {
+        return None;
+    }
+    let (width, height) = (bounds.width.abs(), bounds.height.abs());
+    let box_width = (width * cos - height * sin) / determinant;
+    let box_height = (height * cos - width * sin) / determinant;
+    (box_width > 0.0 && box_height > 0.0).then(|| Size::new(box_width, box_height))
 }
 
 /// An edge or center line to align to.

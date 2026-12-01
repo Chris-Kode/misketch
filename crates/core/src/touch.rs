@@ -20,6 +20,12 @@ pub(crate) enum Origin {
     /// holds then, which keeps undo exact and leaves overrides made by others
     /// in the meantime alone.
     Propagated,
+    /// A value a node takes from a style or variable it already used, after
+    /// the library, its modes or its place in the tree changed. Like
+    /// [`Origin::Propagated`], its inverse is not recorded: replay resolves
+    /// again from whatever the replayed change did to the library, which
+    /// leaves alone nodes detached by others in the meantime.
+    Resolved,
     /// Derived layout worked out by settling (auto layout, group bounds,
     /// text boxes, sizing rules). Replaying it restores derived values; it
     /// is never mirrored into instances, which settle their own layout.
@@ -53,7 +59,8 @@ pub(crate) enum Touched {
 impl Touch {
     /// Describes `op`, which has just been applied; `old_parent` is the
     /// parent its node had before.
-    pub(crate) fn new(op: &Op, old_parent: Option<NodeId>, origin: Origin) -> Self {
+    /// Operations on styles and variables touch no node: `None`.
+    pub(crate) fn new(op: &Op, old_parent: Option<NodeId>, origin: Origin) -> Option<Self> {
         let what = match op {
             Op::Insert { node, .. } => Touched::Placed {
                 id: node.id(),
@@ -68,7 +75,12 @@ impl Touch {
                 id: *id,
                 fields: patch.fields(),
             },
+            Op::Style { .. }
+            | Op::StyleOrder { .. }
+            | Op::Collection { .. }
+            | Op::CollectionOrder { .. }
+            | Op::Variable { .. } => return None,
         };
-        Self { what, origin }
+        Some(Self { what, origin })
     }
 }

@@ -107,12 +107,12 @@ pub(crate) fn set_properties(
 pub(crate) fn update_targets(
     context: &mut Context,
     targets: &Targets,
-    change: impl Fn(&mut Node),
+    mut change: impl FnMut(&mut Node),
 ) -> Result<Vec<NodeId>, CommandError> {
     let layers = context.targets(targets)?;
     context.edit(|edit| {
         for id in &layers {
-            edit.update(*id, &change);
+            edit.update(*id, &mut change);
         }
     });
     Ok(layers)

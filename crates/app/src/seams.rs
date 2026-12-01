@@ -5,9 +5,9 @@
 //! from. [`crate::placeholder`] provides fake data until the real crates are
 //! wired in.
 
-use gpui::{AnyElement, App, Bounds, Hsla, Pixels, Point, SharedString, Window};
+use gpui::SharedString;
 
-use crate::{actor::Actor, components::field::FieldLabel, icons::Icon};
+use crate::actor::Actor;
 
 /// One command entry as the command bar, menus and keymap list it: a
 /// command id with the arguments to run it with (DESIGN.md §2: every change
@@ -50,65 +50,6 @@ pub struct ThreadMessage {
     pub changes: Option<usize>,
 }
 
-/// A value shown in an inspector field.
-#[derive(Clone, Debug, PartialEq)]
-pub enum InspectorValue {
-    /// A number (with an optional unit).
-    Number(f64),
-    /// Text.
-    Text(SharedString),
-    /// The selection disagrees.
-    Mixed,
-}
-
-/// One field of an inspector section.
-#[derive(Clone, Debug)]
-pub struct InspectorField {
-    /// The property this edits, as a command argument (`x`, `width`).
-    pub property: SharedString,
-    /// The field's label.
-    pub label: FieldLabel,
-    /// The current value.
-    pub value: InspectorValue,
-    /// Unit shown after numbers.
-    pub unit: Option<SharedString>,
-    /// Another actor changing this property right now.
-    pub held_by: Option<Actor>,
-}
-
-/// One paint row (fills and strokes): a swatch, a hex value and opacity.
-#[derive(Clone, Debug)]
-pub struct InspectorPaint {
-    /// The document color, shown unaltered.
-    pub color: Hsla,
-    /// Hex, without `#`.
-    pub hex: SharedString,
-    /// Opacity in percent.
-    pub opacity: f64,
-}
-
-/// A quiet button in an inspector section's title row ("Add fill").
-#[derive(Clone, Debug)]
-pub struct SectionAction {
-    /// The icon.
-    pub icon: Icon,
-    /// The command it runs (its label shows in the tooltip).
-    pub command: CommandInfo,
-}
-
-/// One inspector section: a title and rows of fields or paints.
-#[derive(Clone, Debug)]
-pub struct InspectorSection {
-    /// Title ("Layout", "Fill").
-    pub title: SharedString,
-    /// Buttons in the title row.
-    pub actions: Vec<SectionAction>,
-    /// Field rows, two fields per row at most.
-    pub rows: Vec<Vec<InspectorField>>,
-    /// Paint rows.
-    pub paints: Vec<InspectorPaint>,
-}
-
 /// A project the start screen lists.
 #[derive(Clone, Debug)]
 pub struct RecentProject {
@@ -127,88 +68,4 @@ impl RecentProject {
             None => self.folder.display().to_string().into(),
         }
     }
-}
-
-/// What another actor is doing on the canvas right now.
-#[derive(Clone, Debug)]
-pub struct Presence {
-    /// The actor.
-    pub actor: Actor,
-    /// Where their cursor points, in document coordinates.
-    pub cursor: Point<Pixels>,
-    /// Their selection or the layers they are reading, in document
-    /// coordinates.
-    pub selection: Option<(Bounds<Pixels>, crate::actor::SelectionMode)>,
-    /// Status line (`reading 12 layers`).
-    pub status: Option<SharedString>,
-    /// Whether they are idle (cursor parked at 60%).
-    pub idle: bool,
-}
-
-/// What part of the document the canvas region shows: a zoom (1.0 = 100%)
-/// and where the document origin sits in the region, in region pixels.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Viewport {
-    /// Screen pixels per document pixel.
-    pub zoom: f32,
-    /// The document origin's position in the canvas region.
-    pub offset: Point<Pixels>,
-}
-
-impl Default for Viewport {
-    fn default() -> Self {
-        Self {
-            zoom: 1.,
-            offset: Point::default(),
-        }
-    }
-}
-
-impl Viewport {
-    /// The smallest zoom (1%).
-    pub const MIN_ZOOM: f32 = 0.01;
-    /// The largest zoom (25600%).
-    pub const MAX_ZOOM: f32 = 256.;
-
-    /// Where a document point appears in the canvas region.
-    pub fn to_region(self, point: Point<Pixels>) -> Point<Pixels> {
-        self.offset + point * self.zoom
-    }
-
-    /// Where document bounds appear in the canvas region.
-    pub fn bounds_to_region(self, bounds: Bounds<Pixels>) -> Bounds<Pixels> {
-        let size = gpui::size(
-            bounds.size.width * self.zoom,
-            bounds.size.height * self.zoom,
-        );
-        Bounds::new(self.to_region(bounds.origin), size)
-    }
-
-    /// This viewport zoomed to `zoom` (clamped), keeping the document point
-    /// under `anchor` (region pixels) where it is, as pinching does.
-    pub fn zoomed_at(&self, zoom: f32, anchor: Point<Pixels>) -> Self {
-        let zoom = zoom.clamp(Self::MIN_ZOOM, Self::MAX_ZOOM);
-        Self {
-            zoom,
-            offset: anchor - (anchor - self.offset) * (zoom / self.zoom),
-        }
-    }
-
-    /// This viewport moved by `delta` region pixels (two-finger pan).
-    pub fn panned(&self, delta: Point<Pixels>) -> Self {
-        Self {
-            zoom: self.zoom,
-            offset: self.offset + delta,
-        }
-    }
-}
-
-/// The canvas region's content: the renderer's tiles and the editor's
-/// overlays (your selection, handles, guides) go here. The canvas region
-/// owns the viewport and turns trackpad gestures into it (two-finger pan,
-/// pinch and ⌘-scroll zoom around the pointer).
-pub trait CanvasContent {
-    /// Builds the canvas pixels for `viewport`. Called every frame the region
-    /// is drawn; draw overlays at a constant screen size.
-    fn render(&self, viewport: &Viewport, window: &mut Window, cx: &mut App) -> AnyElement;
 }

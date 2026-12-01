@@ -30,6 +30,7 @@ mod history;
 mod properties;
 mod registry;
 pub mod snap;
+pub mod text_index;
 
 pub use actor::{Actor, ActorId, ActorKind, PresenceColor, Role, Status, Viewport};
 pub use build::{Created, LayerKind, LayerSpec};

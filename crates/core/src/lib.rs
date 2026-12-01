@@ -17,6 +17,7 @@ mod document;
 mod effect;
 mod hit;
 mod layout;
+pub mod library;
 mod node;
 mod page_index;
 mod paint;
@@ -27,6 +28,7 @@ pub mod text;
 mod touch;
 mod transform;
 mod vector;
+mod vector_shape;
 
 pub use assets::Assets;
 pub use color::Color;
@@ -36,6 +38,10 @@ pub use hit::{Hit, HitPart, RectHit};
 pub use layout::{
     AutoLayout, Constraint, Constraints, CrossAlign, Guide, GuideAxis, LayoutGrid, LayoutItem,
     LayoutMode, Padding, PrimaryAlign, Sizing,
+};
+pub use library::{
+    BoundProperty, CollectionId, Library, Mode, ModeId, Style, StyleId, StyleKind, StyleSlot,
+    StyleValue, Variable, VariableCollection, VariableId, VariableKind, VariableValue,
 };
 pub use node::{
     ArcData, BooleanOp, ExportConstraint, ExportFormat, ExportSetting, MaskKind, Node, NodeId,
@@ -52,6 +58,10 @@ pub use text::{
     TextLayout, TextSpan, TextStyle, TextVerticalAlign,
 };
 pub use vector::{FillRule, VectorData, VectorPath};
+pub use vector_shape::{
+    Anchor, HandleMode, HandleSide, PointId, ShapePath, Subpath, SubpathId, VectorShape,
+    VectorTarget,
+};
 
 /// Geometry primitives used throughout the model, re-exported from `kurbo`.
 ///

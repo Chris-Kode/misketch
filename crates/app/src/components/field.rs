@@ -15,7 +15,7 @@ use gpui::{
 };
 
 use super::{
-    drag::pointer_capture,
+    drag::{escape_capture, pointer_capture},
     expression::{self, NumberEdit},
     swatch::Swatch,
     text_input::{TextInput, TextInputEvent},
@@ -50,6 +50,10 @@ pub enum FieldLabel {
     /// An icon label (corner radius, rotation).
     Icon(Icon),
     /// A color swatch (paint rows: the swatch labels the hex value).
+    #[expect(
+        dead_code,
+        reason = "for paint rows, which the inspector draws its own way for now"
+    )]
     Swatch(gpui::Hsla),
 }
 
@@ -82,6 +86,8 @@ pub enum FieldEvent {
     Preview(FieldChange),
     /// The change is final (one history entry for a whole scrub).
     Commit(FieldChange),
+    /// Esc during a scrub: undo the previews and keep the value from before.
+    Cancel,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -111,6 +117,8 @@ pub struct Field {
     value: Value,
     scrub: Option<Scrub>,
     held_by: Option<Actor>,
+    /// Focused during a scrub, so Esc reaches the field and cancels it.
+    scrub_focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -171,6 +179,7 @@ impl Field {
             value,
             scrub: None,
             held_by: None,
+            scrub_focus: cx.focus_handle(),
             _subscriptions: vec![events, redraw_on_focus],
         }
     }
@@ -342,6 +351,7 @@ impl Field {
         }
         window.prevent_default();
         self.commit_typed(cx);
+        window.focus(&self.scrub_focus, cx);
         self.scrub = Some(Scrub {
             origin_x: event.position.x,
             start: match self.value {
@@ -373,6 +383,19 @@ impl Field {
             cx.emit(FieldEvent::Preview(FieldChange::Number(edit)));
         }
         self.scrub = Some(scrub);
+    }
+
+    fn cancel_scrub(&mut self, cx: &mut Context<Self>) {
+        let Some(scrub) = self.scrub.take() else {
+            return;
+        };
+        if let Some(start) = scrub.start {
+            self.value = Value::Number(start);
+        }
+        self.show_value(cx);
+        if scrub.moved {
+            cx.emit(FieldEvent::Cancel);
+        }
     }
 
     fn end_scrub(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -475,7 +498,11 @@ impl Render for Field {
             .when(scrubbing, |this| {
                 let entity = cx.entity();
                 let release = cx.entity();
-                this.child(pointer_capture(
+                let cancel = cx.entity();
+                this.child(escape_capture(&self.scrub_focus, move |_, cx| {
+                    cancel.update(cx, |field, cx| field.cancel_scrub(cx))
+                }))
+                .child(pointer_capture(
                     CursorStyle::ResizeLeftRight,
                     move |event, _, cx| {
                         entity.update(cx, |field, cx| {

@@ -10,6 +10,10 @@ use thiserror::Error;
 use crate::component::{self, Mirrors};
 use crate::derived::DerivedGeometry;
 use crate::layout;
+use crate::library::resolve::{self, Pending};
+use crate::library::{
+    CollectionId, Library, Style, StyleId, Variable, VariableCollection, VariableId,
+};
 use crate::touch::{Origin, Touch};
 use crate::{Node, NodeId, NodeKind, NodePatch};
 
@@ -47,6 +51,8 @@ pub struct Document {
     derived: DerivedGeometry,
     /// Instance layers by the layer they mirror.
     mirrors: Mirrors,
+    /// Styles and variables, with the index of the nodes using them.
+    pub(crate) library: Library,
 }
 
 impl Default for Document {
@@ -65,6 +71,7 @@ impl Document {
             next_id: 1,
             derived: DerivedGeometry::default(),
             mirrors: Mirrors::default(),
+            library: Library::default(),
         };
         let mut root_node = Node::new(NodeKind::Document);
         root_node.id = root;
@@ -135,8 +142,10 @@ impl Document {
             .filter_map(|id| Some((id, Arc::new(loaded.remove(&id)?))))
             .collect();
         let mut mirrors = Mirrors::default();
+        let mut library = Library::default();
         for node in nodes.values() {
             mirrors.add(node);
+            library.reindex(None, Some(node));
         }
         Ok(Self {
             nodes,
@@ -144,7 +153,18 @@ impl Document {
             next_id,
             derived: DerivedGeometry::default(),
             mirrors,
+            library,
         })
+    }
+
+    /// Replaces the styles and variables wholesale, as when a project is
+    /// opened; not recorded in any change.
+    pub(crate) fn set_library(&mut self, mut library: Library) {
+        for node in self.nodes.values() {
+            library.reindex(None, Some(node));
+        }
+        self.next_id = self.next_id.max(library.max_id() + 1);
+        self.library = library;
     }
 
     /// The id of the document root.
@@ -251,6 +271,7 @@ impl Document {
             inverse: Vec::new(),
             inverse_origins: Vec::new(),
             touches: Vec::new(),
+            pending: Pending::default(),
             origin: Origin::User,
             replaying: false,
         }
@@ -333,6 +354,7 @@ impl Document {
                 node.children.clear();
                 self.next_id = self.next_id.max(id.0 + 1);
                 self.mirrors.add(&node);
+                self.library.reindex(None, Some(&node));
                 self.nodes.insert(id, Arc::new((*node).clone()));
                 inverse.push(Op::Remove { id });
                 Some(Op::Insert {
@@ -356,6 +378,7 @@ impl Document {
                     let mut node = Arc::unwrap_or_clone(node);
                     node.children.clear();
                     self.mirrors.remove(&node);
+                    self.library.reindex(Some(&node), None);
                     let Some(parent) = node.parent else { continue };
                     let Some(siblings) = self.node_mut(parent).map(|parent| &mut parent.children)
                     else {
@@ -409,11 +432,12 @@ impl Document {
                     return None;
                 }
                 let backward = after.diff(before);
+                let before = before.clone();
                 if forward.source.is_some() {
-                    let before = before.clone();
                     self.mirrors.remove(&before);
                     self.mirrors.add(&after);
                 }
+                self.library.reindex(Some(&before), Some(&after));
                 self.nodes.insert(*id, Arc::new(after));
                 inverse.push(Op::Patch {
                     id: *id,
@@ -423,6 +447,15 @@ impl Document {
                     id: *id,
                     patch: Box::new(forward),
                 })
+            }
+            Op::Style { .. }
+            | Op::StyleOrder { .. }
+            | Op::Collection { .. }
+            | Op::CollectionOrder { .. }
+            | Op::Variable { .. } => {
+                let applied = self.library.apply(op, inverse)?;
+                self.next_id = self.next_id.max(self.library.max_id() + 1);
+                Some(applied)
             }
         }
     }
@@ -477,14 +510,51 @@ pub enum Op {
         /// The values to assign.
         patch: Box<NodePatch>,
     },
+    /// Creates, replaces or (with `None`) deletes a style.
+    Style {
+        /// The style.
+        id: StyleId,
+        /// Its new value.
+        style: Option<Box<Style>>,
+    },
+    /// Sets the order styles are listed in.
+    StyleOrder {
+        /// Style ids, first listed first.
+        order: Vec<StyleId>,
+    },
+    /// Creates, replaces or (with `None`) deletes a variable collection.
+    Collection {
+        /// The collection.
+        id: CollectionId,
+        /// Its new value.
+        collection: Option<Box<VariableCollection>>,
+    },
+    /// Sets the order variable collections are listed in.
+    CollectionOrder {
+        /// Collection ids, first listed first.
+        order: Vec<CollectionId>,
+    },
+    /// Creates, replaces or (with `None`) deletes a variable.
+    Variable {
+        /// The variable.
+        id: VariableId,
+        /// Its new value.
+        variable: Option<Box<Variable>>,
+    },
 }
 
 impl Op {
-    /// The node this operation acts on.
-    pub fn node_id(&self) -> NodeId {
+    /// The node this operation acts on; `None` for operations on styles and
+    /// variables.
+    pub fn node_id(&self) -> Option<NodeId> {
         match self {
-            Op::Insert { node, .. } => node.id,
-            Op::Remove { id } | Op::Move { id, .. } | Op::Patch { id, .. } => *id,
+            Op::Insert { node, .. } => Some(node.id),
+            Op::Remove { id } | Op::Move { id, .. } | Op::Patch { id, .. } => Some(*id),
+            Op::Style { .. }
+            | Op::StyleOrder { .. }
+            | Op::Collection { .. }
+            | Op::CollectionOrder { .. }
+            | Op::Variable { .. } => None,
         }
     }
 }
@@ -514,7 +584,32 @@ impl Change {
     /// The ids of every node the change created, removed, moved or patched.
     /// Nodes below a removed node are not listed.
     pub fn touched(&self) -> BTreeSet<NodeId> {
-        self.ops.iter().map(Op::node_id).collect()
+        self.ops.iter().filter_map(Op::node_id).collect()
+    }
+
+    /// Whether the change created, changed, reordered or deleted styles or
+    /// variables (nodes that use them are listed by [`Change::touched`]).
+    pub fn touches_library(&self) -> bool {
+        self.ops.iter().any(|op| op.node_id().is_none())
+    }
+
+    /// Shrinks the change without changing what it does or how it reverts:
+    /// each run of consecutive property patches (with the same origin)
+    /// becomes one patch per node, later values winning. A drag recorded as
+    /// hundreds of patches per layer keeps one per layer.
+    ///
+    /// Applying or reverting the compacted change leads to the same
+    /// document; only the order in which patches to different nodes of one
+    /// run are replayed changes, which settling makes irrelevant.
+    pub fn compact(&mut self) {
+        self.inverse_origins
+            .resize(self.inverse.len(), Origin::User);
+        let ops = std::mem::take(&mut self.ops);
+        let origins = vec![Origin::User; ops.len()];
+        self.ops = merge_patch_runs(ops, origins).0;
+        let inverse = std::mem::take(&mut self.inverse);
+        let origins = std::mem::take(&mut self.inverse_origins);
+        (self.inverse, self.inverse_origins) = merge_patch_runs(inverse, origins);
     }
 
     /// Appends a change that happened right after this one, so both revert
@@ -531,6 +626,43 @@ impl Change {
     }
 }
 
+/// Merges each run of consecutive [`Op::Patch`]es sharing an origin into
+/// one patch per node, in order of first appearance. `origins` has one entry
+/// per operation; the result keeps that pairing.
+fn merge_patch_runs(ops: Vec<Op>, origins: Vec<Origin>) -> (Vec<Op>, Vec<Origin>) {
+    let mut merged: Vec<Op> = Vec::with_capacity(ops.len());
+    let mut merged_origins: Vec<Origin> = Vec::with_capacity(ops.len());
+    // Where each node's patch sits in `merged`, for the run in progress.
+    let mut run: std::collections::HashMap<NodeId, usize> = std::collections::HashMap::new();
+    let mut run_origin = None;
+    for (op, origin) in ops.into_iter().zip(origins) {
+        let Op::Patch { id, patch } = op else {
+            run.clear();
+            run_origin = None;
+            merged.push(op);
+            merged_origins.push(origin);
+            continue;
+        };
+        if run_origin != Some(origin) {
+            run.clear();
+            run_origin = Some(origin);
+        }
+        match run.get(&id) {
+            Some(&index) => {
+                if let Op::Patch { patch: earlier, .. } = &mut merged[index] {
+                    earlier.merge(*patch);
+                }
+            }
+            None => {
+                run.insert(id, merged.len());
+                merged.push(Op::Patch { id, patch });
+                merged_origins.push(origin);
+            }
+        }
+    }
+    (merged, merged_origins)
+}
+
 /// A group of changes in progress, started by [`Document::edit`].
 ///
 /// Reads go straight through to the document (an `Edit` dereferences to
@@ -543,6 +675,9 @@ pub struct Edit<'a> {
     inverse_origins: Vec<Origin>,
     /// What the recorded operations touched, for settling derived layout.
     touches: Vec<Touch>,
+    /// What the recorded operations changed, for detaching and re-resolving
+    /// styles and variables.
+    pending: Pending,
     /// Why operations are being recorded right now.
     origin: Origin,
     /// The edit replays recorded history ([`Document::apply`]).
@@ -719,7 +854,33 @@ impl Edit<'_> {
         // replay meets a document that others have changed since does settling
         // add operations, and those are recorded in the replayed change, so
         // reverting *that* stays exact as well.
-        let touches = std::mem::take(&mut self.touches);
+        //
+        // The steps run in this order because each feeds the next:
+        // 1. Detaching: a direct edit of a styled or bound property drops the
+        //    style or binding as part of the user's own edit, before
+        //    component sync, so that the drop is mirrored from a main
+        //    component into its instances, and on an instance layer is
+        //    recorded as an override like the edit itself.
+        // 2. Component sync: structure and properties of main components,
+        //    including style references, bindings and modes, reach their
+        //    instances. Sync never copies a property an instance layer
+        //    derives from its own style or variable.
+        // 3. Library resolution: every node whose styles, variables, modes or
+        //    place in the tree changed, main component layers and instance
+        //    layers alike, takes its values from the library in its own
+        //    context (an instance under a `Dark` frame resolves in `Dark`).
+        //    Running after sync means instances resolve the references they
+        //    just received; resolution writes no override and is never
+        //    mirrored, so nothing is applied twice.
+        // 4. Layout settling: resolved sizes, gaps, paddings and text change
+        //    boxes, so layout runs last over everything the steps touched.
+        if !self.replaying {
+            resolve::detach_changed(&mut self);
+        }
+        let mut touches = std::mem::take(&mut self.touches);
+        component::sync(&mut self, &touches);
+        resolve::resolve(&mut self);
+        touches.extend(self.take_touches());
         layout::settle(&mut self, touches);
         self.inverse.reverse();
         self.inverse_origins.reverse();
@@ -730,11 +891,32 @@ impl Edit<'_> {
         }
     }
 
-    fn record(&mut self, op: Op) -> bool {
-        let old_parent = self.document.parent(op.node_id());
+    /// A fresh id for a node, style, collection, mode or variable.
+    pub(crate) fn fresh_id(&mut self) -> u64 {
+        let id = self.document.next_id;
+        self.document.next_id += 1;
+        id
+    }
+
+    /// What the operations recorded so far changed in ways that matter to
+    /// styles and variables.
+    pub(crate) fn pending(&self) -> &Pending {
+        &self.pending
+    }
+
+    /// Takes [`Edit::pending`].
+    pub(crate) fn take_pending(&mut self) -> Pending {
+        std::mem::take(&mut self.pending)
+    }
+
+    pub(crate) fn record(&mut self, op: Op) -> bool {
+        let old_parent = op.node_id().and_then(|id| self.document.parent(id));
         let mut discarded = Vec::new();
+        // Copies from main components and values resolved from a changed
+        // library are recomputed on replay from what caused them, so their
+        // inverse is not kept.
         let inverse = match (&op, self.origin) {
-            (Op::Patch { .. }, Origin::Propagated) => &mut discarded,
+            (Op::Patch { .. }, Origin::Propagated | Origin::Resolved) => &mut discarded,
             _ => &mut self.inverse,
         };
         let applied = self.document.apply_op(&op, inverse);
@@ -742,7 +924,9 @@ impl Edit<'_> {
         match applied {
             Some(applied) => {
                 self.touches
-                    .push(Touch::new(&applied, old_parent, self.origin));
+                    .extend(Touch::new(&applied, old_parent, self.origin));
+                self.pending
+                    .note(&applied, self.inverse.last(), self.origin);
                 self.ops.push(applied);
                 true
             }

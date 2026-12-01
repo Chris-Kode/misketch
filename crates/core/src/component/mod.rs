@@ -44,7 +44,10 @@ fn is_instance_root(node: &Node) -> bool {
 /// Whether a change to `field` on the layer `node` mirrors may be copied
 /// into `node`: not a link, not the root's own placement, not overridden.
 fn follows_source(node: &Node, field: &str) -> bool {
+    // A property the layer takes from its own style or variable resolves in
+    // the layer's own context (its modes may differ from the main's).
     !LINK_FIELDS.contains(&field)
+        && !crate::library::derives(node, field)
         && !(is_instance_root(node) && ROOT_FIELDS.contains(&field))
         && !node.overrides.contains(field)
 }

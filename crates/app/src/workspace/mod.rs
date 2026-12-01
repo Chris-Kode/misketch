@@ -29,12 +29,11 @@ use gpui::{
 use self::{
     canvas::{CanvasEvent, CanvasView},
     history::HistoryPanel,
-    inspector::{InspectorEvent, InspectorPanel},
+    inspector::InspectorPanel,
     layers::LayersPanel,
     thread::{ThreadEvent, ThreadPanel},
 };
 use crate::{
-    actor::Actor,
     app::{self, FocusNext, FocusPrevious},
     command_bar::{CommandBar, CommandBarEvent},
     commands,
@@ -195,17 +194,6 @@ impl Workspace {
         let layers = cx.new(|cx| LayersPanel::new(session.clone(), window, cx));
         let history = cx.new(|cx| HistoryPanel::new(session.clone(), window, cx));
         let inspector = cx.new(|cx| InspectorPanel::new(session.clone(), window, cx));
-        cx.subscribe_in(
-            &inspector,
-            window,
-            |this, _, event: &InspectorEvent, window, cx| match event {
-                InspectorEvent::Command(id) => this.run_command(id, window, cx),
-                InspectorEvent::Field { property, event } => {
-                    eprintln!("misketch: field {property} {event:?} (no editor yet)")
-                }
-            },
-        )
-        .detach();
         let thread = cx.new(|cx| ThreadPanel::new(session.clone(), window, cx));
         cx.subscribe_in(
             &thread,
@@ -217,17 +205,13 @@ impl Workspace {
         )
         .detach();
         let canvas = cx.new(|cx| CanvasView::new(session.clone(), window, cx));
-        cx.subscribe(&canvas, |_, _, _: &CanvasEvent, cx| cx.notify())
-            .detach();
+        cx.subscribe(&canvas, |this, _, event: &CanvasEvent, cx| match event {
+            CanvasEvent::ToolFinished => this.select_tool(Tool::Move, cx),
+        })
+        .detach();
 
-        inspector.update(cx, |panel, cx| {
-            panel.set_sections(placeholder::inspector(), window, cx)
-        });
         thread.update(cx, |panel, cx| {
             panel.set_messages(placeholder::thread(), cx)
-        });
-        canvas.update(cx, |canvas, cx| {
-            canvas.set_presence(placeholder::presence(), cx)
         });
 
         let session_events = cx.subscribe_in(&session, window, Self::on_session_event);
@@ -368,28 +352,9 @@ impl Workspace {
                 menu_bar::install(&commands::catalog(self.session.read(cx).editor()), cx);
                 cx.notify();
             }
-            SessionEvent::Actor(actor) => {
-                if *actor == self.session.read(cx).editor().you() {
-                    self.show_followed_actor(cx);
-                }
-                cx.notify();
-            }
-            SessionEvent::Saved => cx.notify(),
+            SessionEvent::Actor(_) | SessionEvent::Saved => cx.notify(),
             SessionEvent::Document | SessionEvent::Pixels | SessionEvent::Hovered => {}
         }
-    }
-
-    /// Mirrors who you follow onto the canvas, which frames the view in
-    /// their color.
-    fn show_followed_actor(&mut self, cx: &mut Context<Self>) {
-        let editor = self.session.read(cx).editor();
-        let followed = editor
-            .actor(editor.you())
-            .and_then(|you| you.following)
-            .and_then(|id| editor.actor(id))
-            .map(Actor::from_editor);
-        self.canvas
-            .update(cx, |canvas, cx| canvas.follow(followed, cx));
     }
 
     /// Asking Claude from the command bar or the thread. The agent view
@@ -413,6 +378,8 @@ impl Workspace {
             .retain(|remembered| remembered.name() != tool.name());
         self.remembered_tools.push(self.tool);
         self.tool = tool;
+        self.canvas
+            .update(cx, |canvas, cx| canvas.set_tool(tool, cx));
         cx.notify();
     }
 
