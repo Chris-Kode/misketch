@@ -108,7 +108,7 @@ fn padding_pair(horizontal: bool) -> Property<f64> {
     )
 }
 
-fn padding_side(side: fn(&mut Padding) -> &mut f64) -> Property<f64> {
+fn padding_side(side: Side) -> Property<f64> {
     layout(
         move |node| *side(&mut node.layout.padding.clone()),
         move |node, value| {
@@ -129,6 +129,9 @@ fn bound(read: fn(&Node) -> Option<f64>, write: fn(Option<f64>) -> SizingArgs) -
         move |value| write((*value > 0.).then_some(*value)),
     )
 }
+
+/// One side of a padding.
+type Side = fn(&mut Padding) -> &mut f64;
 
 const PLACES: [PrimaryAlign; 3] = [PrimaryAlign::Min, PrimaryAlign::Center, PrimaryAlign::Max];
 const CROSS: [CrossAlign; 3] = [CrossAlign::Min, CrossAlign::Center, CrossAlign::Max];
@@ -259,7 +262,7 @@ impl Section for AutoLayoutSection {
         let padding = [("H", true), ("V", false)].map(|(label, horizontal)| {
             controls.number_in(label, "", (0., f64::MAX), padding_pair(horizontal))
         });
-        let sides: [(&str, fn(&mut Padding) -> &mut f64); 4] = [
+        let sides: [(&str, Side); 4] = [
             ("T", |padding| &mut padding.top),
             ("R", |padding| &mut padding.right),
             ("B", |padding| &mut padding.bottom),

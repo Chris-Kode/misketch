@@ -15,7 +15,7 @@ use crate::{
     components::{IconButton, Swatch, checkerboard::checkerboard},
     icons::Icon,
     inspector::{
-        Edits, Inspection, Shared, Write,
+        Edits, Inspection, Selection, Shared, Write,
         bind::{NumberControl, Property, TextControl, Toggle},
         color,
     },
@@ -183,6 +183,7 @@ pub struct PaintsEditor<V: 'static> {
     listed: Listed,
     rows: Vec<PaintRow>,
     open: Option<OpenPopover>,
+    selection: Option<Selection>,
     slot: fn(&mut V) -> &mut PaintsEditor<V>,
     _subscriptions: Vec<Subscription>,
 }
@@ -196,6 +197,7 @@ impl<V: 'static> PaintsEditor<V> {
             listed: Listed::Hidden,
             rows: Vec::new(),
             open: None,
+            selection: None,
             slot,
             _subscriptions: Vec::new(),
         }
@@ -233,6 +235,7 @@ impl<V: 'static> PaintsEditor<V> {
             self.rows.push(row);
         }
         self.rows.truncate(count);
+        self.selection = Some(inspection.selection.clone());
         for row in &mut self.rows {
             row.visible.show(inspection);
             row.hex.show(inspection, window, cx);
@@ -242,9 +245,8 @@ impl<V: 'static> PaintsEditor<V> {
             match &self.listed {
                 Listed::Paints(paints) if open.index < paints.len() => {
                     let paint = paints[open.index].clone();
-                    let colors = document_colors(inspection);
                     open.popover
-                        .update(cx, |popover, cx| popover.show(paint, colors, cx));
+                        .update(cx, |popover, cx| popover.show(paint, cx));
                 }
                 _ => self.open = None,
             }
@@ -334,7 +336,15 @@ impl<V: 'static> PaintsEditor<V> {
         };
         let list = self.list;
         let edits = self.edits.clone();
-        let popover = cx.new(|cx| PaintPopover::new(list, index, paint, &edits, window, cx));
+        // The page's colors are gathered once, when the picker opens: a
+        // page can be large and a drag refreshes every frame.
+        let colors = self
+            .selection
+            .as_ref()
+            .map(document_colors)
+            .unwrap_or_default();
+        let popover =
+            cx.new(|cx| PaintPopover::new(list, index, paint, colors, &edits, window, cx));
         self.open = Some(OpenPopover { index, popover });
         cx.notify();
     }
@@ -523,10 +533,7 @@ impl<V: 'static> PaintsEditor<V> {
 }
 
 /// The solid colors in use on the inspected page, for the picker.
-pub(crate) fn document_colors(
-    inspection: &Inspection,
-) -> Vec<crate::components::color_picker::Hsva> {
-    let selection = &inspection.selection;
+fn document_colors(selection: &Selection) -> Vec<crate::components::color_picker::Hsva> {
     let Some(page) = selection.page() else {
         return Vec::new();
     };
