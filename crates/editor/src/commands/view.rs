@@ -15,6 +15,7 @@ pub(super) fn register(registry: &mut Registry) {
     registry.add::<ViewZoomToSelection>();
     registry.add::<ViewZoomTo100>();
     registry.add::<ViewFollow>();
+    registry.add::<ViewSetOption>();
 }
 
 /// Replaces the actor's viewport, which stops following anyone.
@@ -219,6 +220,59 @@ impl Command for ViewFollow {
             }
         }
         context.actor_mut().following = self.actor;
+        Ok(())
+    }
+}
+
+/// A canvas aid an actor can show or hide.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ViewOption {
+    /// Rulers along the canvas edges.
+    Rulers,
+    /// Frames' layout grids.
+    LayoutGrids,
+    /// The pixel grid at high zoom.
+    PixelGrid,
+    /// Outlines instead of rendered content.
+    Outlines,
+    /// Pins of resolved comments.
+    ResolvedComments,
+}
+
+/// Shows or hides a canvas aid.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+pub struct ViewSetOption {
+    /// The aid.
+    pub option: ViewOption,
+    /// `true` shows it, `false` hides it. Omit to toggle.
+    pub enabled: Option<bool>,
+}
+
+impl Command for ViewSetOption {
+    type Output = ();
+    const ID: &'static str = "view.set_option";
+    const LABEL: &'static str = "Show/hide canvas aid";
+    const DESCRIPTION: &'static str = "Shows or hides rulers, layout grids, the pixel grid, outline mode or resolved comments in your own view; without `enabled` it toggles. Returns nothing.";
+    const CATEGORY: Category = Category::View;
+    const KIND: CommandKind = CommandKind::View;
+    const SHORTCUTS: &'static [Shortcut] = &[
+        Shortcut::with("shift-r", r#"{"option":"rulers"}"#),
+        Shortcut::with("ctrl-g", r#"{"option":"layout_grids"}"#),
+        Shortcut::with("shift-'", r#"{"option":"pixel_grid"}"#),
+        Shortcut::with("cmd-y", r#"{"option":"outlines"}"#),
+    ];
+
+    fn run(self, context: &mut Context) -> Result<(), CommandError> {
+        let view = &mut context.actor_mut().view;
+        let flag = match self.option {
+            ViewOption::Rulers => &mut view.rulers,
+            ViewOption::LayoutGrids => &mut view.layout_grids,
+            ViewOption::PixelGrid => &mut view.pixel_grid,
+            ViewOption::Outlines => &mut view.outlines,
+            ViewOption::ResolvedComments => &mut view.resolved_comments,
+        };
+        *flag = self.enabled.unwrap_or(!*flag);
         Ok(())
     }
 }
