@@ -126,6 +126,9 @@ fn platform_keys(keys: &str) -> String {
                 .split('-')
                 .map(|part| match part {
                     "cmd" => "secondary",
+                    // Elsewhere ⌘ becomes Ctrl, so the Mac's own Ctrl
+                    // shortcuts move to Super instead of colliding.
+                    "ctrl" if !cfg!(target_os = "macos") => "super",
                     "minus" => "-",
                     other => other,
                 })
