@@ -180,7 +180,6 @@ impl CanvasView {
     }
 
     /// Outlines `layer` as hovered (the layer list's hover), or nothing.
-    #[expect(dead_code, reason = "the layer list's hover is wired by the workspace")]
     pub fn set_hovered_layer(&mut self, layer: Option<NodeId>, cx: &mut Context<Self>) {
         if self.list_hover != layer {
             self.list_hover = layer;
