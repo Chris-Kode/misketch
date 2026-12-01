@@ -16,11 +16,13 @@ mod layers;
 mod thread;
 mod top_bar;
 
-use std::{rc::Rc, time::Instant};
+use std::{path::Path, rc::Rc, time::Instant};
+
+use misketch_core::ProjectError;
 
 use gpui::{
     App, Context, DismissEvent, Entity, FocusHandle, Focusable, IntoElement, Pixels, SharedString,
-    Subscription, Window, div, prelude::*, px, relative,
+    Subscription, Window, WindowHandle, div, prelude::*, px, relative,
 };
 
 use self::{
@@ -38,8 +40,9 @@ use crate::{
     components::{ButtonKind, Dialog, Menu, MenuSlot, PanelSection, Splitter},
     keymap::{self, RunCommand},
     menu_bar,
-    placeholder::{self, PlaceholderCanvas, PlaceholderCommands},
+    placeholder::{self, PlaceholderCommands},
     seams::{CommandInfo, CommandSource, Layer, LayerAction},
+    session::Session,
     theme::{AppearancePreference, Theme, ThemeStyled, metrics, motion},
     toolbar::{Tool, Toolbar},
     window_state,
@@ -50,8 +53,23 @@ pub fn bind_keys(cx: &mut App) {
     layers::bind_keys(cx);
 }
 
-/// Opens a project window for `project` with placeholder data.
-pub fn open(project: SharedString, cx: &mut App) {
+/// Opens the project in `folder` (creating it if the folder is missing or
+/// empty) in its own window, or brings its window forward if it is already
+/// open: one window per project.
+///
+/// # Errors
+///
+/// Fails when the folder cannot be opened as a project; the error's message
+/// says what to do next, so show it as it is.
+pub fn open(folder: &Path, cx: &mut App) -> Result<(), ProjectError> {
+    if let Some(window) = window_for(folder, cx) {
+        window
+            .update(cx, |_, window, _| window.activate_window())
+            .ok();
+        return Ok(());
+    }
+    let session = Session::open(folder, cx)?;
+    let title = session.read(cx).name().to_string();
     let bounds = window_state::restore(
         gpui::size(
             metrics::WINDOW_DEFAULT_WIDTH,
@@ -59,12 +77,43 @@ pub fn open(project: SharedString, cx: &mut App) {
         ),
         cx,
     );
-    let options = app::window_options(&project, bounds);
+    let options = app::window_options(&title, bounds);
     cx.open_window(options, move |window, cx| {
         Theme::follow_system(window, cx);
-        cx.new(|cx| Workspace::new(project, window, cx))
+        cx.new(|cx| Workspace::new(session, window, cx))
     })
     .expect("the project window should open");
+    Ok(())
+}
+
+/// The open window showing the project in `folder`, if there is one.
+fn window_for(folder: &Path, cx: &App) -> Option<WindowHandle<Workspace>> {
+    let wanted = folder
+        .canonicalize()
+        .unwrap_or_else(|_| folder.to_path_buf());
+    cx.windows().into_iter().find_map(|window| {
+        let workspace = window.downcast::<Workspace>()?;
+        let session = workspace.read(cx).ok()?.session.read(cx);
+        let open = session.folder();
+        let open = open.canonicalize().unwrap_or_else(|_| open.to_path_buf());
+        (open == wanted).then_some(workspace)
+    })
+}
+
+/// Shows `message` (a project or command error) as a dialog in the active
+/// window: a project window, or the start screen. With no window open, the
+/// start screen opens to show it.
+pub fn show_error(message: String, cx: &mut App) {
+    let active = cx.active_window().or_else(|| cx.windows().first().copied());
+    if let Some(workspace) = active.and_then(|window| window.downcast::<Workspace>()) {
+        workspace
+            .update(cx, |workspace, window, cx| {
+                workspace.show_error(message, window, cx)
+            })
+            .ok();
+        return;
+    }
+    crate::start_screen::show_error(active, message, cx);
 }
 
 const ZOOM_STEPS: [f32; 11] = [0.1, 0.25, 0.5, 0.75, 1., 1.5, 2., 4., 8., 16., 32.];
@@ -102,6 +151,7 @@ struct PanelTransition {
 
 /// The project window's root view.
 pub struct Workspace {
+    session: Entity<Session>,
     focus_handle: FocusHandle,
     project: SharedString,
     pages: Vec<SharedString>,
@@ -135,11 +185,12 @@ impl Focusable for Workspace {
 }
 
 impl Workspace {
-    /// A workspace for `project`, showing placeholder data until the editor
-    /// is wired in.
-    pub fn new(project: SharedString, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// A workspace showing `session`'s project.
+    pub fn new(session: Entity<Session>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let project: SharedString = session.read(cx).name().to_string().into();
+        crate::recent_projects::record(session.read(cx).folder());
         let source: Rc<dyn CommandSource> = Rc::new(PlaceholderCommands);
-        let layers = cx.new(LayersPanel::new);
+        let layers = cx.new(|cx| LayersPanel::new(session.clone(), window, cx));
         cx.subscribe_in(
             &layers,
             window,
@@ -148,7 +199,7 @@ impl Workspace {
             },
         )
         .detach();
-        let history = cx.new(HistoryPanel::new);
+        let history = cx.new(|cx| HistoryPanel::new(session.clone(), window, cx));
         cx.subscribe_in(
             &history,
             window,
@@ -158,7 +209,7 @@ impl Workspace {
             },
         )
         .detach();
-        let inspector = cx.new(InspectorPanel::new);
+        let inspector = cx.new(|cx| InspectorPanel::new(session.clone(), window, cx));
         cx.subscribe_in(
             &inspector,
             window,
@@ -170,7 +221,7 @@ impl Workspace {
             },
         )
         .detach();
-        let thread = cx.new(|cx| ThreadPanel::new(window, cx));
+        let thread = cx.new(|cx| ThreadPanel::new(session.clone(), window, cx));
         cx.subscribe_in(
             &thread,
             window,
@@ -180,7 +231,7 @@ impl Workspace {
             },
         )
         .detach();
-        let canvas = cx.new(|cx| CanvasView::new(Rc::new(PlaceholderCanvas), cx));
+        let canvas = cx.new(|cx| CanvasView::new(session.clone(), window, cx));
         cx.subscribe(&canvas, |_, _, _: &CanvasEvent, cx| cx.notify())
             .detach();
 
@@ -212,6 +263,7 @@ impl Workspace {
         let focus_handle = cx.focus_handle();
         window.focus(&canvas.focus_handle(cx), cx);
         Self {
+            session,
             focus_handle,
             project,
             pages: placeholder::pages(),
@@ -456,6 +508,16 @@ impl Workspace {
         dialog.update(cx, |dialog, cx| dialog.focus(window, cx));
         self.dialog = Some((dialog, subscription));
         cx.notify();
+    }
+
+    /// Shows `message` in a dialog with one button.
+    pub fn show_error(&mut self, message: String, window: &mut Window, cx: &mut Context<Self>) {
+        let dialog = cx.new(|cx| {
+            Dialog::new("Something went wrong", cx)
+                .body(message)
+                .action("OK", ButtonKind::Primary, |_, _| {}, cx)
+        });
+        self.open_dialog(dialog, window, cx);
     }
 
     fn open_share_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {

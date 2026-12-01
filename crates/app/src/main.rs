@@ -1,7 +1,8 @@
 //! The misketch desktop client.
 //!
-//! `misketch` opens the start screen; `misketch <project>` opens a project
-//! window; `misketch --gallery` opens the design-system gallery.
+//! `misketch` reopens the last project (or shows the start screen);
+//! `misketch <folder>` opens or creates the project in that folder;
+//! `misketch --gallery` opens the design-system gallery.
 
 mod actor;
 mod app;
@@ -15,8 +16,12 @@ mod icons;
 mod keymap;
 mod menu_bar;
 mod placeholder;
+mod recent_projects;
 mod seams;
-#[expect(dead_code, reason = "the workspace views are being wired to it")]
+#[expect(
+    dead_code,
+    reason = "frame, remote and gesture calls are for the canvas and agent views being wired in parallel"
+)]
 mod session;
 mod start_screen;
 mod theme;
@@ -34,7 +39,7 @@ fn main() {
     let project = arguments
         .iter()
         .find(|argument| !argument.starts_with("--"))
-        .map(|path| project_name(path));
+        .map(std::path::PathBuf::from);
     gpui_platform::application()
         .with_assets(Assets)
         .run(move |cx: &mut App| {
@@ -43,19 +48,20 @@ fn main() {
             workspace::bind_keys(cx);
             if gallery {
                 gallery::open(cx);
-            } else if let Some(project) = project.clone() {
-                workspace::open(project.into(), cx);
+            } else if let Some(folder) = project.clone() {
+                if let Err(error) = workspace::open(&folder, cx) {
+                    start_screen::open(cx);
+                    workspace::show_error(error.to_string(), cx);
+                }
+            } else if let Some(last) = recent_projects::last() {
+                // Reopen where the person left off.
+                if let Err(error) = workspace::open(&last.folder, cx) {
+                    start_screen::open(cx);
+                    workspace::show_error(error.to_string(), cx);
+                }
             } else {
-                start_screen::open(placeholder::recent_projects(), cx);
+                start_screen::open(cx);
             }
             cx.activate(true);
         });
-}
-
-/// The display name of the project at `path`: its folder name.
-pub(crate) fn project_name(path: &str) -> String {
-    std::path::Path::new(path)
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| path.to_string())
 }
