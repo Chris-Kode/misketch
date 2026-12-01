@@ -13,7 +13,7 @@ use misketch_core::geometry::{Affine, Point, Rect, Size, Vec2};
 use misketch_core::{Document, NodeId, NodeKind};
 use misketch_editor::commands::{
     GridPlace, LayerDuplicate, LayerMove, LayerMoveInto, LayerRotate, LayerSet, LayerSetBounds,
-    SelectionAdd, SelectionClear, SelectionRemove, SelectionSet, VectorConvert,
+    SelectionAdd, SelectionClear, SelectionRemove, SelectionSet,
 };
 use misketch_editor::snap::{self, Segment, Snap};
 use misketch_editor::{Properties, Targets};
@@ -462,19 +462,12 @@ fn edit_in_place(layer: NodeId, cx: &mut ToolContext) {
     };
     match kind {
         NodeKind::Text => cx.edit_text(layer),
-        NodeKind::Vector => cx.edit_vector(layer),
-        NodeKind::Rectangle
+        NodeKind::Vector
+        | NodeKind::Rectangle
         | NodeKind::Ellipse
         | NodeKind::Line
         | NodeKind::Polygon
-        | NodeKind::Star => {
-            cx.begin_gesture();
-            cx.run(VectorConvert {
-                layers: Targets::layers([layer]),
-            });
-            cx.end_gesture();
-            cx.edit_vector(layer);
-        }
+        | NodeKind::Star => cx.edit_vector(layer),
         _ => {}
     }
 }

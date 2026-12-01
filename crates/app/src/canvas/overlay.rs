@@ -380,7 +380,8 @@ impl<'a> Painter<'a> {
     }
 
     /// A frame title (DESIGN.md §8: `--type-ui` in `--text-2`) with its
-    /// top-left at a window position, clipped to `width`.
+    /// top-left at a window position, clipped to `width`. Returns the
+    /// title's own width.
     pub fn frame_title(
         &self,
         text: &SharedString,
@@ -388,7 +389,7 @@ impl<'a> Painter<'a> {
         width: Pixels,
         window: &mut Window,
         cx: &mut App,
-    ) {
+    ) -> Pixels {
         let style = TypeStyle::Ui;
         let line = shape(text, style, self.colors.text_2, window);
         let font = style.font();
@@ -396,6 +397,57 @@ impl<'a> Painter<'a> {
         window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
             let _ = line.paint(origin, font.line_height, TextAlign::Left, None, window, cx);
         });
+        line.width
+    }
+
+    /// A Dev Mode status badge (DESIGN.md §8) with its left edge at
+    /// `origin` and centered on the title line `line_height` tall: a check
+    /// icon and the label in mono `--type-tag`, in `color` with a 1px
+    /// `color` outline. Returns its width.
+    pub fn status_badge(
+        &self,
+        label: &SharedString,
+        color: Hsla,
+        origin: gpui::Point<Pixels>,
+        line_height: Pixels,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Pixels {
+        let line = shape(label, TypeStyle::Tag, color, window);
+        let icon_box = metrics::TAG_HEIGHT;
+        let width = icon_box + line.width + metrics::TAG_PADDING;
+        let top = origin.y + (line_height - metrics::TAG_HEIGHT) / 2.;
+        let origin = point(origin.x.round(), top.round());
+        window.paint_quad(quad(
+            Bounds::new(origin, size(width, metrics::TAG_HEIGHT)),
+            Corners::default(),
+            self.colors.surface_raised,
+            Edges::all(metrics::HAIRLINE),
+            color,
+            BorderStyle::Solid,
+        ));
+        let inset = (icon_box - metrics::FLOW_ICON) / 2.;
+        let _ = window.paint_svg(
+            Bounds::new(
+                origin + point(inset, inset),
+                size(metrics::FLOW_ICON, metrics::FLOW_ICON),
+            ),
+            crate::icons::Icon::Check.path().into(),
+            None,
+            gpui::TransformationMatrix::unit(),
+            color,
+            cx,
+        );
+        let font = TypeStyle::Tag.font();
+        let _ = line.paint(
+            origin + point(icon_box, (metrics::TAG_HEIGHT - font.line_height) / 2.),
+            font.line_height,
+            TextAlign::Left,
+            None,
+            window,
+            cx,
+        );
+        width
     }
 
     /// A ruler label (mono `--type-tag` in `--text-2`) with its top-left

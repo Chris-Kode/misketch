@@ -1,10 +1,11 @@
 //! Frame titles (DESIGN.md §8): the name of each top-level frame above its
-//! top-left corner in `--type-ui` and `--text-2`. A click on a title
+//! top-left corner in `--type-ui` and `--text-2`, followed by its Dev Mode
+//! status ("Ready for dev", "Completed") when it has one. A click on a title
 //! selects the frame; a double-click renames it in place.
 
 use gpui::{App, Bounds, Pixels, Point as ScreenPoint, SharedString, Window, point, size};
 use misketch_core::geometry::Point;
-use misketch_core::{Document, NodeId, NodeKind};
+use misketch_core::{DevStatus, Document, NodeId, NodeKind};
 
 use super::overlay::Painter;
 use super::picking::Picker;
@@ -91,6 +92,7 @@ impl FrameTitles {
     ) {
         self.painted.clear();
         let painter = Painter::new(projection, cx);
+        let colors = *crate::theme::Theme::of(cx).colors();
         let picker = Picker::new(document, projection.page(), &[], 0.0);
         let visible = projection.visible_page();
         let font = TypeStyle::Ui.font();
@@ -128,7 +130,16 @@ impl FrameTitles {
                 continue;
             }
             let name: SharedString = node.name.clone().into();
-            painter.frame_title(&name, origin, width, window, cx);
+            let title = painter.frame_title(&name, origin, width, window, cx);
+            let status = match node.dev_status {
+                DevStatus::None => None,
+                DevStatus::ReadyForDev => Some(("Ready for dev", colors.success)),
+                DevStatus::Completed => Some(("Completed", colors.text_2)),
+            };
+            if let Some((label, color)) = status {
+                let at = point(origin.x + title + metrics::SPACE_2, origin.y);
+                painter.status_badge(&label.into(), color, at, font.line_height, window, cx);
+            }
         }
     }
 

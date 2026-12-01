@@ -17,6 +17,7 @@
 //! - [`rulers`], [`outlines`], [`comments`]: rulers, guides and layout
 //!   grids, outline mode, comment pins and threads.
 
+pub mod annotations;
 pub mod comments;
 #[cfg(debug_assertions)]
 pub mod demo;
