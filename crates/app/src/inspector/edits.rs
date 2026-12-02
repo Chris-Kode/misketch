@@ -14,6 +14,20 @@ use crate::{components::color_picker::ColorPicker, session::Session};
 
 type WriteFn = dyn Fn(&Selection, &mut Session, &mut Context<Session>);
 
+/// A linked library as the pickers offer it: its id in the file, its name
+/// and its contents as last read (read off the UI thread by the owner).
+#[derive(Clone)]
+pub struct LinkedAssets {
+    /// The link's id, passed to `style.apply` and `variable.bind`.
+    pub id: misketch_core::LinkedLibraryId,
+    /// The library's name, the heading of its assets.
+    pub name: gpui::SharedString,
+    /// The library's contents.
+    pub snapshot: std::sync::Arc<misketch_core::LibrarySnapshot>,
+}
+
+type LibrarySource = dyn Fn(&App) -> Vec<LinkedAssets>;
+
 /// One change the inspector makes. It is given the selection as it was when
 /// the gesture began, so relative edits (`+10`, a scrub on a mixed value)
 /// always start from the original values instead of compounding.
@@ -107,6 +121,7 @@ pub struct Edits {
     color_pick: Rc<RefCell<ColorPick>>,
     play: Rc<std::cell::Cell<Option<NodeId>>>,
     open_interaction: Rc<std::cell::Cell<Option<(NodeId, usize)>>>,
+    libraries: Rc<RefCell<Option<Rc<LibrarySource>>>>,
 }
 
 /// A request for a color from the canvas' eyedropper.
@@ -131,6 +146,7 @@ impl Edits {
             color_pick: Rc::default(),
             play: Rc::default(),
             open_interaction: Rc::default(),
+            libraries: Rc::default(),
         }
     }
 
@@ -197,6 +213,19 @@ impl Edits {
     /// Takes the pending request to present a flow, if any.
     pub fn take_play_request(&self) -> Option<NodeId> {
         self.play.take()
+    }
+
+    /// Where the linked libraries come from: `source` answers them as last
+    /// read, without reading any library itself.
+    pub fn set_libraries(&self, source: impl Fn(&App) -> Vec<LinkedAssets> + 'static) {
+        *self.libraries.borrow_mut() = Some(Rc::new(source));
+    }
+
+    /// The linked libraries that could be read, for the pickers; none
+    /// until a source is set.
+    pub fn libraries(&self, cx: &App) -> Vec<LinkedAssets> {
+        let source = self.libraries.borrow().clone();
+        source.map(|source| source(cx)).unwrap_or_default()
     }
 
     /// Asks the Interactions section to open the popover of interaction

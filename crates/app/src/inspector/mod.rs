@@ -22,7 +22,7 @@ pub mod variables_dialog;
 
 use gpui::{AnyView, App, AppContext, Context, Entity, Render, Window};
 
-pub use edits::{Edits, Write};
+pub use edits::{Edits, LinkedAssets, Write};
 pub use presence::Holders;
 pub use selection::{Selection, Shared};
 
