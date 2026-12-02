@@ -64,7 +64,14 @@ pub(crate) struct Selections {
 struct Gesture {
     entry: Option<EntryId>,
     origin: Document,
+    /// The entry is compacted when it holds this many operations, so a long
+    /// drag of many layers does not carry (and copy) every frame's patches.
+    compact_at: usize,
 }
+
+/// A gesture's entry is first compacted at this many operations, then each
+/// time it doubles.
+const GESTURE_COMPACT_FLOOR: usize = 4_096;
 
 impl Entry {
     /// What the entry did, or, once undone, what redoing it would do.
@@ -187,7 +194,9 @@ impl History {
         }
         self.operations += change.ops().len();
         self.redo.remove(&actor);
-        let gesture_entry = self.gestures.get(&actor).and_then(|gesture| gesture.entry);
+        let gesture = self.gestures.get(&actor);
+        let gesture_entry = gesture.and_then(|gesture| gesture.entry);
+        let compact_at = gesture.map_or(usize::MAX, |gesture| gesture.compact_at);
         if let Some(entry) = gesture_entry.and_then(|id| self.entry_mut(id)) {
             // Entering vector edit converts the shape first; what the
             // person did is edit the vector.
@@ -201,6 +210,15 @@ impl History {
             entry.change.extend(change);
             entry.selections.after = selections.after;
             entry.time = now();
+            let before = entry.change.ops().len();
+            if before >= compact_at {
+                entry.change.compact();
+                let after = entry.change.ops().len();
+                self.operations = self.operations.saturating_sub(before - after);
+                if let Some(gesture) = self.gestures.get_mut(&actor) {
+                    gesture.compact_at = (after * 2).max(GESTURE_COMPACT_FLOOR);
+                }
+            }
         } else {
             let id = self.push_entry(actor, command, label, change, selections);
             if let Some(gesture) = self.gestures.get_mut(&actor) {
@@ -342,6 +360,7 @@ impl History {
             Gesture {
                 entry: None,
                 origin: document,
+                compact_at: GESTURE_COMPACT_FLOOR,
             },
         );
     }
