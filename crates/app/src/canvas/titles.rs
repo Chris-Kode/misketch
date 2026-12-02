@@ -17,6 +17,11 @@ use crate::theme::{TypeStyle, metrics};
 /// Frames narrower than this on screen show no title (DESIGN.md §8).
 const MIN_TITLED_WIDTH: Pixels = metrics::FRAME_TITLE_MIN;
 
+/// At most this many titles are laid out anew per frame: after a zoom
+/// brings hundreds of frames into view, the first frame would otherwise
+/// spend milliseconds shaping text.
+const LAYOUTS_PER_FRAME: usize = 24;
+
 /// The titles painted in the last frame, for hit testing.
 #[derive(Default)]
 pub struct FrameTitles {
@@ -126,6 +131,7 @@ impl FrameTitles {
             .as_ref()
             .map(|cache| cache.frames.clone())
             .unwrap_or_default();
+        let mut laid_out = 0;
         for frame in frames {
             let bounds = document.world_bounds(frame);
             if bounds.x1 < visible.x0
@@ -153,7 +159,13 @@ impl FrameTitles {
                 .lines
                 .get(&frame)
                 .is_some_and(|title| title.name == node.name && title.color == colors.text_2);
+            if !current && laid_out >= LAYOUTS_PER_FRAME {
+                // The rest appear over the next frames.
+                window.request_animation_frame();
+                continue;
+            }
             if !current {
+                laid_out += 1;
                 let name: SharedString = node.name.clone().into();
                 let title = TitleLine {
                     name: node.name.clone(),

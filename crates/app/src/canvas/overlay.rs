@@ -294,6 +294,25 @@ impl<'a> Painter<'a> {
             .iter()
             .map(|corner| self.crisp(self.projection.to_window(*corner)))
             .collect();
+        // Upright rectangles (most outlines) as one bordered quad: far
+        // cheaper than a path when a hundred layers are selected.
+        if let [a, b, c, d] = points[..]
+            && ((a.y == b.y && b.x == c.x && c.y == d.y && d.x == a.x)
+                || (a.x == b.x && b.y == c.y && c.x == d.x && d.y == a.y))
+        {
+            let half = metrics::HAIRLINE / 2.;
+            let (left, right) = (a.x.min(c.x) - half, a.x.max(c.x) + half);
+            let (top, bottom) = (a.y.min(c.y) - half, a.y.max(c.y) + half);
+            window.paint_quad(quad(
+                Bounds::from_corners(point(left, top), point(right, bottom)),
+                Corners::default(),
+                gpui::transparent_black(),
+                Edges::all(metrics::HAIRLINE),
+                color,
+                BorderStyle::Solid,
+            ));
+            return;
+        }
         let mut builder = PathBuilder::stroke(metrics::HAIRLINE);
         builder.add_polygon(&points, true);
         if let Ok(path) = builder.build() {

@@ -515,6 +515,11 @@ struct MoveDrag {
     insertion: Option<Segment>,
     /// The cell of a grid auto layout target the layers would land in.
     cell: Option<misketch_core::GridCell>,
+    /// The document as the drag began. Drop targets are looked up in it:
+    /// only the dragged layers move, and they are never their own target,
+    /// so its hit testing index stays valid for the whole drag instead of
+    /// catching up with every moved layer on every frame.
+    origin: Box<Document>,
 }
 
 impl MoveDrag {
@@ -537,6 +542,7 @@ impl MoveDrag {
             drop_target: None,
             insertion: None,
             cell: None,
+            origin: Box::new(document.clone()),
         })
     }
 
@@ -577,7 +583,7 @@ impl MoveDrag {
             }
         }
 
-        let target = Picker::new(cx.document(), projection.page(), &[], 0.0)
+        let target = Picker::new(&self.origin, projection.page(), &[], 0.0)
             .drop_target(pointer.page, &self.layers);
         self.drop_target = Some(target);
         self.insertion = None;
@@ -667,6 +673,10 @@ impl MoveDrag {
 /// considered for snapping: what is farther is off screen or too far for a
 /// guide to mean anything.
 const SNAP_REACH: f32 = 240.;
+/// Up to this many siblings are listed directly for snapping; more are
+/// looked up near the layers in the page's spatial index, which visits
+/// every nested layer in the area and so only pays off on huge pages.
+const SIBLINGS_LISTED: usize = 4096;
 /// At most this many siblings (the nearest) are snapped to, so a page with
 /// tens of thousands of layers drags as lightly as a small one.
 const SNAP_CANDIDATES: usize = 256;
@@ -698,7 +708,7 @@ fn layer_candidates(cx: &ToolContext, layers: &[NodeId]) -> Vec<Rect> {
         .sum();
     // Few siblings are cheaper to list than to look up in the page's
     // spatial index, which visits everything near the layers at any depth.
-    let nearby: Vec<NodeId> = if sibling_count <= SNAP_CANDIDATES {
+    let nearby: Vec<NodeId> = if sibling_count <= SIBLINGS_LISTED {
         parents
             .iter()
             .flat_map(|parent| document.children(*parent).iter().copied())

@@ -5,7 +5,10 @@
 //! `MISKETCH_CANVAS_AGENT` set, a stand-in agent also joins and wanders
 //! over the page, reading and selecting layers, to show presence; with
 //! `MISKETCH_CANVAS_VIEW=rulers,layout_grids,outlines` (any of the view
-//! options), those start shown.
+//! options), those start shown. `MISKETCH_CANVAS_CARDS=<count>` instead
+//! fills the page with that many cards (auto layout frames with a shadow,
+//! a gradient, two texts and a row of three chips), for profiling drags of
+//! many layers.
 
 use gpui::{App, Entity};
 use serde_json::{Value, json};
@@ -15,6 +18,7 @@ use crate::session::Session;
 /// Fills `session`'s first page with the demo document if it is empty and
 /// `MISKETCH_CANVAS_DEMO` is set.
 pub fn populate(session: &Entity<Session>, cx: &mut App) {
+    populate_cards(session, cx);
     let Some(count) = std::env::var("MISKETCH_CANVAS_DEMO")
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
@@ -241,4 +245,64 @@ fn text(name: &str, x: i64, y: i64, characters: &str, size: i64) -> Value {
         "kind": "text", "name": name, "x": x, "y": y, "characters": characters,
         "font_size": size, "fills": ["#17140F"],
     })
+}
+
+/// Fills an empty first page with `MISKETCH_CANVAS_CARDS` cards in a grid.
+fn populate_cards(session: &Entity<Session>, cx: &mut App) {
+    let Some(count) = std::env::var("MISKETCH_CANVAS_CARDS")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+    else {
+        return;
+    };
+    let empty = {
+        let document = session.read(cx).editor().document();
+        document
+            .canvas_pages()
+            .first()
+            .is_none_or(|page| document.children(*page).is_empty())
+    };
+    if !empty {
+        return;
+    }
+    let columns = (count as f64).sqrt().ceil().max(1.0) as usize;
+    let cards: Vec<Value> = (0..count)
+        .map(|index| {
+            let x = (index % columns) as i64 * 260;
+            let y = (index / columns) as i64 * 300;
+            let chip = |name: &str, fill: &str| {
+                json!({ "kind": "rectangle", "name": name, "width": 48, "height": 20,
+                    "fills": [fill], "corner_radius": 10 })
+            };
+            json!({
+                "kind": "frame", "name": format!("Card {index}"), "x": x, "y": y,
+                "width": 220, "fills": ["#FFFFFF"], "corner_radius": 12,
+                "layout": { "direction": "vertical", "gap": 8, "padding": 12 },
+                "effects": [{ "type": "drop_shadow", "color": "#0000002E", "x": 0, "y": 4,
+                    "blur": 12 }],
+                "children": [
+                    { "kind": "rectangle", "name": "Cover", "width": 196, "height": 96,
+                      "fills": [{ "type": "gradient", "gradient": "linear",
+                        "stops": [{ "position": 0, "color": "#1F5EFF" },
+                                  { "position": 1, "color": "#E0709A" }],
+                        "start": [0, 0], "end": [1, 1] }] },
+                    { "kind": "text", "name": "Title", "characters": format!("Card {index}"),
+                      "font_size": 16, "fills": ["#17140F"] },
+                    { "kind": "text", "name": "Body", "characters": "A short description.",
+                      "font_size": 12, "fills": ["#5C574D"] },
+                    { "kind": "frame", "name": "Chips", "fills": [],
+                      "layout": { "direction": "horizontal", "gap": 6 },
+                      "children": [chip("A", "#5FA868"), chip("B", "#8E86E8"),
+                                   chip("C", "#C4835A")] },
+                ],
+            })
+        })
+        .collect();
+    session.update(cx, |session, cx| {
+        if let Err(error) = session.run_json("layer.create", json!({ "layers": cards }), cx) {
+            eprintln!("misketch: demo cards failed: {error}");
+        }
+        let _ = session.run_json("selection.clear", Value::Null, cx);
+        let _ = session.run_json("view.zoom_to_fit", Value::Null, cx);
+    });
 }
