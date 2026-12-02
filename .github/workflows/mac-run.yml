@@ -366,7 +366,7 @@ jobs:
           "$input" undo; "$input" escape
           # Many cards: a marquee from the empty canvas above and left of them,
           # then a drag back up onto the empty canvas.
-          "$input" drag $((x + 250)) $((y + 80)) 260 330 40; mark 08-marquee
+          "$input" drag $((x + 250)) $((y + 80)) 560 380 40; mark 08-marquee
           "$input" drag $((x + 400)) $((y + 300)) 0 -150 160; mark 09-drag-many
           "$input" undo; "$input" escape; mark 10-undone
           # Typing into a new text layer, on the empty canvas above the cards.
