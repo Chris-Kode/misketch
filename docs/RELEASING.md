@@ -139,6 +139,8 @@ The owner's decisions so far: releases stay unsigned until a Developer ID is add
 
 There is no test step: the project has no tests (AGENTS.md).
 
+`.github/workflows/mac-run.yml` is not part of CI. Run by hand or with `[mac-run]` in a commit message, it starts the package of the latest Release dry run on a macOS runner, drives it and uploads screenshots and frame costs for a person to read. It asserts nothing.
+
 ## For maintainers: exercising the updater locally
 
 `MISKETCH_UPDATE_API` replaces `https://api.github.com` as the base address, and allows plain `http` for that address only. It exists so the updater can be run against a local server that imitates `GET /repos/<owner>/<name>/releases` and serves assets at the `url` fields it returns (with `Accept: application/octet-stream`). It is not a setting for people and is never shown in the interface.

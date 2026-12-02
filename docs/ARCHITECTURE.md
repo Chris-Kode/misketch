@@ -100,7 +100,7 @@ A second file, 300 cards with shadows, gradients, text and auto layout (2,400 la
 | Drag one card | 0.4–1.3 ms paint, under 0.3 ms input | 6.5 ms paint, 3.0 ms input |
 | Drag about 105 cards (some 850 layers) | 0.6–1.25 ms paint, 0.8–2.3 ms input | 5.0 ms paint, 8.0 ms input |
 
-A frame at 120 Hz has 8.3 ms. These numbers have not been taken on a Mac; the rasterizer is the same CPU code there.
+A frame at 120 Hz has 8.3 ms. The same card file on an Apple M2 Pro macOS runner (the Mac run workflow, 1x display) costs less: pan 0.35 ms, zoom 0.4–0.8 ms, dragging dozens of cards 0.6 ms paint and 0.7–1.0 ms input on average, 6.0 ms at worst.
 
 ## The agent (`agent`)
 

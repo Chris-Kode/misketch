@@ -10,7 +10,7 @@ A study of Figma Design's feature set, mapped onto misketch. Every feature here 
 
 Everything in tiers 1 and 2 below is built, and a feature counts as `done` only when a person can use it in the client *and* the agent can use it through the same command (the editor has more than 250 commands; every one is reachable by the agent).
 
-How it was checked: each feature was exercised in the running client on Linux under a virtual display (screenshots and simulated input), and the engine pieces with measurements. The macOS build is checked by CI on an Apple silicon runner (format, lints, compile) and by a release dry run that produces the `.dmg` and the updater archive. **Nothing has been driven by hand on a real Mac yet**: the list of things to walk through there is in the README's companion checklist in `docs/MAC-CHECKLIST.md`.
+How it was checked: each feature was exercised in the running client on Linux under a virtual display (screenshots and simulated input), and the engine pieces with measurements. The macOS build is checked by CI on an Apple silicon runner (format, lints, compile) and by a release dry run that produces the `.dmg` and the updater archive. The packaged app has also been started and driven on a macOS Apple silicon runner (the Mac run workflow): launch, the agent's tools, zoom, pan, drags, typing, the presentation window, the save panel and a self-update all worked there. **Nobody has yet used it on a Mac with a Retina display and a trackpad**: what is left to walk through is in `docs/MAC-CHECKLIST.md`.
 
 Tier 3 followed and was checked the same way, including a prototype played in the presentation window, a library linked from a second project folder, and Claude designing a screen from the thread with the installed Claude Code: prototyping with a presentation window, component properties, grid auto layout, rich typography, the newer effects, native tabs, libraries across files, handoff (code, status, annotations). Vector networks and the paint bucket came last. No row below is still open.
 
@@ -166,7 +166,7 @@ Figma's collaboration features, reinterpreted for one person and one or more age
 | Keyboard shortcuts | Figma-compatible defaults, shortcut reference | 1 | done |
 | Menus and context menus | Main menu, right-click | 1 | done |
 | Preferences | Nudge amounts, snapping toggles, theme | 2 | done |
-| Self-update | Desktop app updates itself | 1 | done — from GitHub releases; the bundle swap is checked against a fake release server, not yet on a real Mac |
+| Self-update | Desktop app updates itself | 1 | done — from GitHub releases; the download, checksum and bundle swap were run on a macOS runner against a local release server |
 | Multiple windows and tabs | One tab per file | 3 | done — one window per project; project windows share a macOS tab group (the system's tab preference decides), with Show next/previous tab, Move tab to new window and Merge all windows in the Window menu |
 
 ## Out of scope

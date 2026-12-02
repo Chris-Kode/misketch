@@ -1,6 +1,19 @@
 # Checks to make on a Mac
 
-misketch is built and released for macOS on Apple silicon, but it was developed on Linux machines without a display. CI compiles and lints it on a Mac, and the release dry run packages it, yet nobody has used it on one. Walk through this list on a real Mac before the first public release. Get a build from the latest **Release** workflow run's artifact (Actions › Release), or with `scripts/package.sh`.
+misketch is built and released for macOS on Apple silicon, but it was developed on Linux machines without a display. CI compiles and lints it on a Mac, the release dry run packages it, and the **Mac run** workflow has run the packaged app on a macOS runner (see below). Nobody has yet used it on a Mac with a Retina display and a trackpad. Walk through this list on a real Mac before the first public release. Get a build from the latest **Release** workflow run's artifact (Actions › Release), or with `scripts/package.sh`.
+
+## What the Mac run has shown
+
+`.github/workflows/mac-run.yml` (Actions › Mac run, or a push whose message contains `[mac-run]`) starts the packaged app on a macOS 15 Apple silicon runner, drives it with real pointer, wheel and key events, and uploads screenshots and the frame-cost log as the artifact `mac-run`. On 2 December 2026, on an Apple M2 Pro virtual machine with a 1024×768 display at 1x:
+
+- The ad hoc signed bundle starts, with the native menu bar, the window controls in the top bar and the Dock icon.
+- A project folder is created at the path given, and reopens with its content after a restart.
+- The agent's tools work over the app's own MCP endpoint: 300 cards (2,400 layers), a connection and a flow were created through them. Without Claude Code installed, the thread says how to install it.
+- ⇧1, ⌘-wheel zoom, wheel pan, dragging one layer, a marquee and a drag of dozens of layers, ⌘Z, the text tool with typing, ⌥⌘↩ (the presentation window) and ⌘N (the system save panel, "Untitled" in Documents) all do what they should.
+- Frame cost on the UI thread with that file: pan 0.35 ms on average (1.3 ms worst), zoom 0.4–0.8 ms (2.5 ms worst), dragging one card under 0.6 ms, dragging dozens of cards 0.6 ms paint and 0.7–1.0 ms input on average (6.0 ms worst), against 8.3 ms for a frame at 120 Hz. The first frames after opening take up to 13 ms once.
+- The app updated itself from a local release server: it fetched the release list, the checksums and the package, replaced its bundle (0.1.0 to 9.9.9), showed "Version 9.9.9 is ready. Restart to update", and the replaced bundle started.
+
+Still only checkable by a person: how it looks at 2x, trackpad scrolling and pinch, native tabs, the first launch of an unsigned build through Gatekeeper, and an agent run with Claude Code signed in. The items below that the Mac run covered are still worth a look by eye.
 
 The first launch of an unsigned build: right-click the app and choose Open, or allow it under System Settings › Privacy & Security. Signing and notarization are described in [RELEASING.md](RELEASING.md).
 
