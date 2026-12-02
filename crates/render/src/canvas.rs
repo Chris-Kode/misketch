@@ -431,11 +431,25 @@ impl State {
             scene,
             generation,
         });
+        // Dragging many layers damages hundreds of regions on every frame,
+        // and most cached tiles are far from all of them: one test against
+        // everything that changed on the tile's page settles those.
+        let mut reach: HashMap<NodeId, Rect> = HashMap::new();
         for area in &damage {
-            for (key, tile) in self.tiles.iter_mut() {
-                if key.touches(area) {
-                    tile.stale = true;
-                }
+            reach
+                .entry(area.page)
+                .and_modify(|all| *all = all.union(area.area))
+                .or_insert(area.area);
+        }
+        for (key, tile) in self.tiles.iter_mut().filter(|(_, tile)| !tile.stale) {
+            let near = reach.get(&key.page).is_some_and(|all| {
+                key.touches(&Damage {
+                    page: key.page,
+                    area: *all,
+                })
+            });
+            if near && damage.iter().any(|area| key.touches(area)) {
+                tile.stale = true;
             }
         }
         if !self.in_flight.is_empty() {
