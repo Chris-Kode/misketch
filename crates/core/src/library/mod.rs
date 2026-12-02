@@ -282,6 +282,18 @@ impl Library {
         Some(op.clone())
     }
 
+    /// Whether applying `patch` to a node can change what
+    /// [`Library::reindex`] records for it: only style and variable
+    /// references can.
+    pub(crate) fn indexes_any_of(patch: &crate::NodePatch) -> bool {
+        patch.fill_style.is_some()
+            || patch.stroke_style.is_some()
+            || patch.text_style.is_some()
+            || patch.effect_style.is_some()
+            || patch.grid_style.is_some()
+            || patch.bindings.is_some()
+    }
+
     /// Updates the usage index after a node changed from `before` to
     /// `after` (`None` when it did not or no longer exists).
     pub(crate) fn reindex(&mut self, before: Option<&Node>, after: Option<&Node>) {

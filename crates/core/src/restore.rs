@@ -66,7 +66,7 @@ impl Edit<'_> {
         if !patch.is_empty() {
             self.record(Op::Patch {
                 id,
-                patch: Box::new(patch),
+                patch: std::sync::Arc::new(patch),
             });
         }
     }

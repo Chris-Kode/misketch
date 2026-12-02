@@ -279,6 +279,12 @@ macro_rules! node_fields {
                 $( if later.$field.is_some() { self.$field = later.$field; } )*
             }
 
+            /// Whether this patch assigns every property `other` assigns, so
+            /// that merging this patch over `other` gives this patch.
+            pub(crate) fn assigns_all_of(&self, other: &NodePatch) -> bool {
+                $( (self.$field.is_some() || other.$field.is_none()) )&&*
+            }
+
             /// Drops every property whose name `keep` rejects.
             pub fn retain(&mut self, keep: impl Fn(&str) -> bool) {
                 $( if !keep(stringify!($field)) { self.$field = None; } )*
@@ -303,6 +309,35 @@ macro_rules! node_fields {
                         self.$field = value.clone();
                     }
                 )*
+            }
+
+            /// What applying `patch` would change: the patch with only the
+            /// values that differ from `self` (`None` when that is all of
+            /// `patch`, which the caller can then keep), and the patch that
+            /// restores them. Looks only at the properties `patch` assigns,
+            /// so it is cheap for small patches (a drag patches one).
+            pub(crate) fn changes(&self, patch: &NodePatch) -> (Option<NodePatch>, NodePatch) {
+                let mut backward = NodePatch::default();
+                let mut same = false;
+                $(
+                    if let Some(value) = &patch.$field {
+                        if self.$field != *value {
+                            backward.$field = Some(self.$field.clone());
+                        } else {
+                            same = true;
+                        }
+                    }
+                )*
+                if !same {
+                    return (None, backward);
+                }
+                let mut forward = NodePatch::default();
+                $(
+                    if backward.$field.is_some() {
+                        forward.$field = patch.$field.clone();
+                    }
+                )*
+                (Some(forward), backward)
             }
         }
     };

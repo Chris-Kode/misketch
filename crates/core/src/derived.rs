@@ -8,9 +8,8 @@
 //! keeps old node contents alive) and are recomputed on mismatch. Callers
 //! never invalidate anything.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::fmt;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use kurbo::Rect;
@@ -197,7 +196,7 @@ pub(crate) fn page_index(document: &Document, page: NodeId) -> Option<Arc<PageIn
             .filter(|cached| cached.page == page && cached.fonts == fonts_revision);
         let mut base = None;
         for cached in candidates {
-            if let Some(changed) = state.steps.changed_between(cached.step, step) {
+            if let Some(changed) = document.changed_between(cached.step, step) {
                 base = Some((cached.index.clone(), Some(changed)));
                 break;
             }
@@ -251,78 +250,6 @@ const VERSIONS_PER_PAGE: usize = 4;
 /// How many indexes are kept in all.
 const MAX_CACHED_INDEXES: usize = 16;
 
-/// A new step, never handed out before in this process.
-pub(crate) fn new_step() -> u64 {
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    NEXT.fetch_add(1, Ordering::Relaxed)
-}
-
-impl DerivedGeometry {
-    /// Logs that the step after `previous` touched `touched` (nodes created,
-    /// changed, moved or removed, and the parents that gained or lost them)
-    /// and returns that new step.
-    pub(crate) fn record_step(
-        &self,
-        previous: u64,
-        touched: impl IntoIterator<Item = NodeId>,
-    ) -> u64 {
-        let step = new_step();
-        self.lock()
-            .steps
-            .record(previous, step, touched.into_iter().collect());
-        step
-    }
-}
-
-/// Which nodes recent steps touched, for the last few thousand steps of
-/// every document sharing the cache.
-#[derive(Default)]
-struct StepLog {
-    steps: HashMap<u64, LoggedStep>,
-    order: VecDeque<u64>,
-}
-
-struct LoggedStep {
-    previous: u64,
-    touched: Vec<NodeId>,
-}
-
-impl StepLog {
-    const CAPACITY: usize = 8192;
-
-    fn record(&mut self, previous: u64, step: u64, touched: Vec<NodeId>) {
-        if self.order.len() >= Self::CAPACITY
-            && let Some(oldest) = self.order.pop_front()
-        {
-            self.steps.remove(&oldest);
-        }
-        self.steps.insert(step, LoggedStep { previous, touched });
-        self.order.push_back(step);
-    }
-
-    /// The nodes whose state may differ between steps `from` and `to`: those
-    /// touched on the way from their latest common step to each of them.
-    /// Works in both directions and across diverging clones. `None` if no
-    /// common step is in the log, or so much changed that starting over is
-    /// as cheap.
-    fn changed_between(&self, from: u64, to: u64) -> Option<Vec<NodeId>> {
-        // Every step is newer than the one it follows, so stepping back from
-        // whichever side is newer meets at the latest common step.
-        let (mut from, mut to) = (from, to);
-        let mut changed = Vec::new();
-        while from != to {
-            let newer = if from > to { &mut from } else { &mut to };
-            let logged = self.steps.get(newer)?;
-            changed.extend_from_slice(&logged.touched);
-            if changed.len() > Self::CAPACITY {
-                return None;
-            }
-            *newer = logged.previous;
-        }
-        Some(changed)
-    }
-}
-
 /// The cache itself, owned by [`Document`] and shared by its clones.
 #[derive(Clone, Default)]
 pub(crate) struct DerivedGeometry {
@@ -349,7 +276,6 @@ struct CacheState {
     nodes: HashMap<NodeId, CachedGeometry>,
     /// Page indexes, least recently used first.
     pages: Vec<CachedPage>,
-    steps: StepLog,
 }
 
 struct CachedGeometry {

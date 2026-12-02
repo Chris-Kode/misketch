@@ -2,7 +2,6 @@ use std::collections::{BTreeSet, HashSet};
 use std::ops::Deref;
 use std::sync::Arc;
 
-use imbl::HashMap;
 use kurbo::{Affine, Rect};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -14,6 +13,7 @@ use crate::library::resolve::{self, Pending};
 use crate::library::{
     CollectionId, Library, Style, StyleId, Variable, VariableCollection, VariableId,
 };
+use crate::lineage::{IdHasher, Lineage};
 use crate::touch::{Origin, Touch};
 use crate::{Node, NodeId, NodeKind, NodePatch};
 
@@ -31,6 +31,16 @@ pub enum DocumentError {
     DuplicateId(NodeId),
 }
 
+/// The node map: persistent, so cloning a document shares every node, and
+/// hashed cheaply, since ids are small sequential numbers and lookups are
+/// the hottest path in layout and hit testing.
+type Nodes = imbl::GenericHashMap<
+    NodeId,
+    Arc<Node>,
+    std::hash::BuildHasherDefault<IdHasher>,
+    imbl::shared_ptr::DefaultSharedPtr,
+>;
+
 /// A design file in memory: a tree of [`Node`]s under a single root, whose
 /// children are the pages.
 ///
@@ -42,17 +52,17 @@ pub enum DocumentError {
 /// a clone is a consistent snapshot to hand to another thread.
 #[derive(Clone, Debug)]
 pub struct Document {
-    nodes: HashMap<NodeId, Arc<Node>>,
+    nodes: Nodes,
     root: NodeId,
     next_id: u64,
     /// Outlines, bounds and hit-testing indexes derived from `nodes`. Shared
     /// by clones and validated against node identity, so edits never need
     /// to invalidate it.
     derived: DerivedGeometry,
-    /// Identifies the current state of the nodes: every applied operation
-    /// moves to a new, never reused step, and `derived` logs which nodes each
-    /// step touched so its caches can update incrementally.
-    step: u64,
+    /// Identifies the current state of the nodes (its step) and logs which
+    /// nodes each step touched, so `derived` caches can update
+    /// incrementally.
+    lineage: Lineage,
     /// Instance layers by the layer they mirror.
     mirrors: Mirrors,
     /// Styles and variables, with the index of the nodes using them.
@@ -70,11 +80,11 @@ impl Document {
     pub fn new() -> Self {
         let root = NodeId(0);
         let mut document = Self {
-            nodes: HashMap::new(),
+            nodes: Nodes::default(),
             root,
             next_id: 1,
             derived: DerivedGeometry::default(),
-            step: crate::derived::new_step(),
+            lineage: Lineage::new(),
             mirrors: Mirrors::default(),
             library: Library::default(),
         };
@@ -142,7 +152,7 @@ impl Document {
             }
         }
 
-        let nodes: HashMap<NodeId, Arc<Node>> = reachable
+        let nodes: Nodes = reachable
             .into_iter()
             .filter_map(|id| Some((id, Arc::new(loaded.remove(&id)?))))
             .collect();
@@ -157,7 +167,7 @@ impl Document {
             root,
             next_id,
             derived: DerivedGeometry::default(),
-            step: crate::derived::new_step(),
+            lineage: Lineage::new(),
             mirrors,
             library,
         })
@@ -329,7 +339,13 @@ impl Document {
 
     /// The current step: equal steps mean identical nodes. See `step`.
     pub(crate) fn step(&self) -> u64 {
-        self.step
+        self.lineage.current()
+    }
+
+    /// The nodes whose state may differ between steps `from` and `to`, or
+    /// `None` when that is not known.
+    pub(crate) fn changed_between(&self, from: u64, to: u64) -> Option<Vec<NodeId>> {
+        self.lineage.changed_between(from, to)
     }
 
     /// A number identifying the document's current state, for caches that
@@ -342,7 +358,7 @@ impl Document {
     /// revision until either side is edited, and the two then diverge.
     /// Comparing revisions is O(1).
     pub fn revision(&self) -> u64 {
-        self.step
+        self.lineage.current()
     }
 
     fn node_mut(&mut self, id: NodeId) -> Option<&mut Node> {
@@ -442,28 +458,34 @@ impl Document {
                 Some(Op::Move { id, parent, index })
             }
             Op::Patch { id, patch } => {
-                let before = self.node(*id)?;
-                let mut after = before.clone();
-                after.apply(patch);
-                let forward = before.diff(&after);
-                if forward.is_empty() {
+                let before = Arc::clone(self.nodes.get(id)?);
+                let (narrowed, backward) = before.changes(patch);
+                if backward.is_empty() {
                     return None;
                 }
-                let backward = after.diff(before);
-                let before = before.clone();
+                // Usually every assigned value is new: keep the shared patch.
+                let forward = narrowed.map_or_else(|| patch.clone(), Arc::new);
+                let after = {
+                    let slot = self.nodes.get_mut(id)?;
+                    // `before` still shares the node, so this clones it
+                    // straight into the new version's allocation.
+                    Arc::make_mut(slot).apply(&forward);
+                    Arc::clone(slot)
+                };
                 if forward.source.is_some() {
                     self.mirrors.remove(&before);
                     self.mirrors.add(&after);
                 }
-                self.library.reindex(Some(&before), Some(&after));
-                self.nodes.insert(*id, Arc::new(after));
+                if Library::indexes_any_of(&forward) {
+                    self.library.reindex(Some(&before), Some(&after));
+                }
                 inverse.push(Op::Patch {
                     id: *id,
-                    patch: Box::new(backward),
+                    patch: Arc::new(backward),
                 });
                 Some(Op::Patch {
                     id: *id,
-                    patch: Box::new(forward),
+                    patch: forward,
                 })
             }
             Op::Style { .. }
@@ -512,8 +534,9 @@ pub enum Op {
     Patch {
         /// The node to change.
         id: NodeId,
-        /// The values to assign.
-        patch: Box<NodePatch>,
+        /// The values to assign. Shared, so that copying a change (for
+        /// history and for listeners) does not copy every patch.
+        patch: Arc<NodePatch>,
     },
     /// Creates, replaces or (with `None`) deletes a style.
     Style {
@@ -638,7 +661,8 @@ fn merge_patch_runs(ops: Vec<Op>, origins: Vec<Origin>) -> (Vec<Op>, Vec<Origin>
     let mut merged: Vec<Op> = Vec::with_capacity(ops.len());
     let mut merged_origins: Vec<Origin> = Vec::with_capacity(ops.len());
     // Where each node's patch sits in `merged`, for the run in progress.
-    let mut run: std::collections::HashMap<NodeId, usize> = std::collections::HashMap::new();
+    let mut run: std::collections::HashMap<NodeId, usize, std::hash::BuildHasherDefault<IdHasher>> =
+        Default::default();
     let mut run_origin = None;
     for (op, origin) in ops.into_iter().zip(origins) {
         let Op::Patch { id, patch } = op else {
@@ -655,7 +679,13 @@ fn merge_patch_runs(ops: Vec<Op>, origins: Vec<Origin>) -> (Vec<Op>, Vec<Origin>
         match run.get(&id) {
             Some(&index) => {
                 if let Op::Patch { patch: earlier, .. } = &mut merged[index] {
-                    earlier.merge(*patch);
+                    // A drag patches the same property again and again: the
+                    // later patch then replaces the earlier one whole.
+                    if patch.assigns_all_of(earlier) {
+                        *earlier = patch;
+                    } else {
+                        Arc::make_mut(earlier).merge(Arc::unwrap_or_clone(patch));
+                    }
                 }
             }
             None => {
@@ -782,7 +812,7 @@ impl Edit<'_> {
     pub fn patch(&mut self, id: NodeId, patch: NodePatch) {
         self.record(Op::Patch {
             id,
-            patch: Box::new(patch),
+            patch: Arc::new(patch),
         });
     }
 
@@ -935,10 +965,7 @@ impl Edit<'_> {
                     _ => None,
                 };
                 let touched = [applied.node_id(), old_parent, new_parent];
-                let document = &mut *self.document;
-                document.step = document
-                    .derived
-                    .record_step(document.step, touched.into_iter().flatten());
+                self.document.lineage.touch(touched.into_iter().flatten());
                 self.touches
                     .extend(Touch::new(&applied, old_parent, self.origin));
                 self.pending

@@ -13,8 +13,8 @@
 //! ([`Changed`]), only their branches are visited and everything else is
 //! shared as is.
 
-use std::collections::HashSet;
-use std::hash::{BuildHasherDefault, Hasher};
+use std::collections::HashMap;
+use std::hash::BuildHasherDefault;
 use std::sync::{Arc, OnceLock};
 
 use imbl::Vector;
@@ -25,6 +25,7 @@ mod grid;
 
 use self::grid::ChildGrid;
 use crate::derived::{self, NodeGeometry, union};
+use crate::lineage::{IdHasher, IdSet};
 use crate::{Document, Effect, Node, NodeId, NodeKind};
 
 /// The prepared page. See the module documentation.
@@ -79,53 +80,42 @@ pub(crate) struct Placed {
 
 /// The nodes that changed since an earlier index, with all their ancestors:
 /// the branches a rebuild must visit.
-pub(crate) struct Changed(HashSet<NodeId, BuildHasherDefault<IdHasher>>);
+pub(crate) struct Changed {
+    branches: IdSet,
+    /// The changed nodes under each parent, so a parent finds its changed
+    /// children without asking every changed node for its parent.
+    by_parent: HashMap<NodeId, Vec<NodeId>, BuildHasherDefault<IdHasher>>,
+}
 
 impl Changed {
     /// The branches of `document` leading to the nodes in `touched`.
     pub(crate) fn new(document: &Document, touched: Vec<NodeId>) -> Self {
-        let mut branches =
-            HashSet::with_capacity_and_hasher(touched.len() * 4, BuildHasherDefault::default());
+        let mut branches = IdSet::with_capacity_and_hasher(touched.len() * 2, Default::default());
+        let mut by_parent: HashMap<NodeId, Vec<NodeId>, BuildHasherDefault<IdHasher>> =
+            HashMap::default();
         for id in touched {
-            if branches.insert(id) {
-                for ancestor in document.ancestors(id) {
-                    if !branches.insert(ancestor) {
-                        break;
-                    }
-                }
+            let mut node = id;
+            while branches.insert(node) {
+                let Some(parent) = document.parent(node) else {
+                    break;
+                };
+                by_parent.entry(parent).or_default().push(node);
+                node = parent;
             }
         }
-        Self(branches)
+        Self {
+            branches,
+            by_parent,
+        }
     }
 
     fn contains(&self, id: NodeId) -> bool {
-        self.0.contains(&id)
+        self.branches.contains(&id)
     }
 
-    fn ids(&self) -> impl Iterator<Item = NodeId> + '_ {
-        self.0.iter().copied()
-    }
-}
-
-/// Hashes node ids, which are already well-spread integers, with one
-/// multiplication instead of SipHash: rebuilding a wide page asks the
-/// [`Changed`] set about every child.
-#[derive(Default)]
-struct IdHasher(u64);
-
-impl Hasher for IdHasher {
-    fn finish(&self) -> u64 {
-        self.0
-    }
-
-    fn write(&mut self, bytes: &[u8]) {
-        for byte in bytes {
-            self.0 = (self.0.rotate_left(8) ^ u64::from(*byte)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        }
-    }
-
-    fn write_u64(&mut self, value: u64) {
-        self.0 = (self.0 ^ value).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    /// The changed children of `parent`.
+    fn children_of(&self, parent: NodeId) -> &[NodeId] {
+        self.by_parent.get(&parent).map_or(&[], Vec::as_slice)
     }
 }
 
@@ -395,10 +385,7 @@ impl Builder<'_> {
             return None;
         }
         let mut updates = Vec::new();
-        for id in changed.ids() {
-            if self.document.parent(id) != Some(node.id()) {
-                continue;
-            }
+        for &id in changed.children_of(node.id()) {
             let child = self.document.node_arc(id)?;
             let position = position_of(&earlier.child_ids, id);
             let placed = match (position, child.visible) {
