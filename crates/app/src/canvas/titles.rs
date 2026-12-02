@@ -17,10 +17,10 @@ use crate::theme::{TypeStyle, metrics};
 /// Frames narrower than this on screen show no title (DESIGN.md §8).
 const MIN_TITLED_WIDTH: Pixels = metrics::FRAME_TITLE_MIN;
 
-/// At most this many titles are laid out anew per frame: after a zoom
-/// brings hundreds of frames into view, the first frame would otherwise
-/// spend milliseconds shaping text.
-const LAYOUTS_PER_FRAME: usize = 24;
+/// How long one frame may spend laying out titles it has not shown yet; the
+/// rest appear over the next frames. Laying a line out the first time costs
+/// far more than painting it, and a page can bring hundreds at once.
+const LAYOUT_BUDGET: std::time::Duration = std::time::Duration::from_millis(1);
 
 /// The titles painted in the last frame, for hit testing.
 #[derive(Default)]
@@ -131,7 +131,8 @@ impl FrameTitles {
             .as_ref()
             .map(|cache| cache.frames.clone())
             .unwrap_or_default();
-        let mut laid_out = 0;
+        let laying_out_since = std::time::Instant::now();
+        let mut laid_out = false;
         for frame in frames {
             let bounds = document.world_bounds(frame);
             if bounds.x1 < visible.x0
@@ -159,13 +160,14 @@ impl FrameTitles {
                 .lines
                 .get(&frame)
                 .is_some_and(|title| title.name == node.name && title.color == colors.text_2);
-            if !current && laid_out >= LAYOUTS_PER_FRAME {
+            // Always one, so a slow machine still gets there.
+            if !current && laid_out && laying_out_since.elapsed() >= LAYOUT_BUDGET {
                 // The rest appear over the next frames.
                 window.request_animation_frame();
                 continue;
             }
             if !current {
-                laid_out += 1;
+                laid_out = true;
                 let name: SharedString = node.name.clone().into();
                 let title = TitleLine {
                     name: node.name.clone(),

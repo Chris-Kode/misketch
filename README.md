@@ -20,6 +20,8 @@ cargo run --release -p misketch -- ~/Designs/Site   # open or create a project
 
 `scripts/package.sh` builds `misketch.app` and a disk image into `dist/`.
 
+Releases are not signed with a Developer ID yet, so macOS refuses the first launch of a downloaded copy ("misketch Not Opened"). Open System Settings › Privacy & Security and click Open Anyway, once; see [docs/RELEASING.md](docs/RELEASING.md).
+
 Linux builds compile and run for development only (`scripts/setup-linux.sh` installs the libraries). There are no Linux releases.
 
 ## Prototypes

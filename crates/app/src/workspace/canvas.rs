@@ -1251,9 +1251,11 @@ impl CanvasView {
             self.schedule_flush(window, cx);
         }
         let projection = self.projection();
+        self.stats.step("before", started.elapsed());
         let frame = self.session.update(cx, |session, _| {
             session.frame(&projection.render_viewport())
         });
+        self.stats.step("frame", started.elapsed());
         window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
             let options = self.view_options(cx);
             if options.outlines {
@@ -1262,6 +1264,7 @@ impl CanvasView {
             } else {
                 self.tiles.paint(&frame, &projection, window);
             }
+            self.stats.step("tiles", started.elapsed());
             let rule = Theme::of(cx).colors().rule;
             if options.pixel_grid {
                 self.grid.paint(&projection, rule, window);
@@ -1270,6 +1273,7 @@ impl CanvasView {
             let editor = session.editor();
             let document = editor.document().clone();
             let mut overlay = self.overlay(&projection, cx);
+            self.stats.step("overlay", started.elapsed());
             if self.prototype_mode {
                 let selection = editor
                     .actor(editor.you())
@@ -1302,6 +1306,7 @@ impl CanvasView {
                 self.prototype
                     .paint_flows(&document, &projection, window, cx);
             }
+            self.stats.step("titles", started.elapsed());
             if options.layout_grids {
                 rulers::paint_layout_grids(&document, &projection, self.titles.frames(), window);
             }
@@ -1310,6 +1315,7 @@ impl CanvasView {
                 rulers::paint_guides(&document, &projection, dragged, window, cx);
             }
             overlay.paint(&projection, window, cx);
+            self.stats.step("marks", started.elapsed());
             if options.rulers {
                 let marked = {
                     let editor = self.session.read(cx).editor();
@@ -2117,12 +2123,21 @@ fn same_view(a: View, b: View) -> bool {
 
 /// What the canvas costs per frame, printed every 60 frames when
 /// `MISKETCH_CANVAS_STATS` is set: its own painting, and the input work of
-/// a frame (the tool's update and the commands it runs).
+/// a frame (the tool's update and the commands it runs). A window whose
+/// costliest frame took long also says where that frame's time went.
 #[derive(Default)]
 struct PaintStats {
     paint: Vec<Duration>,
     input: Vec<Duration>,
+    /// How far the frame being painted has got: each step done, and the
+    /// time since the frame began.
+    steps: Vec<(&'static str, Duration)>,
+    /// The steps of the window's costliest frame so far.
+    worst_steps: Vec<(&'static str, Duration)>,
 }
+
+/// A window's costliest frame is broken down when it took at least this.
+const SLOW_FRAME: Duration = Duration::from_millis(4);
 
 impl PaintStats {
     fn enabled() -> bool {
@@ -2135,10 +2150,23 @@ impl PaintStats {
         }
     }
 
+    /// Notes that the frame being painted finished the step `name`,
+    /// `elapsed` after the frame began.
+    fn step(&mut self, name: &'static str, elapsed: Duration) {
+        if Self::enabled() {
+            self.steps.push((name, elapsed));
+        }
+    }
+
     fn record(&mut self, cost: Duration, tiles: usize) {
         if !Self::enabled() {
             return;
         }
+        if self.paint.iter().all(|other| *other < cost) {
+            self.worst_steps = std::mem::take(&mut self.steps);
+            self.worst_steps.push(("rest", cost));
+        }
+        self.steps.clear();
         self.paint.push(cost);
         if self.paint.len() < STATS_WINDOW {
             return;
@@ -2159,7 +2187,21 @@ impl PaintStats {
             summary(&self.input),
             self.input.len(),
         );
+        if self.paint.iter().any(|cost| *cost >= SLOW_FRAME) {
+            let mut before = Duration::ZERO;
+            let steps: Vec<String> = self
+                .worst_steps
+                .iter()
+                .map(|(name, elapsed)| {
+                    let took = elapsed.saturating_sub(before);
+                    before = *elapsed;
+                    format!("{name} {:.0}µs", took.as_secs_f64() * 1e6)
+                })
+                .collect();
+            eprintln!("misketch canvas: worst frame: {}", steps.join(", "));
+        }
         self.paint.clear();
         self.input.clear();
+        self.worst_steps.clear();
     }
 }
