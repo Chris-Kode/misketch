@@ -202,6 +202,12 @@ jobs:
               pointer(.mouseMoved, numbers[0], numbers[1])
               pointer(.leftMouseDown, numbers[0], numbers[1])
               pointer(.leftMouseUp, numbers[0], numbers[1])
+          case "slow-click":
+              pointer(.mouseMoved, numbers[0], numbers[1])
+              usleep(300_000)
+              pointer(.leftMouseDown, numbers[0], numbers[1])
+              usleep(150_000)
+              pointer(.leftMouseUp, numbers[0], numbers[1])
           case "drag":
               // from x y, by dx dy, in steps
               let steps = Int(numbers[4])
@@ -401,6 +407,16 @@ jobs:
           "$input" move $((x + width / 2 + 16)) $((y + 54)); sleep 1
           "$input" click $((x + width / 2 + 16)) $((y + 54)); sleep 2; mark 18c-closed-second-tab
           "$input" windows | tee "$OUT/windows-after-close.txt"
+          # Temporary: where in the window do presses arrive?
+          echo "--- probe" >> "$OUT/client.log"
+          for dy in 20 34 42 46 50 54 58 62 66 72 82 120; do
+            echo "--- probe y $dy" >> "$OUT/client.log"
+            "$input" click $((x + width * 3 / 4)) $((y + dy)); sleep 1
+          done
+          echo "--- probe slow" >> "$OUT/client.log"
+          "$input" slow-click $((x + width * 3 / 4)) $((y + 54)); sleep 1
+          echo "--- probe left panel" >> "$OUT/client.log"
+          "$input" click $((x + 112)) $((y + 82)); sleep 1; mark 18d-probed
           ls -la "$HOME/Documents" > "$OUT/documents.txt" 2>&1 || true
       - name: Update itself from a local release server
         run: |

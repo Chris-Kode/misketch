@@ -1132,7 +1132,11 @@ impl Render for Workspace {
             .key_context(keymap::ROOT_CONTEXT)
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::on_run_command))
-            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.keyboard_region = None))
+            .capture_any_mouse_down(cx.listener(|this, event: &gpui::MouseDownEvent, _, _| {
+                eprintln!("TABDEBUG capture {:?} {:?} count {} first {}", event.position, event.button, event.click_count, event.first_mouse);
+                this.keyboard_region = None
+            }))
+            .on_any_mouse_down(|event, _, _| eprintln!("TABDEBUG bubble reached the root {:?}", event.position))
             .on_action(cx.listener(|_, _: &FocusNext, window, cx| window.focus_next(cx)))
             .on_action(cx.listener(|_, _: &FocusPrevious, window, cx| window.focus_prev(cx)))
             .relative()
