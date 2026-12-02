@@ -62,6 +62,7 @@ impl Workspace {
                         }
                     })
                     .on_mouse_down(MouseButton::Middle, move |_, _, cx| {
+                        cx.stop_propagation();
                         window_tabs::close(&middle_close, cx)
                     })
                     .child(div().truncate().child(title))
@@ -81,7 +82,11 @@ impl Workspace {
                                     Icon::Close,
                                     "Close tab",
                                 )
-                                .on_click(move |_, _, cx| window_tabs::close(&close_tab, cx)),
+                                .on_click(move |_, _, cx| {
+                                    // Not also a click on the tab under it.
+                                    cx.stop_propagation();
+                                    window_tabs::close(&close_tab, cx)
+                                }),
                             ),
                     )
             }));

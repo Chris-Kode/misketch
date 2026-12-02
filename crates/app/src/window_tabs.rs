@@ -72,17 +72,28 @@ pub fn select_previous(window: &Window, cx: &mut App) {
 
 /// Brings the window of `tab` forward.
 pub fn select(tab: &WindowTab, cx: &mut App) {
-    tab.handle
-        .update(cx, |_, window, _| window.activate_window())
-        .ok();
+    let handle = tab.handle;
+    // Deferred: called from a click in some window of the group, which is
+    // mid-update and could not itself be updated from here.
+    cx.defer(move |cx| {
+        handle
+            .update(cx, |_, window, _| window.activate_window())
+            .ok();
+    });
 }
 
-/// Closes the window of `tab`, then redraws the strips of its group.
+/// Closes the window of `tab` (the window asking included), then redraws
+/// the strips of its group.
 pub fn close(tab: &WindowTab, cx: &mut App) {
-    tab.handle
-        .update(cx, |_, window, _| window.remove_window())
-        .ok();
-    redraw_after_regrouping(cx);
+    let handle = tab.handle;
+    // Deferred for the same reason as `select`: closing the asking window's
+    // own tab would otherwise be dropped.
+    cx.defer(move |cx| {
+        handle
+            .update(cx, |_, window, _| window.remove_window())
+            .ok();
+        redraw_after_regrouping(cx);
+    });
 }
 
 /// Redraws every window once the system has regrouped them (after a merge,
