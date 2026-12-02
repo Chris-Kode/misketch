@@ -90,8 +90,13 @@ pub(crate) fn sync(edit: &mut Edit<'_>, touches: &[Touch]) {
                 resolve.insert(owner);
                 resolve.extend(edit.instances_of(owner));
             }
-            let fields: BTreeSet<&'static str> = fields.difference(&captured).copied().collect();
-            mark_overrides(edit, *id, &fields);
+            if captured.is_empty() {
+                mark_overrides(edit, *id, fields);
+            } else {
+                let fields: BTreeSet<&'static str> =
+                    fields.difference(&captured).copied().collect();
+                mark_overrides(edit, *id, &fields);
+            }
         }
     }
     for parent in parents {
@@ -198,7 +203,8 @@ fn keep_bound_characters(target: &crate::Node, patch: &mut NodePatch) {
 /// overrides. An edit that sets `overrides` itself says what it wants.
 fn mark_overrides(edit: &mut Edit<'_>, id: NodeId, fields: &BTreeSet<&'static str>) {
     let Some(node) = edit.node(id) else { return };
-    if fields.contains("overrides") {
+    // Only instance layers keep overrides.
+    if node.source.is_none() || fields.contains("overrides") {
         return;
     }
     let added: Vec<&str> = fields

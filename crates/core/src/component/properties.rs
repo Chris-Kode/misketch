@@ -755,6 +755,10 @@ impl Edit<'_> {
         let Some(node) = self.node(id) else {
             return captured;
         };
+        // Most layers bind nothing: skip the walk up to the owner.
+        if node.property_refs.is_empty() {
+            return captured;
+        }
         let Some(owner) = self.property_owner(id) else {
             return captured;
         };

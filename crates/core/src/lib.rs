@@ -19,6 +19,7 @@ mod handoff;
 mod hit;
 mod layout;
 pub mod library;
+mod lineage;
 mod linked;
 mod node;
 mod page_index;
