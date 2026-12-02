@@ -280,6 +280,9 @@ pub mod metrics {
     pub const GROUP_GAP: Pixels = SPACE_2;
     /// The thumbnail well of an asset tile (DESIGN.md §8).
     pub const ASSET_THUMBNAIL: Pixels = px(64.);
+    /// How far the pointer moves with the button held before a press on
+    /// title bar space becomes a window move.
+    pub const DRAG_THRESHOLD: Pixels = SPACE_1;
     /// Layer indent per tree level.
     pub const INDENT: Pixels = SPACE_4;
 

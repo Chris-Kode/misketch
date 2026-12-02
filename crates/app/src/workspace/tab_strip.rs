@@ -58,7 +58,14 @@ impl Workspace {
                         } else {
                             this.text_color(colors.text_2)
                                 .hover(|style| style.bg(colors.surface_hover))
-                                .on_click(move |_, _, cx| window_tabs::select(&select_tab, cx))
+                        }
+                    })
+                    // Tabs act on the press, as system tabs do: on macOS the
+                    // release over the strip is not reliably delivered.
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        cx.stop_propagation();
+                        if !select_tab.current {
+                            window_tabs::select(&select_tab, cx)
                         }
                     })
                     .on_mouse_down(MouseButton::Middle, move |_, _, cx| {
@@ -76,18 +83,17 @@ impl Workspace {
                             .items_center()
                             .opacity(0.)
                             .group_hover(group, |style| style.opacity(1.))
-                            .child(
-                                IconButton::new(
-                                    SharedString::from(format!("close-window-tab-{index}")),
-                                    Icon::Close,
-                                    "Close tab",
-                                )
-                                .on_click(move |_, _, cx| {
-                                    // Not also a click on the tab under it.
-                                    cx.stop_propagation();
-                                    window_tabs::close(&close_tab, cx)
-                                }),
-                            ),
+                            // Runs before the tab's own press, which it
+                            // then stops.
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                cx.stop_propagation();
+                                window_tabs::close(&close_tab, cx)
+                            })
+                            .child(IconButton::new(
+                                SharedString::from(format!("close-window-tab-{index}")),
+                                Icon::Close,
+                                "Close tab",
+                            )),
                     )
             }));
         Some(strip.into_any_element())

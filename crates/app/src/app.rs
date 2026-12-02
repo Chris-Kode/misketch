@@ -2,8 +2,8 @@
 //! bindings and the platform window chrome.
 
 use gpui::{
-    App, KeyBinding, MouseDownEvent, Pixels, Point, TitlebarOptions, Window, WindowBounds,
-    WindowOptions, actions, point, px,
+    App, Div, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point,
+    TitlebarOptions, Window, WindowBounds, WindowOptions, actions, point, prelude::*, px,
 };
 
 use crate::{
@@ -54,20 +54,45 @@ pub fn title_bar_inset() -> Pixels {
     }
 }
 
-/// Mouse-down handler for empty title bar space in a window that owns its
-/// title bar drag (see [`own_title_bar_drag`]): a press moves the window,
-/// a double click does the system's title bar action (zoom or minimize).
-/// Elsewhere the platform's title bar moves the window and this does
-/// nothing.
-pub fn move_window(event: &MouseDownEvent, window: &mut Window, _: &mut App) {
+/// Makes `bar` title bar space that moves its window (macOS, in a window
+/// with [`own_title_bar_drag`]): dragging it past
+/// [`metrics::DRAG_THRESHOLD`] moves the window, a double click does the
+/// system's title bar action (zoom or minimize), and a plain click stays a
+/// click for whatever is under it. Groups of controls inside should use
+/// [`keep_press`]. Elsewhere the platform's title bar moves the window and
+/// `bar` is returned as it is.
+///
+/// Call while rendering; the press is kept per window.
+pub fn movable_title_bar(bar: Div, window: &mut Window, cx: &mut App) -> Div {
     if !cfg!(target_os = "macos") {
-        return;
+        return bar;
     }
-    if event.click_count >= 2 {
-        window.titlebar_double_click();
-    } else {
-        window.start_window_move();
-    }
+    let press = window.use_keyed_state("title-bar-press", cx, |_, _| None::<Point<Pixels>>);
+    let on_move = press.clone();
+    let on_release = press.clone();
+    bar.on_mouse_down(MouseButton::Left, move |event, window, cx| {
+        if event.click_count >= 2 {
+            press.update(cx, |press, _| *press = None);
+            window.titlebar_double_click();
+        } else {
+            press.update(cx, |press, _| *press = Some(event.position));
+        }
+    })
+    .on_mouse_move(move |event: &MouseMoveEvent, window, cx| {
+        let Some(start) = *on_move.read(cx) else {
+            return;
+        };
+        let moved = (event.position - start).magnitude() >= f64::from(metrics::DRAG_THRESHOLD);
+        if !event.dragging() || moved {
+            on_move.update(cx, |press, _| *press = None);
+        }
+        if event.dragging() && moved {
+            window.start_window_move();
+        }
+    })
+    .on_mouse_up(MouseButton::Left, move |_, _, cx| {
+        on_release.update(cx, |press, _| *press = None)
+    })
 }
 
 /// Mouse-down handler for a group of controls inside title bar space: a
@@ -77,7 +102,7 @@ pub fn keep_press(_: &MouseDownEvent, _: &mut Window, cx: &mut App) {
 }
 
 /// `options` for a window that draws its own title bar and moves itself
-/// with [`move_window`]. AppKit then leaves every click in the title bar
+/// with [`movable_title_bar`]. AppKit then leaves every click in the title bar
 /// area to the window; otherwise it takes presses there to drag the window,
 /// and controls that act on release (tabs, buttons) never see them.
 pub fn own_title_bar_drag(options: WindowOptions) -> WindowOptions {

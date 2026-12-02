@@ -23,7 +23,7 @@ use crate::{
 impl Workspace {
     pub(super) fn render_top_bar(
         &mut self,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let colors = *Theme::of(cx).colors();
@@ -129,7 +129,7 @@ impl Workspace {
                     ),
             );
 
-        div()
+        app::movable_title_bar(div(), window, cx)
             .flex()
             .flex_none()
             .items_center()
@@ -141,9 +141,6 @@ impl Workspace {
             .border_b(metrics::HAIRLINE)
             .border_color(colors.rule)
             .type_style(TypeStyle::Ui)
-            // Empty top bar space moves the window (macOS); the controls
-            // keep their presses.
-            .on_mouse_down(MouseButton::Left, app::move_window)
             .child(
                 div()
                     .flex()
