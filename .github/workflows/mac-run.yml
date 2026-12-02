@@ -1,0 +1,242 @@
+# Runs the packaged client on a macOS (Apple silicon) runner and saves what it
+# showed and what its frames cost, for a person to look at. It asserts nothing:
+# it is a way to run the program on a Mac from a machine that is not one, not a
+# test (AGENTS.md). The job only fails when the app cannot be fetched or started.
+#
+# It runs when asked to: by hand (Actions > Mac run > Run workflow), or on a push
+# whose commit message contains "[mac-run]". It uses the packages of a Release dry
+# run (`run_id`, or the newest successful one for the branch), so it builds nothing.
+#
+# Output, as the artifact `mac-run`: screenshots of each step, the client's log
+# with its `MISKETCH_CANVAS_STATS` lines, and the display the runner has.
+name: Mac run
+
+on:
+  push:
+    branches: ["**"]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Release workflow run whose package to run (default, the newest successful one on this branch)
+        required: false
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: mac-run-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  run:
+    name: Run the packaged client on macOS
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[mac-run]')
+    runs-on: macos-15
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      OUT: ${{ runner.temp }}/mac-run
+      PROJECT: ${{ runner.temp }}/Mac run project
+    steps:
+      - name: Fetch the package
+        env:
+          RUN_ID: ${{ inputs.run_id }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          mkdir -p "$OUT" package
+          if [[ -z "$RUN_ID" ]]; then
+            RUN_ID="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/runs?branch=$BRANCH&status=success&per_page=20" \
+              --jq '[.workflow_runs[] | select(.conclusion == "success")][0].id')"
+          fi
+          echo "Using the package of Release run $RUN_ID" | tee "$OUT/package.txt"
+          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --dir package
+          tar -xzf package/*/misketch-*-macos-arm64.tar.gz -C package
+          app="$(find package -maxdepth 3 -name 'misketch.app' | head -1)"
+          test -d "$app"
+          echo "APP=$PWD/$app" >> "$GITHUB_ENV"
+          codesign -dv "$app" 2>&1 | tee -a "$OUT/package.txt" || true
+      - name: Describe the machine
+        run: |
+          sw_vers | tee "$OUT/machine.txt"
+          sysctl -n machdep.cpu.brand_string hw.ncpu | tee -a "$OUT/machine.txt"
+          system_profiler SPDisplaysDataType | tee -a "$OUT/machine.txt"
+      - name: Write the input helper
+        run: |
+          cat > "$RUNNER_TEMP/input.swift" <<'SWIFT'
+          // Posts pointer, wheel and key events, and prints the client's window
+          // frame. Usage: input <command> [numbers...]
+          import CoreGraphics
+          import Foundation
+
+          let source = CGEventSource(stateID: .hidSystemState)
+          let arguments = CommandLine.arguments
+          let numbers = arguments.dropFirst(2).compactMap { Double($0) }
+
+          func post(_ event: CGEvent?) {
+              event?.post(tap: .cghidEventTap)
+              usleep(8_000)
+          }
+          func pointer(_ type: CGEventType, _ x: Double, _ y: Double) {
+              post(CGEvent(mouseEventSource: source, mouseType: type,
+                           mouseCursorPosition: CGPoint(x: x, y: y), mouseButton: .left))
+          }
+          func wheel(_ lines: Int32, _ flags: CGEventFlags) {
+              let event = CGEvent(scrollWheelEvent2Source: source, units: .pixel,
+                                  wheelCount: 1, wheel1: lines, wheel2: 0, wheel3: 0)
+              event?.flags = flags
+              post(event)
+          }
+          func key(_ code: CGKeyCode, _ flags: CGEventFlags) {
+              for down in [true, false] {
+                  let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down)
+                  event?.flags = flags
+                  post(event)
+              }
+          }
+
+          switch arguments.count > 1 ? arguments[1] : "" {
+          case "window":
+              // The client's frontmost normal window: x y width height.
+              let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+              for window in windows where (window[kCGWindowOwnerName as String] as? String) == "misketch"
+                  && (window[kCGWindowLayer as String] as? Int) == 0 {
+                  if let bounds = window[kCGWindowBounds as String] as? [String: Double] {
+                      print(Int(bounds["X"] ?? 0), Int(bounds["Y"] ?? 0),
+                            Int(bounds["Width"] ?? 0), Int(bounds["Height"] ?? 0))
+                      break
+                  }
+              }
+          case "move":
+              pointer(.mouseMoved, numbers[0], numbers[1])
+          case "click":
+              pointer(.mouseMoved, numbers[0], numbers[1])
+              pointer(.leftMouseDown, numbers[0], numbers[1])
+              pointer(.leftMouseUp, numbers[0], numbers[1])
+          case "drag":
+              // from x y, by dx dy, in steps
+              let steps = Int(numbers[4])
+              pointer(.mouseMoved, numbers[0], numbers[1])
+              pointer(.leftMouseDown, numbers[0], numbers[1])
+              for step in 1...steps {
+                  let t = Double(step) / Double(steps)
+                  pointer(.leftMouseDragged, numbers[0] + numbers[2] * t, numbers[1] + numbers[3] * t)
+              }
+              pointer(.leftMouseUp, numbers[0] + numbers[2], numbers[1] + numbers[3])
+          case "pan":
+              for _ in 0..<Int(numbers[1]) { wheel(Int32(numbers[0]), []) }
+          case "zoom":
+              for _ in 0..<Int(numbers[1]) { wheel(Int32(numbers[0]), .maskCommand) }
+          case "fit":
+              key(18, .maskShift) // shift-1
+          case "undo":
+              key(6, .maskCommand) // cmd-z
+          case "escape":
+              key(53, [])
+          default:
+              print("unknown command")
+          }
+          SWIFT
+          swiftc -O "$RUNNER_TEMP/input.swift" -o "$RUNNER_TEMP/input"
+      - name: Start the client on a new project
+        run: |
+          MISKETCH_CANVAS_STATS=1 "$APP/Contents/MacOS/misketch" "$PROJECT" > "$OUT/client.log" 2>&1 &
+          echo "CLIENT_PID=$!" >> "$GITHUB_ENV"
+          for _ in $(seq 1 30); do
+            [[ -f "$PROJECT/.misketch/mcp-endpoint.json" ]] && break
+            sleep 1
+          done
+          ls -la "$PROJECT" | tee "$OUT/project.txt"
+          test -f "$PROJECT/misketch.json"
+          sleep 3
+          osascript -e 'tell application "System Events" to set frontmost of (first process whose name is "misketch") to true' || true
+          sleep 1
+          "$RUNNER_TEMP/input" window | tee "$OUT/window.txt"
+          screencapture -x "$OUT/01-new-project.png"
+      - name: Fill the page through the client's own tools
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request
+
+          project = os.environ["PROJECT"]
+          endpoint = json.load(open(f"{project}/.misketch/mcp-endpoint.json"))
+
+          def call(method, params=None):
+              body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}}).encode()
+              request = urllib.request.Request(endpoint["url"], data=body, headers={
+                  "Content-Type": "application/json",
+                  "Accept": "application/json, text/event-stream",
+                  "Authorization": "Bearer " + endpoint["token"],
+              })
+              text = urllib.request.urlopen(request, timeout=120).read().decode()
+              if text.lstrip().startswith("{"):
+                  return json.loads(text)
+              return next(json.loads(line[5:]) for line in text.splitlines() if line.startswith("data:"))
+
+          call("initialize", {"protocolVersion": "2025-03-26", "capabilities": {},
+                              "clientInfo": {"name": "mac-run", "version": "0"}})
+
+          def card(index):
+              hue = ["#E4572E", "#17BEBB", "#FFC914", "#2E86AB", "#A23B72"][index % 5]
+              return {
+                  "kind": "frame", "name": f"Card {index}", "x": (index % 20) * 360, "y": (index // 20) * 300,
+                  "width": 320, "height": 240, "fills": ["#FFFFFF"], "corner_radius": 16,
+                  "effects": [{"type": "drop_shadow", "color": "#00000030", "x": 0, "y": 8, "blur": 24}],
+                  "layout": {"direction": "vertical", "gap": 12, "padding": 16},
+                  "children": [
+                      {"kind": "rectangle", "name": "Header", "height": 64, "corner_radius": 10,
+                       "sizing": {"width": "fill"},
+                       "fills": [{"type": "gradient", "gradient": "linear", "start": [0, 0], "end": [1, 1],
+                                  "stops": [{"position": 0, "color": hue}, {"position": 1, "color": "#1B1B1F"}]}]},
+                      {"kind": "text", "characters": f"Card number {index}", "font_size": 18, "font_weight": 700},
+                      {"kind": "text", "characters": "Freshly roasted beans, delivered every week to your door.",
+                       "font_size": 13, "fills": ["#555555"], "sizing": {"width": "fill"}},
+                      {"kind": "frame", "name": "Chips", "fills": [], "layout": {"direction": "horizontal", "gap": 8},
+                       "children": [
+                           {"kind": "ellipse", "width": 24, "height": 24, "fills": [hue]},
+                           {"kind": "rectangle", "width": 56, "height": 24, "corner_radius": 12, "fills": ["#EEEEEE"]},
+                           {"kind": "rectangle", "width": 56, "height": 24, "corner_radius": 12, "fills": ["#EEEEEE"]},
+                       ]},
+                  ],
+              }
+
+          for start in range(0, 300, 25):
+              result = call("tools/call", {"name": "layer_create",
+                                           "arguments": {"layers": [card(i) for i in range(start, start + 25)]}})["result"]
+              if result.get("isError"):
+                  raise SystemExit(result["content"][0]["text"])
+          summary = call("tools/call", {"name": "document_summary", "arguments": {}})["result"]["content"][0]["text"]
+          print(summary[:300])
+          PY
+          sleep 4
+          screencapture -x "$OUT/02-after-agent-tools.png"
+      - name: Drive it by hand
+        run: |
+          input="$RUNNER_TEMP/input"
+          read -r x y width height < "$OUT/window.txt" || { x=0; y=0; width=1280; height=800; }
+          cx=$((x + width / 2)); cy=$((y + height / 2))
+          mark() { sleep 1.5; echo "--- $1" >> "$OUT/client.log"; screencapture -x "$OUT/$1.png"; }
+          "$input" click "$cx" $((y + 120)); "$input" fit; mark 03-zoom-to-fit
+          "$input" move "$cx" "$cy"
+          "$input" pan -30 70; "$input" pan 30 70; mark 04-pan
+          "$input" zoom 12 30; mark 05-zoomed-in
+          "$input" zoom -12 30; mark 06-zoomed-out
+          "$input" fit; sleep 1
+          "$input" drag "$cx" "$cy" 160 100 120; mark 07-drag-one
+          "$input" undo; "$input" escape
+          "$input" drag $((x + 300)) $((y + 140)) $((width / 3)) $((height / 3)) 40; mark 08-marquee
+          "$input" drag $((x + 300 + width / 6)) $((y + 140 + height / 6)) 160 100 160; mark 09-drag-many
+          "$input" undo; mark 10-undone
+      - name: Stop the client and show what it logged
+        if: always()
+        run: |
+          kill "$CLIENT_PID" 2>/dev/null || true
+          sleep 1
+          cat "$OUT/client.log" || true
+          find "$PROJECT" -maxdepth 2 | head -40 > "$OUT/project-after.txt" || true
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: mac-run
+          path: ${{ runner.temp }}/mac-run
+          if-no-files-found: warn
