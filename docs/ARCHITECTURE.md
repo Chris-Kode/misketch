@@ -86,14 +86,19 @@ The canvas draws on tile threads; the UI thread only places finished tiles and o
 
 | Action | Average per frame | Worst frame |
 |---|---|---|
-| Pan | 0.2–0.3 ms | 0.7 ms |
-| Zoom (30 wheel steps in and out) | 0.3–0.8 ms | 3.5 ms |
-| Drag one layer | 0.2–0.6 ms paint, under 0.1 ms input | 2.4 ms |
-| Drag 1,600 layers | 0.9 ms paint, 0.1–0.6 ms input | 13 ms (one frame) |
+| Pan | 0.3–0.5 ms | 2.8 ms |
+| Zoom (30 wheel steps in and out) | 0.7–0.8 ms | 2.3 ms |
+| Drag one layer | 0.2–0.6 ms paint, under 0.1 ms input | 1.3 ms |
+| Drag several hundred layers | 0.9 ms paint, 0.5 ms input | 4.8 ms paint, 2.2 ms input |
 
-A second file, 300 cards with shadows, gradients, text and auto layout (2,400 layers), measured the same way: pan 0.4 ms average (1.8 ms worst), zoom 0.5–1.4 ms (8.7 ms worst, once, when titles first appear), dragging one card 1.2 ms paint (2.5 ms worst), dragging one card 0.2 ms of input work per frame.
+A second file, 300 cards with shadows, gradients, text and auto layout (2,400 layers), measured the same way over three runs:
 
-Moving many layers costs about 8 µs per layer in the move command and about as much again in the renderer's scene update: in the running client, dragging about 170 cards (some 1,400 layers) takes 2.6 ms of input work per frame on average, with one longer frame of about 20 ms when the drag starts.
+| Action | Average per frame | Worst frame |
+|---|---|---|
+| Pan | 0.4–0.75 ms | 5.9 ms (the first frames after opening) |
+| Zoom | 0.4–1.3 ms | 6.8 ms |
+| Drag one card | 0.4–1.3 ms paint, under 0.3 ms input | 6.5 ms paint, 3.0 ms input |
+| Drag about 105 cards (some 850 layers) | 0.6–1.25 ms paint, 0.8–2.3 ms input | 5.0 ms paint, 8.0 ms input |
 
 A frame at 120 Hz has 8.3 ms. These numbers have not been taken on a Mac; the rasterizer is the same CPU code there.
 
