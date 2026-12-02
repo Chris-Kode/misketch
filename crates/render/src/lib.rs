@@ -231,7 +231,13 @@ fn render_region(
     page_to_device: Affine,
     rect: tiny_skia::IntRect,
 ) -> Option<tiny_skia::Pixmap> {
-    let backdrop = painter.scene.backdrop_reach(painter.document, page);
+    // Reaches too wide to draw at this zoom are left out, as the nodes
+    // that have them leave out their backdrop effects.
+    let backdrop = painter.scene.backdrop_reach_within(
+        painter.document,
+        page,
+        draw::WIDEST_REACH / painter.zoom,
+    );
     let apron = (backdrop * painter.zoom).ceil() as i32;
     let drawn = outset(rect, apron);
     let mut surface = Surface::new(drawn)?;

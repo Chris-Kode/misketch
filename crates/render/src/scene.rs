@@ -320,10 +320,22 @@ impl Scene {
     /// included) reads what is behind it (background blurs, glass), in
     /// pixels; 0.0 when none does.
     pub(crate) fn backdrop_reach(&self, document: &Document, root: NodeId) -> f64 {
+        self.backdrop_reach_within(document, root, f64::INFINITY)
+    }
+
+    /// Like [`Scene::backdrop_reach`], leaving out the nodes that reach
+    /// farther than `limit`.
+    pub(crate) fn backdrop_reach_within(
+        &self,
+        document: &Document,
+        root: NodeId,
+        limit: f64,
+    ) -> f64 {
         self.backdrops
             .iter()
             .filter(|(id, _)| **id == root || document.is_ancestor(root, **id))
             .map(|(_, radius)| *radius)
+            .filter(|radius| *radius <= limit)
             .fold(0.0, f64::max)
     }
 

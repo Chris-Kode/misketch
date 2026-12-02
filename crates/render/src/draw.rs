@@ -83,6 +83,13 @@ pub(crate) fn round_out(rect: Rect) -> Option<IntRect> {
 }
 
 /// `rect` grown by `amount` pixels on every side.
+/// The widest reach of an effect that is still drawn, in device pixels.
+/// Zoomed far in, a shadow or blur reaches thousands of pixels past the
+/// tile being drawn, and the layer holding all of that would take hundreds
+/// of megabytes a tile, gigabytes at the largest zoom. Beyond this reach a
+/// node is drawn without its effects.
+pub(crate) const WIDEST_REACH: f64 = 896.0;
+
 pub(crate) fn outset(rect: IntRect, amount: i32) -> IntRect {
     IntRect::from_ltrb(
         rect.left().saturating_sub(amount),
@@ -286,7 +293,9 @@ impl Painter<'_> {
         }
         // Effects read pixels around what is visible (blur, offset shadows),
         // so the layer extends past the surface by their reach.
-        let margin = (effect_reach(node) * max_scale(to_device)).ceil() as i32 + 2;
+        let reach = (effect_reach(node) * max_scale(to_device)).ceil();
+        let effects = reach <= WIDEST_REACH;
+        let margin = if effects { reach as i32 + 2 } else { 0 };
         let Some(layer_rect) = device_bounds.intersect(&outset(surface.rect(), margin)) else {
             return;
         };
@@ -294,8 +303,12 @@ impl Painter<'_> {
             return;
         };
         self.draw_content(id, node, entry, to_device, &mut layer, None, 1.0);
-        self.apply_effects(node, &entry.shape, to_device, &mut layer);
-        self.draw_backdrop_effects(node, &entry.shape, to_device, &layer, surface, clip);
+        if effects {
+            self.apply_effects(node, &entry.shape, to_device, &mut layer);
+            if self.scene.backdrop_reach(self.document, id) * self.zoom <= WIDEST_REACH {
+                self.draw_backdrop_effects(node, &entry.shape, to_device, &layer, surface, clip);
+            }
+        }
         composite(
             surface,
             &layer.pixmap,
