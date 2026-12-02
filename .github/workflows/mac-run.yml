@@ -264,6 +264,71 @@ jobs:
           "$input" escape; sleep 1
           "$input" new-project; sleep 2; mark 13-new-project-panel
           "$input" escape
+      - name: Update itself from a local release server
+        run: |
+          kill "$CLIENT_PID" 2>/dev/null || true
+          sleep 1
+          # A package of the same build that calls itself 9.9.9, served the way
+          # GitHub serves releases (docs/RELEASING.md, MISKETCH_UPDATE_API).
+          served="$RUNNER_TEMP/served"; name=misketch-9.9.9-macos-arm64
+          mkdir -p "$served/$name"
+          cp -R "$APP" "$served/$name/misketch.app"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString 9.9.9" "$served/$name/misketch.app/Contents/Info.plist"
+          codesign --force --deep --sign - "$served/$name/misketch.app"
+          (cd "$served" && COPYFILE_DISABLE=1 tar -czf "$name.tar.gz" "$name" && shasum -a 256 "$name.tar.gz" > SHA256SUMS)
+          cat > "$RUNNER_TEMP/releases.py" <<'PY'
+          import http.server, json, os, sys
+
+          served, port = sys.argv[1], int(sys.argv[2])
+          base = f"http://127.0.0.1:{port}"
+          names = ["misketch-9.9.9-macos-arm64.tar.gz", "SHA256SUMS"]
+
+          class Releases(http.server.BaseHTTPRequestHandler):
+              def do_GET(self):
+                  path = self.path.split("?")[0]
+                  if path.endswith("/releases"):
+                      body = json.dumps([{
+                          "tag_name": "v9.9.9", "body": "", "draft": False, "prerelease": False,
+                          "published_at": "2026-12-01T00:00:00Z", "html_url": base,
+                          "assets": [{"name": name, "size": os.path.getsize(f"{served}/{name}"),
+                                      "url": f"{base}/assets/{name}"} for name in names],
+                      }]).encode()
+                  elif path.startswith("/assets/") and path[8:] in names:
+                      body = open(f"{served}/{path[8:]}", "rb").read()
+                  else:
+                      self.send_error(404)
+                      return
+                  self.send_response(200)
+                  self.send_header("Content-Length", str(len(body)))
+                  self.end_headers()
+                  self.wfile.write(body)
+
+          http.server.HTTPServer(("127.0.0.1", port), Releases).serve_forever()
+          PY
+          python3 "$RUNNER_TEMP/releases.py" "$served" 8765 > "$OUT/release-server.log" 2>&1 &
+          server=$!
+          sleep 1
+          plist="$APP/Contents/Info.plist"
+          echo "installed before: $(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist")" | tee "$OUT/update.txt"
+          MISKETCH_UPDATE_API=http://127.0.0.1:8765 "$APP/Contents/MacOS/misketch" "$PROJECT" >> "$OUT/update-client.log" 2>&1 &
+          client=$!
+          for _ in $(seq 1 60); do
+            [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist" 2>/dev/null)" == 9.9.9 ]] && break
+            sleep 1
+          done
+          sleep 3
+          echo "installed after the update: $(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist")" | tee -a "$OUT/update.txt"
+          screencapture -x "$OUT/14-update-ready.png"
+          kill "$client" 2>/dev/null || true
+          sleep 2
+          # The replaced bundle has to start again.
+          "$APP/Contents/MacOS/misketch" "$PROJECT" >> "$OUT/update-client.log" 2>&1 &
+          client=$!
+          sleep 8
+          if kill -0 "$client" 2>/dev/null; then echo "the updated bundle starts" | tee -a "$OUT/update.txt"; fi
+          screencapture -x "$OUT/15-after-update.png"
+          kill "$client" "$server" 2>/dev/null || true
+          ls -la "$(dirname "$APP")" >> "$OUT/update.txt"
       - name: Stop the client and show what it logged
         if: always()
         run: |
