@@ -518,7 +518,8 @@ impl State {
         // Gaps first: parts nothing the client has can cover get the
         // budget before parts that only get sharper.
         let mut areas = visible.clone();
-        areas.sort_by_key(|area| {
+        // Cached: the key looks tiles up at every fallback level.
+        areas.sort_by_cached_key(|area| {
             levels.iter().any(|level| {
                 area.covering(*level).iter().all(|key| {
                     self.tiles
