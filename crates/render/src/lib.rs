@@ -40,7 +40,7 @@ use misketch_core::{Assets, Document, ExportFormat, ExportSetting, NodeId};
 
 pub use canvas::{Canvas, Frame, Tile, TileId, Viewport};
 pub use export::export_file_name;
-pub use image::Image;
+pub use image::{Image, TileImage};
 
 use draw::{Painter, Surface, outset, round_out};
 use images::ImageCache;

@@ -11,10 +11,11 @@ use tiny_skia::IntRect;
 
 use crate::draw::{Painter, page_background};
 use crate::geometry::overlaps;
+use crate::image::TileImage;
 use crate::images::ImageCache;
 use crate::lift::{Lift, Lifting};
 use crate::scene::{Damage, EVERYWHERE, Scene};
-use crate::{Image, Renderer, render_region};
+use crate::{Renderer, render_region};
 
 /// Edge length of a tile in device pixels.
 pub(crate) const TILE_SIZE: u32 = 256;
@@ -24,6 +25,13 @@ const TILE_BUDGET_BYTES: usize = 384 * 1024 * 1024;
 const PREFETCH_RING: i32 = 1;
 /// How many cached zoom levels may stand in for a missing tile.
 const FALLBACK_LEVELS: usize = 4;
+/// Tiles a frame brings in that the client did not show the frame before
+/// (redrawn tiles replacing shown ones aside): each costs the client an
+/// upload on its UI thread.
+const NEW_TILES_PER_FRAME: usize = 8;
+/// Frames a tile's spare upload copy is kept for if the client does not
+/// take it.
+const SPARE_FRAMES: u64 = 30;
 
 /// What the canvas shows this frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -43,6 +51,14 @@ pub struct Viewport {
 }
 
 impl Viewport {
+    /// Whether the viewport shows part of `area` (page coordinates) of
+    /// `page`.
+    fn shows(&self, page: NodeId, area: Rect) -> bool {
+        let scale = self.device_scale();
+        let size = Vec2::new(f64::from(self.width), f64::from(self.height)) / scale;
+        page == self.page && overlaps(Rect::from_origin_size(self.origin, size.to_size()), area)
+    }
+
     /// Device pixels per page pixel.
     fn device_scale(&self) -> f64 {
         let scale = self.zoom * self.scale_factor;
@@ -65,8 +81,8 @@ pub struct TileId(pub u64);
 pub struct Tile {
     /// Stable for as long as these pixels are current.
     pub id: TileId,
-    /// The pixels, premultiplied RGBA.
-    pub image: Arc<Image>,
+    /// The pixels, ready to upload.
+    pub image: Arc<TileImage>,
     /// Where to paint the image, in device pixels relative to the viewport's
     /// top-left corner. Tiles at the current zoom land on whole pixels and
     /// match the image size; tiles from another zoom, shown until sharper
@@ -139,6 +155,7 @@ impl Canvas {
                 lifting: Lifting::default(),
                 loading: Some(Vec::new()),
                 warm: Vec::new(),
+                spares: Vec::new(),
                 shutdown: false,
             }),
             work: Condvar::new(),
@@ -205,12 +222,18 @@ impl Canvas {
             settled,
         });
         state.clock += 1;
-        let frame = state.compose(viewport);
+        let composed = state.compose(viewport);
         state.plan();
+        let released = state.release_spares();
         state.evict();
         drop(state);
+        drop(released);
         self.shared.work.notify_all();
-        frame
+        if composed.held_back {
+            // The held tiles are ready: ask for the next frame now.
+            (self.shared.on_ready)();
+        }
+        composed.frame
     }
 }
 
@@ -252,6 +275,31 @@ impl TileKey {
         self.page == damage.page && overlaps(self.page_rect().inflate(pixel, pixel), damage.area)
     }
 
+    /// The tiles at `level` that together cover this tile's area.
+    fn covering(&self, level: u64) -> Vec<TileKey> {
+        if level == self.level {
+            return vec![*self];
+        }
+        let area = self.page_rect();
+        let size = f64::from(TILE_SIZE) / f64::from_bits(level);
+        // Shared edges must not count the neighbor beyond them.
+        const EDGE: f64 = 1e-9;
+        let x0 = (area.x0 / size + EDGE).floor() as i32;
+        let y0 = (area.y0 / size + EDGE).floor() as i32;
+        let x1 = ((area.x1 / size - EDGE).ceil() as i32 - 1).max(x0);
+        let y1 = ((area.y1 / size - EDGE).ceil() as i32 - 1).max(y0);
+        (y0..=y1)
+            .flat_map(|y| {
+                (x0..=x1).map(move |x| TileKey {
+                    page: self.page,
+                    level,
+                    x,
+                    y,
+                })
+            })
+            .collect()
+    }
+
     /// The page area the tile shows.
     fn page_rect(&self) -> Rect {
         let size = f64::from(TILE_SIZE) / self.scale();
@@ -266,13 +314,34 @@ impl TileKey {
 
 struct CachedTile {
     id: TileId,
-    image: Arc<Image>,
+    image: Arc<TileImage>,
     /// The document changed under the tile; it needs redrawing.
     stale: bool,
     /// Composed from lifted layers moved by a rounded amount; it needs an
     /// exact redraw once nothing more urgent is left.
     approximate: bool,
     last_used: u64,
+    /// The frame (clock) that last showed the tile, or 0 if none has.
+    shown: u64,
+    /// Replaces a tile the client showed in the last frame: it must not
+    /// wait for an upload budget.
+    replaces_shown: bool,
+    /// Bytes counted for the image's spare upload copy, and the frame it
+    /// was counted in.
+    spare: Option<(usize, u64)>,
+}
+
+impl CachedTile {
+    /// Memory the tile holds, as counted against the budget.
+    fn bytes(&self) -> usize {
+        tile_bytes(&self.image) + self.spare.map_or(0, |(bytes, _)| bytes)
+    }
+
+    /// Whether the client showed the tile in the frame before `clock`, so
+    /// it still has it uploaded.
+    fn uploaded(&self, clock: u64) -> bool {
+        self.shown != 0 && self.shown + 1 >= clock
+    }
 }
 
 /// The last viewport and whether its zoom had stopped changing.
@@ -303,6 +372,8 @@ struct State {
     /// Tiles drawn normally during a lift, whose lift parts are prepared
     /// when there is nothing more urgent, so later changes compose them.
     warm: Vec<TileKey>,
+    /// Tiles whose images hold a spare upload copy.
+    spares: Vec<TileKey>,
     shutdown: bool,
 }
 
@@ -394,104 +465,128 @@ impl State {
         self.plan();
     }
 
-    /// Picks the tiles to show for `viewport`, oldest zoom stand-ins first.
-    fn compose(&mut self, viewport: &Viewport) -> Frame {
+    /// Picks the tiles to show for `viewport`: for each part of it, tiles
+    /// at the exact zoom, or else from the nearest zoom levels that have
+    /// it, nearest painted last. Tiles the client was not shown last frame
+    /// each cost it an upload, so a frame brings in at most
+    /// [`NEW_TILES_PER_FRAME`] of them, filling gaps before sharpening
+    /// stand-ins, nearest to the center first; the rest come in the next
+    /// frames, with other levels standing in where they can. Redrawn tiles
+    /// replacing what the client shows always come in at once, so edits
+    /// never leave a gap.
+    fn compose(&mut self, viewport: &Viewport) -> Composed {
         let scale = viewport.device_scale();
+        let exact = scale.to_bits();
         let (visible, _) = Self::grid(viewport, scale, 0);
         let origin = (viewport.origin.to_vec2() * scale).round();
+        let mut levels: Vec<u64> = self
+            .tiles
+            .keys()
+            .filter(|key| key.page == viewport.page && key.level != exact)
+            .map(|key| key.level)
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        // Nearest zoom first; prefer sharper levels on ties.
+        levels.sort_by(|a, b| {
+            let distance = |level: &u64| (f64::from_bits(*level) / scale).ln().abs();
+            distance(a).total_cmp(&distance(b)).then(b.cmp(a))
+        });
+        levels.truncate(FALLBACK_LEVELS);
+        levels.insert(0, exact);
+
         let clock = self.clock;
+        let mut budget = NEW_TILES_PER_FRAME;
+        let mut chosen = HashSet::new();
+        let mut by_level: Vec<Vec<TileKey>> = vec![Vec::new(); levels.len()];
         let mut pending = false;
-        let mut sharp = Vec::new();
-        let mut missing = Vec::new();
-        for key in &visible {
-            match self.tiles.get_mut(key) {
-                Some(tile) => {
-                    tile.last_used = clock;
-                    pending |= tile.stale || tile.approximate;
-                    let destination = Rect::from_origin_size(
+        let mut held_back = false;
+        // Gaps first: parts nothing the client has can cover get the
+        // budget before parts that only get sharper.
+        let mut areas = visible.clone();
+        areas.sort_by_key(|area| {
+            levels.iter().any(|level| {
+                area.covering(*level).iter().all(|key| {
+                    self.tiles
+                        .get(key)
+                        .is_some_and(|tile| tile.uploaded(clock) || tile.replaces_shown)
+                })
+            })
+        });
+        for area in &areas {
+            match self.tiles.get(area) {
+                Some(tile) => pending |= tile.stale || tile.approximate,
+                None => pending = true,
+            }
+            for (index, level) in levels.iter().enumerate() {
+                let mut complete = true;
+                for key in area.covering(*level) {
+                    let Some(tile) = self.tiles.get_mut(&key) else {
+                        complete = false;
+                        continue;
+                    };
+                    if chosen.contains(&key) {
+                        continue;
+                    }
+                    let uploaded = tile.uploaded(clock);
+                    if uploaded || tile.replaces_shown || budget > 0 {
+                        if !uploaded && !tile.replaces_shown {
+                            budget -= 1;
+                        }
+                        tile.last_used = clock;
+                        tile.shown = clock;
+                        tile.replaces_shown = false;
+                        chosen.insert(key);
+                        by_level[index].push(key);
+                    } else {
+                        complete = false;
+                        held_back = true;
+                    }
+                }
+                if complete {
+                    break;
+                }
+            }
+        }
+        pending |= held_back || self.in_flight.keys().any(|key| visible.contains(key));
+
+        // Farthest level first, so nearer levels paint over it.
+        let tiles = by_level
+            .iter()
+            .rev()
+            .flatten()
+            .filter_map(|key| {
+                let tile = self.tiles.get(key)?;
+                let destination = if key.level == exact {
+                    Rect::from_origin_size(
                         (
                             f64::from(key.x) * f64::from(TILE_SIZE) - origin.x,
                             f64::from(key.y) * f64::from(TILE_SIZE) - origin.y,
                         ),
                         (f64::from(TILE_SIZE), f64::from(TILE_SIZE)),
-                    );
-                    sharp.push(Tile {
-                        id: tile.id,
-                        image: tile.image.clone(),
-                        destination,
-                    });
-                }
-                None => {
-                    pending = true;
-                    missing.push(key.page_rect());
-                }
-            }
-        }
-
-        let mut stand_ins = Vec::new();
-        if !missing.is_empty() {
-            let mut levels: Vec<u64> = self
-                .tiles
-                .keys()
-                .filter(|key| key.page == viewport.page && key.level != scale.to_bits())
-                .map(|key| key.level)
-                .collect::<HashSet<_>>()
-                .into_iter()
-                .collect();
-            // Nearest zoom first; prefer sharper levels on ties.
-            levels.sort_by(|a, b| {
-                let distance = |level: &u64| (f64::from_bits(*level) / scale).ln().abs();
-                distance(a).total_cmp(&distance(b)).then(b.cmp(a))
-            });
-            levels.truncate(FALLBACK_LEVELS);
-            let mut chosen = HashSet::new();
-            // Farthest level first, so nearer levels paint over it.
-            for level in levels.iter().rev() {
-                let level_scale = f64::from_bits(*level);
-                let tile_page = f64::from(TILE_SIZE) / level_scale;
-                for area in &missing {
-                    let x0 = (area.x0 / tile_page).floor() as i32;
-                    let y0 = (area.y0 / tile_page).floor() as i32;
-                    let x1 = ((area.x1 / tile_page).ceil() as i32 - 1).max(x0);
-                    let y1 = ((area.y1 / tile_page).ceil() as i32 - 1).max(y0);
-                    for y in y0..=y1 {
-                        for x in x0..=x1 {
-                            let key = TileKey {
-                                page: viewport.page,
-                                level: *level,
-                                x,
-                                y,
-                            };
-                            if chosen.contains(&key) {
-                                continue;
-                            }
-                            if let Some(tile) = self.tiles.get_mut(&key) {
-                                tile.last_used = clock;
-                                chosen.insert(key);
-                                let page_rect = key.page_rect();
-                                let destination = Rect::from_points(
-                                    (page_rect.origin().to_vec2() * scale - origin).to_point(),
-                                    ((Point::new(page_rect.x1, page_rect.y1)).to_vec2() * scale
-                                        - origin)
-                                        .to_point(),
-                                );
-                                stand_ins.push(Tile {
-                                    id: tile.id,
-                                    image: tile.image.clone(),
-                                    destination,
-                                });
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        pending |= self.in_flight.keys().any(|key| visible.contains(key));
-        stand_ins.extend(sharp);
-        Frame {
-            background: page_background(&self.snapshot.document, viewport.page),
-            tiles: stand_ins,
-            pending,
+                    )
+                } else {
+                    let page_rect = key.page_rect();
+                    Rect::from_points(
+                        (page_rect.origin().to_vec2() * scale - origin).to_point(),
+                        (Point::new(page_rect.x1, page_rect.y1).to_vec2() * scale - origin)
+                            .to_point(),
+                    )
+                };
+                Some(Tile {
+                    id: tile.id,
+                    image: tile.image.clone(),
+                    destination,
+                })
+            })
+            .collect();
+        Composed {
+            frame: Frame {
+                background: page_background(&self.snapshot.document, viewport.page),
+                tiles,
+                pending,
+            },
+            held_back,
         }
     }
 
@@ -520,8 +615,9 @@ impl State {
         let (visible, around) = Self::grid(&viewport, exact, PREFETCH_RING);
         wanted.extend(visible.iter().copied());
         wanted.extend(around);
+        let mut queued = HashSet::new();
         for key in wanted {
-            if needs(self, &key) && !self.queue.contains(&key) {
+            if needs(self, &key) && queued.insert(key) {
                 self.queue.push_back(key);
             }
         }
@@ -531,7 +627,7 @@ impl State {
                 .tiles
                 .get(&key)
                 .is_some_and(|tile| tile.approximate && !tile.stale);
-            if approximate && !self.in_flight.contains_key(&key) && !self.queue.contains(&key) {
+            if approximate && !self.in_flight.contains_key(&key) && queued.insert(key) {
                 self.queue.push_back(key);
             }
         }
@@ -551,10 +647,14 @@ impl State {
                 .current()
                 .filter(|lift| stale && lift.composes(key.page, key.page_rect()))
                 .cloned();
+            let spare = self
+                .viewport
+                .is_some_and(|last| last.viewport.shows(key.page, key.page_rect()));
             return Some(Job::Draw {
                 key,
                 snapshot,
                 lift,
+                spare,
             });
         }
         while let Some(key) = self.warm.pop() {
@@ -586,9 +686,37 @@ impl State {
                 break;
             }
             if let Some(tile) = self.tiles.remove(&key) {
-                self.bytes -= tile_bytes(&tile.image);
+                self.bytes -= tile.bytes();
             }
         }
+    }
+
+    /// Stops counting spare upload copies the client took, and removes
+    /// those it has not taken for a while. Returns the removed copies, to
+    /// drop outside the lock.
+    fn release_spares(&mut self) -> Vec<Vec<u8>> {
+        let mut released = Vec::new();
+        let clock = self.clock;
+        let tiles = &mut self.tiles;
+        let bytes = &mut self.bytes;
+        self.spares.retain(|key| {
+            let Some(tile) = tiles.get_mut(key) else {
+                return false;
+            };
+            let Some((counted, since)) = tile.spare else {
+                return false;
+            };
+            if tile.image.spare_bytes() > 0 {
+                if clock < since + SPARE_FRAMES {
+                    return true;
+                }
+                released.extend(tile.image.take_spare());
+            }
+            *bytes -= counted;
+            tile.spare = None;
+            false
+        });
+        released
     }
 
     /// Stores a drawn tile. It is stale if the document changed under it
@@ -605,22 +733,40 @@ impl State {
             None => self.damage_log.clear(),
         }
         let image = Arc::new(drawn.image);
-        self.bytes += tile_bytes(&image);
+        let spare = Some(image.spare_bytes())
+            .filter(|bytes| *bytes > 0)
+            .map(|bytes| (bytes, self.clock));
+        if spare.is_some() {
+            self.spares.push(key);
+        }
         self.next_id += 1;
+        let replaced = self.tiles.get(&key);
+        let replaces_shown =
+            replaced.is_some_and(|tile| tile.uploaded(self.clock) || tile.replaces_shown);
         let tile = CachedTile {
             id: TileId(self.next_id),
             image,
             stale,
             approximate: !drawn.exact,
             last_used: self.clock,
+            shown: 0,
+            replaces_shown,
+            spare,
         };
+        self.bytes += tile.bytes();
         if let Some(previous) = self.tiles.insert(key, tile) {
-            self.bytes -= tile_bytes(&previous.image);
+            self.bytes -= previous.bytes();
         }
         if stale {
             self.plan();
         }
     }
+}
+
+/// A frame, and whether tiles ready for it were held back for later frames.
+struct Composed {
+    frame: Frame,
+    held_back: bool,
 }
 
 /// Work for a tile thread.
@@ -630,6 +776,8 @@ enum Job {
         key: TileKey,
         snapshot: Arc<Snapshot>,
         lift: Option<Lift>,
+        /// The tile is in view: make its spare upload copy.
+        spare: bool,
     },
     /// Draw the lift's cached parts of a tile ahead of use.
     Prepare(Lift, TileKey),
@@ -637,13 +785,13 @@ enum Job {
 
 /// A finished tile.
 struct Drawn {
-    image: Image,
+    image: TileImage,
     /// False when lifted layers were moved by a rounded amount.
     exact: bool,
 }
 
-fn tile_bytes(image: &Image) -> usize {
-    image.premultiplied_rgba().len()
+fn tile_bytes(image: &TileImage) -> usize {
+    image.bgra().len()
 }
 
 struct Shared {
@@ -714,23 +862,31 @@ impl Shared {
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
                 }
             };
-            match job {
-                Job::Prepare(lift, key) => lift.prepare(&self.images, key.scale(), key.x, key.y),
-                Job::Draw {
-                    key,
-                    snapshot,
-                    lift,
-                } => {
-                    // A layer the painter cannot draw must not take the
-                    // canvas down with it: the thread and the tile go on.
-                    let drawing = std::panic::AssertUnwindSafe(|| {
-                        self.draw_tile(key, &snapshot, lift);
-                    });
-                    if std::panic::catch_unwind(drawing).is_err() {
-                        self.leave_blank(key, snapshot.generation);
-                    }
-                }
+            // A layer the painter cannot draw must not take the canvas
+            // down with it: the thread goes on, and a tile it could not
+            // draw is left blank rather than waited for.
+            let blank = match &job {
+                Job::Draw { key, snapshot, .. } => Some((*key, snapshot.generation)),
+                Job::Prepare(..) => None,
+            };
+            let running = std::panic::AssertUnwindSafe(|| self.run(job));
+            if std::panic::catch_unwind(running).is_err()
+                && let Some((key, generation)) = blank
+            {
+                self.leave_blank(key, generation);
             }
+        }
+    }
+
+    fn run(&self, job: Job) {
+        match job {
+            Job::Prepare(lift, key) => lift.prepare(&self.images, key.scale(), key.x, key.y),
+            Job::Draw {
+                key,
+                snapshot,
+                lift,
+                spare,
+            } => self.draw_tile(key, &snapshot, lift, spare),
         }
     }
 
@@ -739,7 +895,7 @@ impl Shared {
     fn leave_blank(&self, key: TileKey, generation: u64) {
         let blank = tiny_skia::Pixmap::new(TILE_SIZE, TILE_SIZE).expect("tile size is valid");
         let drawn = Drawn {
-            image: Image::from_pixmap(blank),
+            image: TileImage::from_pixmap(blank),
             exact: true,
         };
         self.lock().finish(key, generation, drawn);
@@ -748,8 +904,8 @@ impl Shared {
     }
 
     /// Draws a tile, composing it from the lift when its parts are ready,
-    /// and publishes it.
-    fn draw_tile(&self, key: TileKey, snapshot: &Snapshot, lift: Option<Lift>) {
+    /// and publishes it, with a spare upload copy if asked.
+    fn draw_tile(&self, key: TileKey, snapshot: &Snapshot, lift: Option<Lift>, spare: bool) {
         let ready = lift
             .as_ref()
             .filter(|lift| lift.prepared(key.scale(), key.x, key.y));
@@ -757,7 +913,7 @@ impl Shared {
             let (pixmap, exact) =
                 lift.compose(&snapshot.document, &self.images, key.scale(), key.x, key.y)?;
             Some(Drawn {
-                image: Image::from_pixmap(pixmap),
+                image: TileImage::from_pixmap(pixmap),
                 exact,
             })
         });
@@ -766,6 +922,9 @@ impl Shared {
             image: self.draw(snapshot, key),
             exact: true,
         });
+        if spare {
+            drawn.image.make_spare();
+        }
         let visible = {
             let mut state = self.lock();
             state.finish(key, snapshot.generation, drawn);
@@ -782,7 +941,7 @@ impl Shared {
         }
     }
 
-    fn draw(&self, snapshot: &Snapshot, key: TileKey) -> Image {
+    fn draw(&self, snapshot: &Snapshot, key: TileKey) -> TileImage {
         let scale = key.scale();
         let painter =
             Painter::new(&snapshot.document, &snapshot.scene, &self.images, scale).sharing_layers();
@@ -790,7 +949,7 @@ impl Shared {
         let page_to_device = Affine::translate(-offset) * Affine::scale(scale);
         let rect = IntRect::from_xywh(0, 0, TILE_SIZE, TILE_SIZE).expect("tile size is valid");
         render_region(&painter, key.page, page_to_device, rect)
-            .map(Image::from_pixmap)
+            .map(TileImage::from_pixmap)
             .unwrap_or_default()
     }
 }
