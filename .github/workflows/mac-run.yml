@@ -369,6 +369,9 @@ jobs:
           # Typing into a new text layer, on the empty canvas above the cards.
           "$input" text-tool; "$input" click $((x + 262)) $((y + 100))
           "$input" type "Typed on a Mac"; "$input" escape; mark 11-typed-text
+          # A control in the top bar, which lies in the window's title bar area.
+          "$input" click $((x + 226)) $((y + 20)); sleep 1; mark 11b-page-menu
+          "$input" escape; sleep 1
           # The presentation window.
           "$input" present; sleep 2; mark 12-presentation
           "$input" escape; sleep 1
