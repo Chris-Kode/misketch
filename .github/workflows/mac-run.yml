@@ -113,8 +113,9 @@ jobs:
               CGDirectDisplayID previous = CGMainDisplayID();
               CGDisplayConfigRef configuration;
               CGBeginDisplayConfiguration(&configuration);
-              CGConfigureDisplayOrigin(configuration, display.displayID, 0, 0);
-              CGConfigureDisplayOrigin(configuration, previous, 1440, 0);
+              // The runner's own display mirrors the new one, so there is one
+              // screen and every window opens on it.
+              CGConfigureDisplayMirrorOfDisplay(configuration, previous, display.displayID);
               CGError moved = CGCompleteDisplayConfiguration(configuration, kCGConfigureForSession);
               printf("virtual display %u, settings applied %d, made main %d\n", display.displayID, applied, moved == kCGErrorSuccess);
               fflush(stdout);
@@ -169,6 +170,16 @@ jobs:
           }
 
           switch arguments.count > 1 ? arguments[1] : "" {
+          case "windows":
+              // Every normal window of the client, front first: title and frame.
+              let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+              for window in windows where (window[kCGWindowOwnerName as String] as? String) == "misketch"
+                  && (window[kCGWindowLayer as String] as? Int) == 0 {
+                  let bounds = window[kCGWindowBounds as String] as? [String: Double] ?? [:]
+                  print(window[kCGWindowName as String] as? String ?? "(untitled)",
+                        Int(bounds["X"] ?? 0), Int(bounds["Y"] ?? 0),
+                        Int(bounds["Width"] ?? 0), Int(bounds["Height"] ?? 0))
+              }
           case "window":
               // The client's frontmost normal window: x y width height.
               let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
@@ -237,6 +248,9 @@ jobs:
                       let event = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: down)
                       var unit = character
                       event?.keyboardSetUnicodeString(stringLength: 1, unicodeString: &unit)
+                      // Explicitly none: after a shortcut the session still
+                      // reports its modifier, and the text would arrive as shortcuts.
+                      event?.flags = []
                       post(event)
                   }
               }
@@ -358,9 +372,12 @@ jobs:
           "$input" type "Say hello"; "$input" return; sleep 20; mark 13-ask-claude
           # New project: the save panel, then a second window and native tabs.
           "$input" new-project; sleep 2; mark 14-new-project-panel
-          "$input" type "Second project"; "$input" return; sleep 6; mark 15-second-window
+          "$input" type "Second project"; sleep 1; mark 14b-name-typed
+          "$input" return; sleep 6; mark 15-second-window
+          "$input" windows | tee "$OUT/windows-before-merge.txt"
           "$input" command-bar; sleep 1; "$input" type "Merge all windows"; sleep 1; mark 16-command-bar
           "$input" return; sleep 2; mark 17-tabs
+          "$input" windows | tee "$OUT/windows-after-merge.txt"
           "$input" next-tab; sleep 1; mark 18-next-tab
           ls -la "$HOME/Documents" > "$OUT/documents.txt" 2>&1 || true
       - name: Update itself from a local release server
@@ -439,10 +456,12 @@ jobs:
           xattr -r -w com.apple.quarantine "0083;$(printf '%x' "$(date +%s)");Safari;$(uuidgen)" "$copy"
           spctl --assess --type execute -vv "$copy" > "$OUT/gatekeeper.txt" 2>&1 || true
           cat "$OUT/gatekeeper.txt"
-          open "$copy" || true
-          sleep 6
+          # In the background: `open` waits while the system's dialog is up.
+          (open "$copy" > /dev/null 2>&1 &)
+          sleep 8
           screencapture -x "$OUT/21-quarantined-open.png"
           pkill -x misketch || true
+          pkill -x open || true
       - name: Stop the client and show what it logged
         if: always()
         run: |
