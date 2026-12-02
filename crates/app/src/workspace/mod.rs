@@ -91,12 +91,12 @@ pub fn open(folder: &Path, cx: &mut App) -> Result<(), ProjectError> {
         ),
         cx,
     );
-    let options = gpui::WindowOptions {
+    let options = app::own_title_bar_drag(gpui::WindowOptions {
         // Project windows share one tab group (macOS): new projects open as
         // tabs when the system's tab preference says so.
         tabbing_identifier: Some(PROJECT_TABS.into()),
         ..app::window_options(&title, bounds)
-    };
+    });
     cx.open_window(options, move |window, cx| {
         Theme::follow_system(window, cx);
         cx.new(|cx| Workspace::new(session, window, cx))

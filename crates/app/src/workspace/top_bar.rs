@@ -2,8 +2,8 @@
 //! left; the actor row, share and the zoom level in mono at the right.
 
 use gpui::{
-    App, Context, Entity, IntoElement, SharedString, Subscription, Window, div, prelude::*,
-    relative,
+    App, Context, Entity, IntoElement, MouseButton, SharedString, Subscription, Window, div,
+    prelude::*, relative,
 };
 use misketch_core::NodeId;
 use misketch_editor::{ActorId, Editor, Role};
@@ -141,6 +141,9 @@ impl Workspace {
             .border_b(metrics::HAIRLINE)
             .border_color(colors.rule)
             .type_style(TypeStyle::Ui)
+            // Empty top bar space moves the window (macOS); the controls
+            // keep their presses.
+            .on_mouse_down(MouseButton::Left, app::move_window)
             .child(
                 div()
                     .flex()
@@ -156,13 +159,18 @@ impl Workspace {
                     )
                     .children(self.render_save_error(cx))
                     .child(div().text_color(colors.text_3).child("/"))
-                    .child(page_switcher),
+                    .child(
+                        div()
+                            .on_mouse_down(MouseButton::Left, app::keep_press)
+                            .child(page_switcher),
+                    ),
             )
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(metrics::SPACE_3)
+                    .on_mouse_down(MouseButton::Left, app::keep_press)
                     .children(self.render_update(cx))
                     .child(actors)
                     .child(
