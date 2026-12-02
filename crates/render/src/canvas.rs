@@ -197,15 +197,23 @@ impl Canvas {
         if change.is_empty() {
             return;
         }
-        let mut state = self.shared.lock();
-        if let Some(pending) = &mut state.loading {
-            pending.push((document.clone(), change.clone()));
-            return;
-        }
-        state.refresh_fonts();
-        let previous = state.snapshot.clone();
+        let previous = {
+            let mut state = self.shared.lock();
+            if let Some(pending) = &mut state.loading {
+                pending.push((document.clone(), change.clone()));
+                return;
+            }
+            state.refresh_fonts();
+            state.snapshot.clone()
+        };
+        // Updating the scene is most of the work of a change to hundreds
+        // of layers, and the tile threads need the lock to hand in every
+        // tile: it is done without the lock. Once loading is over only the
+        // canvas's owner replaces the snapshot, so it is still `previous`
+        // when the lock is taken again.
         let mut scene = previous.scene.clone();
         let damage = scene.update(&previous.document, document, change);
+        let mut state = self.shared.lock();
         state.replace_snapshot(document.clone(), scene, damage);
         let current = state.snapshot.clone();
         state

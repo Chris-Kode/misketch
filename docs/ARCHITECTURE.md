@@ -91,16 +91,16 @@ The canvas draws on tile threads; the UI thread only places finished tiles and o
 | Drag one layer | 0.2–0.6 ms paint, under 0.1 ms input | 1.3 ms |
 | Drag several hundred layers | 0.9 ms paint, 0.5 ms input | 4.8 ms paint, 2.2 ms input |
 
-A second file, 300 cards with shadows, gradients, text and auto layout (2,400 layers), measured the same way over three runs on 2 December 2026 (four cores, GPU work done in software):
+A second file, 300 cards with shadows, gradients, text and auto layout (2,400 layers), over three runs on 2 December 2026 at 2x on a 2880×1800 virtual display (four cores, GPU work done in software):
 
 | Action | Average per frame | Worst frame |
 |---|---|---|
-| Pan | 0.4–0.7 ms | 2.8 ms |
-| Zoom | 0.5–1.1 ms | 4.2 ms, and once 15.8 ms handing new tiles to the software GPU |
-| Drag one card | 0.4–0.7 ms paint, 0.1–0.5 ms input | 3.5 ms paint, 2.7 ms input |
-| Drag about 105 cards (some 850 layers) | 1.0–1.4 ms paint, 1.9–3.3 ms input | 3.3 ms paint; input 6–8 ms, once 20 ms |
+| Pan | 0.5–1.2 ms | 1–2.5 ms; 6–8 ms in the first second after opening, handing tiles to the software GPU |
+| Zoom | 0.8–1.4 ms | 5.6 ms |
+| Drag one card | 0.8–1.1 ms paint, 0.2 ms input | 2.5 ms paint, 0.4 ms input |
+| Drag about 80 cards (some 650 layers) | 0.8–1.0 ms paint, 0.9–1.3 ms input | 2.9 ms paint, 5.9 ms input |
 
-The input work of a large drag (moving the layers, recording the step, updating the scene the tiles are drawn from) is the costliest thing left on the UI thread.
+The input work of a large drag (moving the layers, recording the step, updating the scene the tiles are drawn from) is the costliest thing left on the UI thread. The scene is updated without holding the lock the tile threads hand their tiles in under.
 
 A frame at 120 Hz has 8.3 ms. The same card file on macOS runners at 2x (the Mac run workflow; Apple M2 Pro with 5 cores at first, Apple M1 with 3 cores for the later runs) costs less on average: pan 0.3–0.5 ms, zoom 0.6–1.5 ms, dragging about 90 cards 0.4–0.6 ms paint and 0.05–0.4 ms input. Worst frames there are mostly 1–4 ms, with single frames of 4–8 ms when the first tiles of a zoom level reach the GPU or frame titles are first laid out. [MAC-CHECKLIST.md](MAC-CHECKLIST.md) has the details, and what is still unmeasured on real hardware.
 
