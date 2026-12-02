@@ -24,8 +24,10 @@ permissions:
   contents: read
   actions: read
 
+# Pushes and runs started by hand are grouped apart: every push starts this
+# workflow (most are skipped), and it must not cancel a run started by hand.
 concurrency:
-  group: mac-run-${{ github.ref }}
+  group: mac-run-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 jobs:
