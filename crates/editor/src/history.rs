@@ -49,6 +49,12 @@ pub struct Entry {
     /// and redo.
     #[serde(skip)]
     selections: Selections,
+    /// For a gesture with many moves: the document before it, and the
+    /// revision it left the document at. While the document stays at that
+    /// revision, undo restores this state directly instead of replaying
+    /// every frame (see [`restore_start`]).
+    #[serde(skip)]
+    start: Option<(Box<Document>, u64)>,
 }
 
 /// An actor's selection around a history entry.
@@ -63,6 +69,8 @@ pub(crate) struct Selections {
 #[derive(Debug)]
 struct Gesture {
     entry: Option<EntryId>,
+    /// The first entry id recorded after the gesture began, by anyone.
+    first_entry: EntryId,
     origin: Document,
     /// The entry is compacted when it holds this many operations, so a long
     /// drag of many layers does not carry (and copy) every frame's patches.
@@ -72,6 +80,11 @@ struct Gesture {
 /// A gesture's entry is first compacted at this many operations, then each
 /// time it doubles.
 const GESTURE_COMPACT_FLOOR: usize = 4_096;
+
+/// A gesture's entry with this many moves, inserts or removes (which
+/// compaction cannot merge) is undone by restoring the state before it,
+/// when that is equivalent (see [`restore_start`]).
+const REBUILD_AT: usize = 512;
 
 impl Entry {
     /// What the entry did, or, once undone, what redoing it would do.
@@ -194,6 +207,9 @@ impl History {
         }
         self.operations += change.ops().len();
         self.redo.remove(&actor);
+        if let Some(latest) = self.entries.back_mut() {
+            latest.start = None;
+        }
         let gesture = self.gestures.get(&actor);
         let gesture_entry = gesture.and_then(|gesture| gesture.entry);
         let compact_at = gesture.map_or(usize::MAX, |gesture| gesture.compact_at);
@@ -248,6 +264,7 @@ impl History {
             undone: false,
             change,
             selections,
+            start: None,
         });
         id
     }
@@ -272,7 +289,13 @@ impl History {
             let entry = &mut self.entries[index];
             // Reverting returns the change that was applied, which is also
             // the change that redoing reverts.
-            entry.change = document.revert(&entry.change);
+            entry.change = match entry.start.take() {
+                Some((start, revision)) if revision == document.revision() => {
+                    restore_start(&start, document, &entry.change)
+                        .unwrap_or_else(|| document.revert(&entry.change))
+                }
+                _ => document.revert(&entry.change),
+            };
             entry.undone = true;
             let (id, change) = (entry.id, entry.change.clone());
             let selection = entry.selections.before.clone();
@@ -359,6 +382,7 @@ impl History {
             actor,
             Gesture {
                 entry: None,
+                first_entry: EntryId(self.next_entry),
                 origin: document,
                 compact_at: GESTURE_COMPACT_FLOOR,
             },
@@ -373,39 +397,63 @@ impl History {
     }
 
     /// Ends `actor`'s gesture, keeping its entry, compacted to one patch per
-    /// layer. No-op without a gesture.
-    pub(crate) fn end_gesture(&mut self, actor: ActorId) {
-        let Some(id) = self
-            .gestures
-            .remove(&actor)
-            .and_then(|gesture| gesture.entry)
-        else {
+    /// layer. `document` is the document as the gesture leaves it. No-op
+    /// without a gesture.
+    ///
+    /// Compaction cannot merge moves (each changes its siblings' indices),
+    /// so a live reorder in auto layout leaves every frame's moves in the
+    /// entry. When there are many and no one else changed the file during
+    /// the gesture, the entry keeps the document as the gesture began, and
+    /// undo restores it directly while nothing has changed since.
+    pub(crate) fn end_gesture(&mut self, actor: ActorId, document: &Document) {
+        let Some((gesture, id, alone)) = self.close_gesture(actor) else {
             return;
         };
-        if let Some(entry) = self.entry_mut(id) {
-            let before = entry.change.ops().len();
-            entry.change.compact();
-            let after = entry.change.ops().len();
-            self.operations = self.operations.saturating_sub(before - after);
+        let Some(entry) = self.entry_mut(id) else {
+            return;
+        };
+        let before = entry.change.ops().len();
+        entry.change.compact();
+        if alone && many_moves(&entry.change) {
+            entry.start = Some((Box::new(gesture.origin), document.revision()));
         }
+        let after = entry.change.ops().len();
+        self.operations = self.operations.saturating_sub(before.saturating_sub(after));
     }
 
     /// Ends `actor`'s gesture and undoes everything it did, removing its
     /// entry. Returns what changed in the document.
     pub(crate) fn cancel_gesture(&mut self, actor: ActorId, document: &mut Document) -> Change {
-        let Some(id) = self
-            .gestures
-            .remove(&actor)
-            .and_then(|gesture| gesture.entry)
-        else {
+        let Some((gesture, id, alone)) = self.close_gesture(actor) else {
             return Change::default();
         };
         let Some(index) = self.entries.iter().position(|entry| entry.id == id) else {
             return Change::default();
         };
-        let entry = self.entries.remove(index).expect("index was just found");
+        let mut entry = self.entries.remove(index).expect("index was just found");
         self.operations = self.operations.saturating_sub(entry.change.ops().len());
+        if alone
+            && many_moves(&entry.change)
+            && let Some(change) = restore_start(&gesture.origin, document, &entry.change)
+        {
+            return change;
+        }
+        // Undoing the compacted change is the same as undoing every frame.
+        entry.change.compact();
         document.revert(&entry.change)
+    }
+
+    /// Removes `actor`'s gesture and returns it with its entry, and whether
+    /// no one else recorded anything since it began. `None` without a
+    /// gesture or when it recorded nothing.
+    fn close_gesture(&mut self, actor: ActorId) -> Option<(Gesture, EntryId, bool)> {
+        let gesture = self.gestures.remove(&actor)?;
+        let id = gesture.entry?;
+        let alone = self
+            .entries
+            .iter()
+            .all(|entry| entry.id < gesture.first_entry || entry.actor == actor);
+        Some((gesture, id, alone))
     }
 
     /// Opens a run for `actor`, ending the one it had open as done.
@@ -480,4 +528,44 @@ pub(crate) fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_millis() as u64)
+}
+
+/// Whether `change` has so many moves, inserts or removes that undoing it
+/// by replay is slow: compaction merges patches but not these, since each
+/// shifts its siblings (a live reorder in auto layout records every frame's
+/// moves).
+fn many_moves(change: &Change) -> bool {
+    !change.touches_library()
+        && change
+            .ops()
+            .iter()
+            .filter(|op| !matches!(op, misketch_core::Op::Patch { .. }))
+            .count()
+            >= REBUILD_AT
+}
+
+/// Undoes `change` by putting `document` back to `start` (the document
+/// before it), in time proportional to what differs rather than to every
+/// operation `change` holds. Returns the change that did so, or `None`,
+/// with `document` untouched, unless that is exactly what reverting
+/// `change` would do: it changes only layers `change` touched, and each of
+/// them ends as it was in `start`. Callers make sure nothing else changed
+/// the document since `change`.
+fn restore_start(start: &Document, document: &mut Document, change: &Change) -> Option<Change> {
+    let restored = {
+        let mut edit = document.edit();
+        edit.restore(start);
+        edit.finish()
+    };
+    let touched = restored.touched();
+    let exact = touched.is_subset(&change.touched())
+        && touched
+            .iter()
+            .all(|id| document.node(*id) == start.node(*id));
+    if exact {
+        Some(restored)
+    } else {
+        document.revert(&restored);
+        None
+    }
 }

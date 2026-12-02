@@ -35,8 +35,13 @@ impl Edit<'_> {
     /// their children. Ancestors are placed before descendants, so no move
     /// can put a layer inside itself.
     fn restore_children(&mut self, snapshot: &Document, parent: NodeId) {
+        // A parent shared with the snapshot has the same children in the
+        // same order, so only their contents can differ.
+        let same_order = self.same_version(snapshot, parent);
         for (index, &child) in snapshot.children(parent).iter().enumerate() {
-            if self.contains(child) {
+            if same_order {
+                self.restore_properties(snapshot, child);
+            } else if self.contains(child) {
                 if self.parent(child) != Some(parent) || self.index_in_parent(child) != Some(index)
                 {
                     self.record(Op::Move {
@@ -57,8 +62,20 @@ impl Edit<'_> {
         }
     }
 
+    /// Whether node `id` is the very same version in both documents, as it
+    /// is when neither changed it since one was cloned from the other.
+    fn same_version(&self, snapshot: &Document, id: NodeId) -> bool {
+        match (self.node_arc(id), snapshot.node_arc(id)) {
+            (Some(now), Some(then)) => std::sync::Arc::ptr_eq(now, then),
+            _ => false,
+        }
+    }
+
     /// Gives node `id` the properties it has in `snapshot`.
     fn restore_properties(&mut self, snapshot: &Document, id: NodeId) {
+        if self.same_version(snapshot, id) {
+            return;
+        }
         let (Some(now), Some(then)) = (self.node(id), snapshot.node(id)) else {
             return;
         };
