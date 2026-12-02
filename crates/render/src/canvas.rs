@@ -160,9 +160,12 @@ impl Canvas {
             }),
             work: Condvar::new(),
         });
+        // Two cores stay free: one for the thread that paints the window,
+        // one for the system compositing it. With every core drawing tiles,
+        // waking the drawing threads cost the painting thread whole frames.
         let threads = std::thread::available_parallelism()
             .map_or(2, |count| count.get())
-            .saturating_sub(1)
+            .saturating_sub(2)
             .clamp(1, 8);
         let workers = (0..threads)
             .map(|index| {
