@@ -488,17 +488,20 @@ pub fn is_app_command(id: &str) -> bool {
 /// Runs a window command on `window`: close, minimize, zoom, full screen.
 /// Returns whether `id` was one.
 pub fn run_window_command(id: &str, window: &mut Window, cx: &mut App) -> bool {
-    let window_id = window.window_handle().window_id();
     match id {
         "window.close" => window.remove_window(),
         // Tabs (macOS); elsewhere a window is never part of a tab group, so
         // these do nothing.
-        "window.next_tab" => gpui::SystemWindowTabController::select_next_tab(cx, window_id),
-        "window.previous_tab" => {
-            gpui::SystemWindowTabController::select_previous_tab(cx, window_id)
+        "window.next_tab" => crate::window_tabs::select_next(window, cx),
+        "window.previous_tab" => crate::window_tabs::select_previous(window, cx),
+        "window.move_tab_to_new_window" => {
+            window.move_tab_to_new_window();
+            crate::window_tabs::redraw_after_regrouping(cx);
         }
-        "window.move_tab_to_new_window" => window.move_tab_to_new_window(),
-        "window.merge_all_windows" => window.merge_all_windows(),
+        "window.merge_all_windows" => {
+            window.merge_all_windows();
+            crate::window_tabs::redraw_after_regrouping(cx);
+        }
         "window.minimize" => window.minimize_window(),
         "window.zoom" => window.zoom_window(),
         "view.full_screen" => window.toggle_fullscreen(),
