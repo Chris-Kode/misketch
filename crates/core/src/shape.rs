@@ -17,7 +17,7 @@ use std::f64::consts::{FRAC_PI_2, TAU};
 
 use kurbo::{Affine, Arc, BezPath, Ellipse, PathEl, Point, Rect, Shape, Vec2};
 
-use crate::{BooleanOp, Document, FillRule, Node, NodeId, NodeKind, VectorData, VectorPath};
+use crate::{BooleanOp, Document, FillRule, Node, NodeId, NodeKind, Paint, VectorData, VectorPath};
 
 pub(crate) use boolean::close_subpaths;
 pub use stroke::{OutlineStroke, StrokeClip, StrokeGeometry};
@@ -41,6 +41,9 @@ pub struct OutlinePath {
     pub path: BezPath,
     /// Which regions enclosed by the path are inside the shape.
     pub fill_rule: FillRule,
+    /// Vector network regions with fills of their own; `None` (everything
+    /// else) paints the path with the layer's fills.
+    pub fills: Option<Vec<Paint>>,
 }
 
 impl Outline {
@@ -70,6 +73,7 @@ impl Outline {
                 OutlinePath {
                     path: close_subpaths(&path.path),
                     fill_rule: path.fill_rule,
+                    fills: None,
                 }
                 .covers(point)
             }
@@ -81,7 +85,11 @@ impl Outline {
             return Self::default();
         }
         Self {
-            paths: vec![OutlinePath { path, fill_rule }],
+            paths: vec![OutlinePath {
+                path,
+                fill_rule,
+                fills: None,
+            }],
         }
     }
 }
@@ -126,7 +134,10 @@ pub fn flatten(document: &Document, id: NodeId) -> VectorData {
     if let Some(node) = document.node(id) {
         flatten_into(document, node, Affine::IDENTITY, &mut paths);
     }
-    VectorData { paths }
+    VectorData {
+        paths,
+        regions: None,
+    }
 }
 
 /// The area the node's stroke covers, as a single non-zero vector path in
@@ -147,6 +158,7 @@ pub fn outline_stroke(document: &Document, id: NodeId) -> VectorData {
     }
     VectorData {
         paths: vec![VectorPath::new(&region)],
+        regions: None,
     }
 }
 

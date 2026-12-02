@@ -19,7 +19,7 @@ use crate::images::{ImageCache, LayerKey};
 use crate::paint::{Placement, plus_darker, skia_blend, skia_color, source};
 use crate::scene::{
     Entry, Region, Scene, Shape, blur_extent, blur_sigma, drawing_order, draws_children,
-    effect_reach,
+    effect_reach, paint_groups,
 };
 use misketch_core::shape::StrokeClip;
 
@@ -440,14 +440,9 @@ impl Painter<'_> {
             }
             self.draw_color_glyphs(shape, to_device, surface, clip, opacity);
         } else if self.drawing() {
-            self.fill_regions(
-                surface,
-                &shape.regions,
-                &node.fills,
-                placement,
-                opacity,
-                clip,
-            );
+            for (paints, regions) in paint_groups(&shape.regions, &node.fills) {
+                self.fill_regions(surface, &regions, paints, placement, opacity, clip);
+            }
         }
 
         if draws_children(node) {

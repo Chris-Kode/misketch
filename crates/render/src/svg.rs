@@ -17,7 +17,9 @@ use misketch_core::{
 use crate::draw::{Painter, Surface, round_out};
 use crate::geometry::rect_path;
 use crate::paint::{Ramp, gradient_space, image_placement, ramp_position, skia_color};
-use crate::scene::{Entry, Region, blur_extent, blur_sigma, drawing_order, draws_children};
+use crate::scene::{
+    Entry, Region, blur_extent, blur_sigma, drawing_order, draws_children, paint_groups,
+};
 use misketch_core::shape::StrokeClip;
 
 /// The SVG document for `root`, covering `bounds` (page coordinates) and
@@ -202,31 +204,10 @@ impl Writer<'_> {
                 );
             }
             self.write_color_glyphs(out, &shape.color_glyphs);
-        } else if let [path] = shape.regions.as_slice() {
-            self.write_painted(
-                out,
-                &path.outline,
-                &node.fills,
-                node.size,
-                region,
-                Mark::Fill(path.rule),
-            );
-        } else if !shape.regions.is_empty() {
-            // Several paths with their own rules: paint their bounding box
-            // once through their union, so overlaps are not painted twice.
-            use kurbo::Shape as _;
-            let clip = self.area_mask(&shape.regions, region);
-            let _ = write!(out, r#"<g mask="url(#{clip})">"#);
-            let area = rect_path(shape.outline.bounding_box());
-            self.write_painted(
-                out,
-                &area,
-                &node.fills,
-                node.size,
-                region,
-                Mark::Fill(FillRule::NonZero),
-            );
-            out.push_str("</g>");
+        } else {
+            for (paints, regions) in paint_groups(&shape.regions, &node.fills) {
+                self.write_fills(out, &regions, paints, node.size, region);
+            }
         }
 
         if draws_children(node) && !self.painter.document.children(id).is_empty() {
@@ -363,6 +344,52 @@ impl Writer<'_> {
             }
         }
         out.push_str("</g>");
+    }
+
+    /// Fills a shape's regions with one paint stack. Several paths with their
+    /// own rules paint their bounding box once through their union, so
+    /// overlaps are not painted twice.
+    fn write_fills(
+        &mut self,
+        out: &mut String,
+        regions: &[Region],
+        paints: &[Paint],
+        size: kurbo::Size,
+        region: Rect,
+    ) {
+        match regions {
+            [] => {}
+            [path] => {
+                self.write_painted(
+                    out,
+                    &path.outline,
+                    paints,
+                    size,
+                    region,
+                    Mark::Fill(path.rule),
+                );
+            }
+            regions => {
+                use kurbo::Shape as _;
+                let clip = self.area_mask(regions, region);
+                let _ = write!(out, r#"<g mask="url(#{clip})">"#);
+                let bounds = regions
+                    .iter()
+                    .map(|path| path.outline.bounding_box())
+                    .reduce(|a, b| a.union(b))
+                    .unwrap_or_default();
+                let area = rect_path(bounds);
+                self.write_painted(
+                    out,
+                    &area,
+                    paints,
+                    size,
+                    region,
+                    Mark::Fill(FillRule::NonZero),
+                );
+                out.push_str("</g>");
+            }
+        }
     }
 
     /// Writes `path` once per visible paint, bottom first.

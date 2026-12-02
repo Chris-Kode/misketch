@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::shared::{CreatedLayer, container};
+use crate::PaintInput;
 use crate::registry::Registry;
 use crate::{Category, Command, CommandError, CommandKind, Context};
 
@@ -33,6 +34,11 @@ pub(super) fn register(registry: &mut Registry) {
     registry.add::<VectorReverse>();
     registry.add::<VectorSetFillRule>();
     registry.add::<VectorPencil>();
+    registry.add::<VectorConnect>();
+    registry.add::<VectorBranch>();
+    registry.add::<VectorDeleteSegment>();
+    registry.add::<VectorRegions>();
+    registry.add::<VectorFillRegion>();
 }
 
 /// A point a command added: the layer and the point's id.
@@ -137,9 +143,11 @@ impl Command for VectorGet {
             })
             .collect();
         context.note_read([self.layer]);
-        Ok(crate::describe::rounded(
-            json!({ "layer": self.layer, "paths": paths }),
-        ))
+        Ok(crate::describe::rounded(json!({
+            "layer": self.layer,
+            "network": shape.is_network(),
+            "paths": paths,
+        })))
     }
 }
 
@@ -577,5 +585,245 @@ impl Command for VectorPencil {
             .ok_or_else(|| CommandError::failed("The drawing could not be added."))?;
         context.select([id]);
         Ok(CreatedLayer { id })
+    }
+}
+
+/// Connects two existing points with a segment.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+pub struct VectorConnect {
+    /// The vector layer.
+    pub layer: NodeId,
+    /// One point, anywhere in the layer (not only a path end).
+    pub a: PointId,
+    /// The other point.
+    pub b: PointId,
+}
+
+impl Command for VectorConnect {
+    type Output = SubpathId;
+    const ID: &'static str = "vector.connect";
+    const LABEL: &'static str = "Connect points";
+    const DESCRIPTION: &'static str = "Adds a straight segment between two existing points of a vector layer, which may be anywhere (mid-path points make junctions). Makes the layer a vector network: segments meet wherever points coincide and enclosed areas become regions (see vector.regions). Returns the new segment's subpath.";
+    const CATEGORY: Category = Category::Vector;
+    const KIND: CommandKind = CommandKind::Edit;
+
+    fn run(self, context: &mut Context) -> Result<SubpathId, CommandError> {
+        edit_vector(context, self.layer, |shape, _| shape.connect(self.a, self.b))?.ok_or_else(
+            || {
+                CommandError::failed(
+                    "Both points must exist and be at different places. Read the layer with vector.get.",
+                )
+            },
+        )
+    }
+}
+
+/// Starts a segment from an existing point.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+pub struct VectorBranch {
+    /// The vector layer.
+    pub layer: NodeId,
+    /// The existing point to start from (any point, not only a path end).
+    pub point: PointId,
+    /// The new end point's x in page coordinates.
+    pub x: f64,
+    /// The new end point's y in page coordinates.
+    pub y: f64,
+    /// Outgoing handle x offset of the new point, in page pixels, for a
+    /// smooth point; omit both for a corner.
+    pub handle_x: Option<f64>,
+    /// Outgoing handle y offset of the new point, in page pixels.
+    pub handle_y: Option<f64>,
+}
+
+impl Command for VectorBranch {
+    type Output = VectorPoint;
+    const ID: &'static str = "vector.branch";
+    const LABEL: &'static str = "Branch from point";
+    const DESCRIPTION: &'static str = "Draws a new segment from an existing point to a new one, as the pen does when it starts on a point of the edited layer (a branch at a mid-path point). Makes the layer a vector network. Returns the new end point; continue with vector.add_point on its subpath.";
+    const CATEGORY: Category = Category::Vector;
+    const KIND: CommandKind = CommandKind::Edit;
+
+    fn run(self, context: &mut Context) -> Result<VectorPoint, CommandError> {
+        let layer = self.layer;
+        let point = edit_vector(context, layer, |shape, local| {
+            let position = local.point(self.x, self.y);
+            let anchor = match (self.handle_x, self.handle_y) {
+                (None, None) => Anchor::corner(position),
+                (x, y) => {
+                    Anchor::smooth(position, local.vector(x.unwrap_or(0.0), y.unwrap_or(0.0)))
+                }
+            };
+            shape.branch(self.point, anchor)
+        })?
+        .ok_or_else(|| {
+            CommandError::failed("That point does not exist. Read the layer with vector.get.")
+        })?;
+        Ok(VectorPoint { layer, point })
+    }
+}
+
+/// Deletes a segment, keeping its points.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+pub struct VectorDeleteSegment {
+    /// The vector layer.
+    pub layer: NodeId,
+    /// The point the segment starts at (as vector.get and segment picks
+    /// name segments).
+    pub segment: PointId,
+}
+
+impl Command for VectorDeleteSegment {
+    type Output = ();
+    const ID: &'static str = "vector.delete_segment";
+    const LABEL: &'static str = "Delete segment";
+    const DESCRIPTION: &'static str = "Removes one segment and keeps its points: a closed subpath opens there, an open one splits in two (later subpath ids shift). Makes the layer a vector network. Returns nothing.";
+    const CATEGORY: Category = Category::Vector;
+    const KIND: CommandKind = CommandKind::Edit;
+
+    fn run(self, context: &mut Context) -> Result<(), CommandError> {
+        edit_vector(context, self.layer, |shape, _| {
+            shape.delete_segment(self.segment)
+        })
+    }
+}
+
+/// Lists a vector layer's regions.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+pub struct VectorRegions {
+    /// The vector layer.
+    pub layer: NodeId,
+}
+
+impl Command for VectorRegions {
+    type Output = Value;
+    const ID: &'static str = "vector.regions";
+    const LABEL: &'static str = "Read vector regions";
+    const DESCRIPTION: &'static str = "Returns the regions of a vector layer (the areas its segments enclose), in page coordinates: each region's id, bounds [x, y, width, height], whether it is filled, its own fills (null means the layer's fills) and its outline as SVG path data. For a layer that is not a network yet, lists the regions it would have, filled as it looks now. Use with vector.fill_region.";
+    const CATEGORY: Category = Category::Read;
+    const KIND: CommandKind = CommandKind::Query;
+
+    fn run(self, context: &mut Context) -> Result<Value, CommandError> {
+        let document = context.document();
+        let shape = document.vector_shape(self.layer).ok_or_else(|| {
+            CommandError::failed(format!("Layer {} is not a vector layer.", self.layer))
+        })?;
+        let to_page = document.world_transform(self.layer);
+        let regions: Vec<Value> = shape
+            .regions()
+            .into_iter()
+            .map(|region| {
+                use kurbo::Shape as _;
+                let outline = to_page * region.outline;
+                let bounds = outline.bounding_box();
+                json!({
+                    "id": region.id,
+                    "bounds": [bounds.x0, bounds.y0, bounds.width(), bounds.height()],
+                    "filled": region.filled,
+                    "fills": region.fills,
+                    "path": outline.to_svg(),
+                })
+            })
+            .collect();
+        let network = shape.is_network();
+        context.note_read([self.layer]);
+        Ok(crate::describe::rounded(json!({
+            "layer": self.layer,
+            "network": network,
+            "regions": regions,
+        })))
+    }
+}
+
+/// Fills or empties a region: the paint bucket.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+pub struct VectorFillRegion {
+    /// The vector layer.
+    pub layer: NodeId,
+    /// The region's id, from vector.regions. Give this or `point`.
+    pub region: Option<u32>,
+    /// A point `[x, y]` in page coordinates: the region under it.
+    pub point: Option<[f64; 2]>,
+    /// Fill (true) or empty (false) the region. Omit both this and `fills`
+    /// to toggle, as a paint bucket click does.
+    pub filled: Option<bool>,
+    /// The region's own fills (hex colors or paint objects, as fill.set
+    /// takes them); `null` returns it to the layer's fills. Giving fills also
+    /// fills the region unless `filled` is false.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Option<Vec<PaintInput>>")]
+    pub fills: Option<Option<Vec<PaintInput>>>,
+}
+
+/// Reads a field that may be absent (outer `None`), `null` (`Some(None)`)
+/// or a value.
+fn present<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Ok(Some(Option::deserialize(deserializer)?))
+}
+
+/// What vector.fill_region did.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct FilledRegion {
+    /// The region.
+    pub region: u32,
+    /// Whether it is now filled.
+    pub filled: bool,
+}
+
+impl Command for VectorFillRegion {
+    type Output = FilledRegion;
+    const ID: &'static str = "vector.fill_region";
+    const LABEL: &'static str = "Fill region";
+    const DESCRIPTION: &'static str = "The paint bucket: fills or empties one region of a vector layer, picked by id or by a page point inside it, optionally with fills of its own. Without `filled` or `fills` it toggles the region. Makes the layer a vector network. Returns the region's id and whether it is now filled.";
+    const CATEGORY: Category = Category::Vector;
+    const KIND: CommandKind = CommandKind::Edit;
+
+    fn run(self, context: &mut Context) -> Result<FilledRegion, CommandError> {
+        let document = context.document();
+        let region = match (self.region, self.point) {
+            (Some(region), _) => region,
+            (None, Some([x, y])) => {
+                let shape = document.vector_shape(self.layer).ok_or_else(|| {
+                    CommandError::failed(format!("Layer {} is not a vector layer.", self.layer))
+                })?;
+                let local = document.page_to_local(self.layer, Point::new(x, y));
+                shape.region_at(local).ok_or_else(|| {
+                    CommandError::failed(
+                        "No region of the layer is under that point. List them with vector.regions.",
+                    )
+                })?
+            }
+            (None, None) => {
+                return Err(CommandError::failed("Give a region id or a point."));
+            }
+        };
+        edit_vector(context, self.layer, |shape, _| {
+            let fill = shape.region_fill_mut(region)?;
+            match (&self.filled, &self.fills) {
+                (None, None) => fill.filled = !fill.filled,
+                (filled, fills) => {
+                    if let Some(fills) = fills {
+                        fill.fills = fills
+                            .as_ref()
+                            .map(|fills| fills.iter().map(|paint| paint.0.clone()).collect());
+                    }
+                    fill.filled = filled.unwrap_or(true);
+                }
+            }
+            Some(FilledRegion {
+                region,
+                filled: fill.filled,
+            })
+        })?
+        .ok_or_else(|| {
+            CommandError::failed(format!(
+                "Layer {} has no region {region}. List them with vector.regions.",
+                self.layer
+            ))
+        })
     }
 }

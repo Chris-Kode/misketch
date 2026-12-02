@@ -19,9 +19,6 @@ use crate::grid::{ChildGrid, LARGE};
 /// A node's drawable geometry in its local coordinates.
 #[derive(Debug, Default)]
 pub(crate) struct Shape {
-    /// The outline that fills fill and strokes stroke. For text, every glyph
-    /// run together.
-    pub outline: BezPath,
     /// The whole outline for the rasterizer, to stroke; `None` when it
     /// encloses nothing.
     pub path: Option<tiny_skia::Path>,
@@ -43,7 +40,7 @@ pub(crate) struct Shape {
 }
 
 /// One path of an outline with the rule that decides its inside.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Region {
     /// The path, in local coordinates.
     pub outline: BezPath,
@@ -51,16 +48,52 @@ pub(crate) struct Region {
     pub path: tiny_skia::Path,
     /// Which enclosed areas are inside.
     pub rule: FillRule,
+    /// Vector network regions with fills of their own; `None` paints the
+    /// region with the layer's fills.
+    pub paints: Option<Vec<misketch_core::Paint>>,
 }
 
 impl Region {
     fn new(outline: BezPath, rule: FillRule) -> Option<Self> {
+        Self::painted(outline, rule, None)
+    }
+
+    fn painted(
+        outline: BezPath,
+        rule: FillRule,
+        paints: Option<Vec<misketch_core::Paint>>,
+    ) -> Option<Self> {
         Some(Self {
             path: to_skia_path(&outline)?,
             outline,
             rule,
+            paints,
         })
     }
+}
+
+/// A shape's regions grouped by the paints that fill them: the layer's own
+/// fills first, then each set of region fills (vector networks only).
+/// Borrows the regions when they all use the layer's fills.
+pub(crate) fn paint_groups<'a>(
+    regions: &'a [Region],
+    layer_fills: &'a [misketch_core::Paint],
+) -> Vec<(&'a [misketch_core::Paint], std::borrow::Cow<'a, [Region]>)> {
+    if regions.iter().all(|region| region.paints.is_none()) {
+        return vec![(layer_fills, std::borrow::Cow::Borrowed(regions))];
+    }
+    let mut groups: Vec<(&[misketch_core::Paint], Vec<Region>)> = Vec::new();
+    for region in regions {
+        let paints = region.paints.as_deref().unwrap_or(layer_fills);
+        match groups.iter_mut().find(|(group, _)| *group == paints) {
+            Some((_, members)) => members.push(region.clone()),
+            None => groups.push((paints, vec![region.clone()])),
+        }
+    }
+    groups
+        .into_iter()
+        .map(|(paints, members)| (paints, std::borrow::Cow::Owned(members)))
+        .collect()
 }
 
 /// Glyph outlines painted with one set of fills.
@@ -705,7 +738,7 @@ fn shape_of(document: &Document, id: NodeId, node: &Node) -> Shape {
         }
         let regions = paths
             .into_iter()
-            .filter_map(|path| Region::new(path.path, path.fill_rule))
+            .filter_map(|path| Region::painted(path.path, path.fill_rule, path.fills))
             .collect();
         (outline, regions)
     };
@@ -726,7 +759,6 @@ fn shape_of(document: &Document, id: NodeId, node: &Node) -> Shape {
         .reduce(|a, b| a.union(b));
     let ink = union(ink_of(node, &outline, &stroke), glyph_ink);
     Shape {
-        outline,
         path,
         regions,
         runs,

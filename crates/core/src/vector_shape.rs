@@ -13,6 +13,10 @@
 
 mod fit;
 mod in_document;
+mod network;
+mod regions;
+
+pub use regions::Region;
 
 use kurbo::{
     Affine, BezPath, CubicBez, ParamCurve, ParamCurveNearest, PathEl, Point, Rect, Shape, Vec2,
@@ -21,14 +25,18 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::shape::{Outline, OutlinePath};
-use crate::{FillRule, Node, NodeKind, VectorData, VectorPath};
+use crate::{FillRule, Node, NodeKind, RegionFill, VectorData, VectorPath};
 
 /// A vector layer's geometry as editable anchor points, in the layer's
 /// local coordinates.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct VectorShape {
-    /// The paths, each stored as one [`VectorPath`].
+    /// The paths, each stored as one [`VectorPath`]. In a vector network
+    /// they only provide segments; see [`VectorShape::regions`].
     pub paths: Vec<ShapePath>,
+    /// `Some` for a vector network: how each region is filled. See
+    /// [`VectorData::regions`].
+    pub regions: Option<Vec<RegionFill>>,
 }
 
 /// Subpaths filled together with one fill rule, so that inner subpaths can
@@ -280,6 +288,7 @@ impl VectorShape {
                     subpaths: subpaths_of(&path.to_bez_path()),
                 })
                 .collect(),
+            regions: data.regions.clone(),
         }
     }
 
@@ -294,6 +303,7 @@ impl VectorShape {
                     subpaths: subpaths_of(&path.path),
                 })
                 .collect(),
+            regions: None,
         }
     }
 
@@ -339,6 +349,7 @@ impl VectorShape {
                     closed: false,
                 }],
             }],
+            regions: None,
         }
     }
 
@@ -353,11 +364,17 @@ impl VectorShape {
                     fill_rule: path.fill_rule,
                 })
                 .collect(),
+            regions: self.regions.clone(),
         }
     }
 
-    /// The shape as an outline, one outline path per path.
+    /// The shape as an outline: one outline path per path, or for a vector
+    /// network one per group of filled regions sharing their fills (each
+    /// filled with the even-odd rule).
     pub fn to_outline(&self) -> Outline {
+        if self.is_network() {
+            return self.network_outline();
+        }
         Outline {
             paths: self
                 .paths
@@ -365,6 +382,7 @@ impl VectorShape {
                 .map(|path| OutlinePath {
                     path: path.to_bez_path(),
                     fill_rule: path.fill_rule,
+                    fills: None,
                 })
                 .filter(|path| !path.path.elements().is_empty())
                 .collect(),
@@ -422,6 +440,10 @@ impl VectorShape {
             anchor.position = transform * anchor.position;
             anchor.handle_in = map(anchor.handle_in);
             anchor.handle_out = map(anchor.handle_out);
+        }
+        for region in shape.regions.iter_mut().flatten() {
+            let seed = transform * Point::new(region.seed[0], region.seed[1]);
+            region.seed = [seed.x, seed.y];
         }
         shape
     }
@@ -619,6 +641,7 @@ impl VectorShape {
     /// shortens it; a subpath or path left empty disappears, which shifts
     /// the ids after it.
     pub fn delete_points(&mut self, points: &[PointId]) {
+        let points = &self.with_coincident(points);
         let mut by_subpath: Vec<(SubpathId, Vec<usize>)> = Vec::new();
         for point in points {
             match by_subpath
@@ -644,8 +667,10 @@ impl VectorShape {
     }
 
     /// Moves points (with their handles) by `delta`. Each point moves once
-    /// even if listed twice.
+    /// even if listed twice. In a vector network, the anchors of other
+    /// segments at the same points move along, so the network stays joined.
     pub fn move_points(&mut self, points: &[PointId], delta: Vec2) {
+        let points = &self.with_coincident(points);
         let mut moved: Vec<PointId> = Vec::with_capacity(points.len());
         for point in points {
             if moved.contains(point) {
@@ -879,6 +904,9 @@ impl VectorShape {
         if offset != Vec2::ZERO {
             for anchor in self.anchors_mut() {
                 anchor.position -= offset;
+            }
+            for region in self.regions.iter_mut().flatten() {
+                region.seed = [region.seed[0] - offset.x, region.seed[1] - offset.y];
             }
         }
         (offset, bounds.size())
