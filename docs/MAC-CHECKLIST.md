@@ -15,7 +15,7 @@ misketch is built and released for macOS on Apple silicon, but it was developed 
 
 Still only checkable by a person: how it looks at 2x, trackpad scrolling and pinch, native tabs, the first launch of an unsigned build through Gatekeeper, and an agent run with Claude Code signed in. The items below that the Mac run covered are still worth a look by eye.
 
-The first launch of an unsigned build: right-click the app and choose Open, or allow it under System Settings › Privacy & Security. Signing and notarization are described in [RELEASING.md](RELEASING.md).
+The first launch of a downloaded, unsigned build: macOS refuses it with "misketch Not Opened: Apple could not verify…" (seen on macOS 15 in the Mac run). Choose Done, then open System Settings › Privacy & Security and click Open Anyway next to the note about misketch; that is needed once. On macOS 15 a right-click › Open no longer gets past it. From a terminal, `xattr -dr com.apple.quarantine /Applications/misketch.app` does the same. Signing and notarization, which remove the step, are described in [RELEASING.md](RELEASING.md).
 
 ## Window and menus
 
