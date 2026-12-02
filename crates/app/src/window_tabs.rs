@@ -76,9 +76,8 @@ pub fn select(tab: &WindowTab, cx: &mut App) {
     // Deferred: called from a click in some window of the group, which is
     // mid-update and could not itself be updated from here.
     cx.defer(move |cx| {
-        handle
-            .update(cx, |_, window, _| window.activate_window())
-            .ok();
+        let outcome = handle.update(cx, |_, window, _| window.activate_window());
+        eprintln!("TABDEBUG activate {:?} ok {}", handle.window_id(), outcome.is_ok());
     });
 }
 
@@ -89,9 +88,8 @@ pub fn close(tab: &WindowTab, cx: &mut App) {
     // Deferred for the same reason as `select`: closing the asking window's
     // own tab would otherwise be dropped.
     cx.defer(move |cx| {
-        handle
-            .update(cx, |_, window, _| window.remove_window())
-            .ok();
+        let outcome = handle.update(cx, |_, window, _| window.remove_window());
+        eprintln!("TABDEBUG remove {:?} ok {}", handle.window_id(), outcome.is_ok());
         redraw_after_regrouping(cx);
     });
 }

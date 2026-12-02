@@ -63,6 +63,7 @@ impl Workspace {
                     // Tabs act on the press, as system tabs do: on macOS the
                     // release over the strip is not reliably delivered.
                     .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        eprintln!("TABDEBUG press on tab, current {}", select_tab.current);
                         cx.stop_propagation();
                         if !select_tab.current {
                             window_tabs::select(&select_tab, cx)
@@ -86,6 +87,7 @@ impl Workspace {
                             // Runs before the tab's own press, which it
                             // then stops.
                             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                eprintln!("TABDEBUG press on close");
                                 cx.stop_propagation();
                                 window_tabs::close(&close_tab, cx)
                             })
