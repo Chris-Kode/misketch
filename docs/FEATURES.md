@@ -12,7 +12,7 @@ Everything in tiers 1 and 2 below is built, and a feature counts as `done` only 
 
 How it was checked: each feature was exercised in the running client on Linux under a virtual display (screenshots and simulated input), and the engine pieces with measurements. The macOS build is checked by CI on an Apple silicon runner (format, lints, compile) and by a release dry run that produces the `.dmg` and the updater archive. **Nothing has been driven by hand on a real Mac yet**: the list of things to walk through there is in the README's companion checklist in `docs/MAC-CHECKLIST.md`.
 
-Tier 3 followed and was checked the same way, including a prototype played in the presentation window, a library linked from a second project folder, and Claude designing a screen from the thread with the installed Claude Code: prototyping with a presentation window, component properties, grid auto layout, rich typography, the newer effects, native tabs, libraries across files, handoff (code, status, annotations). What is still open is marked `later` or `partial` below.
+Tier 3 followed and was checked the same way, including a prototype played in the presentation window, a library linked from a second project folder, and Claude designing a screen from the thread with the installed Claude Code: prototyping with a presentation window, component properties, grid auto layout, rich typography, the newer effects, native tabs, libraries across files, handoff (code, status, annotations). Vector networks and the paint bucket came last. No row below is still open.
 
 ## 1. Files and projects
 
