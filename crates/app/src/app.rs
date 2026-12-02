@@ -2,8 +2,8 @@
 //! bindings and the platform window chrome.
 
 use gpui::{
-    App, KeyBinding, Pixels, Point, TitlebarOptions, WindowBounds, WindowOptions, actions, point,
-    px,
+    App, KeyBinding, MouseDownEvent, Pixels, Point, TitlebarOptions, Window, WindowBounds,
+    WindowOptions, actions, point, px,
 };
 
 use crate::{
@@ -51,6 +51,39 @@ pub fn title_bar_inset() -> Pixels {
         metrics::SPACE_7 + metrics::SPACE_5
     } else {
         px(0.)
+    }
+}
+
+/// Mouse-down handler for empty title bar space in a window that owns its
+/// title bar drag (see [`own_title_bar_drag`]): a press moves the window,
+/// a double click does the system's title bar action (zoom or minimize).
+/// Elsewhere the platform's title bar moves the window and this does
+/// nothing.
+pub fn move_window(event: &MouseDownEvent, window: &mut Window, _: &mut App) {
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    if event.click_count >= 2 {
+        window.titlebar_double_click();
+    } else {
+        window.start_window_move();
+    }
+}
+
+/// Mouse-down handler for a group of controls inside title bar space: a
+/// press on them stays theirs and never moves the window.
+pub fn keep_press(_: &MouseDownEvent, _: &mut Window, cx: &mut App) {
+    cx.stop_propagation();
+}
+
+/// `options` for a window that draws its own title bar and moves itself
+/// with [`move_window`]. AppKit then leaves every click in the title bar
+/// area to the window; otherwise it takes presses there to drag the window,
+/// and controls that act on release (tabs, buttons) never see them.
+pub fn own_title_bar_drag(options: WindowOptions) -> WindowOptions {
+    WindowOptions {
+        app_owns_titlebar_drag: cfg!(target_os = "macos"),
+        ..options
     }
 }
 
