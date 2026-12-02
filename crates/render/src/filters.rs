@@ -149,8 +149,10 @@ pub(crate) fn progressive_blur(
         .collect();
     // Levels double in deviation: blurs between them differ little enough
     // that interpolating is invisible.
-    let mut levels = vec![0.0f32];
-    let mut level = largest as f32;
+    // The largest is always a level, however small, so every deviation
+    // has a level at or above it.
+    let mut levels = vec![0.0f32, largest as f32];
+    let mut level = largest as f32 / 2.0;
     while level > 0.75 {
         levels.push(level);
         level /= 2.0;

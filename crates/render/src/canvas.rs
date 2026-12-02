@@ -720,9 +720,31 @@ impl Shared {
                     key,
                     snapshot,
                     lift,
-                } => self.draw_tile(key, &snapshot, lift),
+                } => {
+                    // A layer the painter cannot draw must not take the
+                    // canvas down with it: the thread and the tile go on.
+                    let drawing = std::panic::AssertUnwindSafe(|| {
+                        self.draw_tile(key, &snapshot, lift);
+                    });
+                    if std::panic::catch_unwind(drawing).is_err() {
+                        self.leave_blank(key, snapshot.generation);
+                    }
+                }
             }
         }
+    }
+
+    /// Publishes an empty tile in place of one that could not be drawn, so
+    /// nothing waits for it.
+    fn leave_blank(&self, key: TileKey, generation: u64) {
+        let blank = tiny_skia::Pixmap::new(TILE_SIZE, TILE_SIZE).expect("tile size is valid");
+        let drawn = Drawn {
+            image: Image::from_pixmap(blank),
+            exact: true,
+        };
+        self.lock().finish(key, generation, drawn);
+        self.work.notify_all();
+        (self.on_ready)();
     }
 
     /// Draws a tile, composing it from the lift when its parts are ready,
