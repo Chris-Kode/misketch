@@ -82,7 +82,7 @@ The parity rules in DESIGN.md §2 are implemented here, not in the UI.
 
 ### Measured frame cost
 
-The canvas draws on tile threads; the UI thread only places finished tiles and overlays, at most 8 new tiles a frame. With `MISKETCH_CANVAS_STATS=1` the client prints the UI-thread cost of each canvas frame and of the tool's input work. On a release build, on a four-core Linux machine under a virtual display at 1440×900, with a page of 5,000 layers:
+The canvas draws on tile threads; the UI thread only places finished tiles and overlays, at most 4 new tiles a frame. With `MISKETCH_CANVAS_STATS=1` the client prints the UI-thread cost of each canvas frame and of the tool's input work. On a release build, on a four-core Linux machine under a virtual display at 1440×900, with a page of 5,000 layers:
 
 | Action | Average per frame | Worst frame |
 |---|---|---|

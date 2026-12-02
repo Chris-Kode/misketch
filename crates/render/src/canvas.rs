@@ -28,7 +28,7 @@ const FALLBACK_LEVELS: usize = 4;
 /// Tiles a frame brings in that the client did not show the frame before
 /// (redrawn tiles replacing shown ones aside): each costs the client an
 /// upload on its UI thread.
-const NEW_TILES_PER_FRAME: usize = 8;
+const NEW_TILES_PER_FRAME: usize = 4;
 /// Frames a tile's spare upload copy is kept for if the client does not
 /// take it.
 const SPARE_FRAMES: u64 = 30;
