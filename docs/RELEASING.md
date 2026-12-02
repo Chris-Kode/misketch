@@ -126,7 +126,9 @@ The workflow signs and notarizes when these repository secrets exist (Settings â
 
 With them, `scripts/package.sh` signs the bundle with the hardened runtime, notarizes and staples it before packing the update `.tar.gz`, then signs, notarizes and staples the `.dmg`. Without the notary secrets it signs but does not notarize. The owner needs a paid Apple Developer Program membership to get the certificate. The same variables, with the certificate in the login keychain, make a local `scripts/package.sh` sign too.
 
-Choose the final bundle identifier (`io.github.chris-kode.misketch`, in `packaging/macos/Info.plist`) before the first public release: macOS ties permissions and settings to it, so it should not change afterwards.
+The bundle identifier is `io.github.chris-kode.misketch` (in `packaging/macos/Info.plist`), confirmed by the owner. macOS ties permissions and settings to it, so it should not change after the first public release.
+
+The owner's decisions so far: releases stay unsigned until a Developer ID is added through the secrets above, and the repository has no license yet; one has to be chosen before it goes public.
 
 ## Continuous integration
 
