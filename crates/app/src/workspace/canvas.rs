@@ -406,7 +406,7 @@ impl CanvasView {
     fn flush(&mut self, cx: &mut Context<Self>) {
         self.move_pending = false;
         if let Some(pointer) = self.pointer {
-            let started = Instant::now();
+            let started = Stopwatch::start();
             self.with_tool(cx, |canvas, tcx| canvas.active_tool().moved(&pointer, tcx));
             self.stats.record_input(started.elapsed());
         }
@@ -1222,7 +1222,8 @@ impl CanvasView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let started = Instant::now();
+        let stopwatch = Stopwatch::start();
+        let started = stopwatch.started;
         let scale_factor = window.scale_factor();
         if bounds != self.region || scale_factor != self.scale_factor {
             self.region = bounds;
@@ -1365,7 +1366,7 @@ impl CanvasView {
             );
         }
         self.listen(hitbox, window, cx);
-        self.stats.record(started.elapsed(), self.tiles.len());
+        self.stats.record(stopwatch.elapsed(), self.tiles.len());
     }
 
     fn overlay(&mut self, projection: &Projection, started: Instant, cx: &App) -> Overlay {
@@ -2123,14 +2124,55 @@ fn same_view(a: View, b: View) -> bool {
     (a.zoom - b.zoom).abs() < 1e-9 && (a.center - b.center).hypot() < 1e-6
 }
 
+/// Measures a piece of work on this thread: the time that passed, and how
+/// much of it the thread spent running.
+struct Stopwatch {
+    started: Instant,
+    cpu_started: Duration,
+}
+
+/// What a piece of work took, from [`Stopwatch::elapsed`].
+#[derive(Clone, Copy, Default, PartialEq, PartialOrd)]
+struct Cost {
+    /// Time that passed.
+    elapsed: Duration,
+    /// Time this thread ran. Far below `elapsed` means the thread was
+    /// waiting (for the processor, a lock or the disk), not working.
+    cpu: Duration,
+}
+
+impl Stopwatch {
+    fn start() -> Self {
+        Self {
+            started: Instant::now(),
+            cpu_started: Self::thread_cpu(),
+        }
+    }
+
+    fn elapsed(&self) -> Cost {
+        Cost {
+            elapsed: self.started.elapsed(),
+            cpu: Self::thread_cpu().saturating_sub(self.cpu_started),
+        }
+    }
+
+    /// The processor time this thread has used so far.
+    fn thread_cpu() -> Duration {
+        let time = rustix::time::clock_gettime(rustix::time::ClockId::ThreadCPUTime);
+        Duration::new(time.tv_sec.max(0) as u64, time.tv_nsec.max(0) as u32)
+    }
+}
+
 /// What the canvas costs per frame, printed every 60 frames when
 /// `MISKETCH_CANVAS_STATS` is set: its own painting, and the input work of
-/// a frame (the tool's update and the commands it runs). A window whose
-/// costliest frame took long also says where that frame's time went.
+/// a frame (the tool's update and the commands it runs). Each worst time
+/// comes with the processor time of that same frame, which tells work from
+/// waiting. A window whose costliest frame took long also says where that
+/// frame's time went.
 #[derive(Default)]
 struct PaintStats {
-    paint: Vec<Duration>,
-    input: Vec<Duration>,
+    paint: Vec<Cost>,
+    input: Vec<Cost>,
     /// How far the frame being painted has got: each step done, and the
     /// time since the frame began.
     steps: Vec<(&'static str, Duration)>,
@@ -2146,7 +2188,7 @@ impl PaintStats {
         std::env::var_os("MISKETCH_CANVAS_STATS").is_some()
     }
 
-    fn record_input(&mut self, cost: Duration) {
+    fn record_input(&mut self, cost: Cost) {
         if Self::enabled() {
             self.input.push(cost);
         }
@@ -2160,26 +2202,31 @@ impl PaintStats {
         }
     }
 
-    fn record(&mut self, cost: Duration, tiles: usize) {
+    fn record(&mut self, cost: Cost, tiles: usize) {
         if !Self::enabled() {
             return;
         }
-        if self.paint.iter().all(|other| *other < cost) {
+        if self.paint.iter().all(|other| other.elapsed < cost.elapsed) {
             self.worst_steps = std::mem::take(&mut self.steps);
-            self.worst_steps.push(("rest", cost));
+            self.worst_steps.push(("rest", cost.elapsed));
         }
         self.steps.clear();
         self.paint.push(cost);
         if self.paint.len() < STATS_WINDOW {
             return;
         }
-        let summary = |samples: &[Duration]| {
-            let total: Duration = samples.iter().sum();
-            let worst = samples.iter().max().copied().unwrap_or_default();
+        let summary = |samples: &[Cost]| {
+            let total: Duration = samples.iter().map(|cost| cost.elapsed).sum();
+            let worst = samples
+                .iter()
+                .max_by_key(|cost| cost.elapsed)
+                .copied()
+                .unwrap_or_default();
             let average = total.as_secs_f64() * 1e6 / samples.len().max(1) as f64;
             format!(
-                "avg {average:.0}µs worst {:.0}µs",
-                worst.as_secs_f64() * 1e6
+                "avg {average:.0}µs worst {:.0}µs (cpu {:.0}µs)",
+                worst.elapsed.as_secs_f64() * 1e6,
+                worst.cpu.as_secs_f64() * 1e6
             )
         };
         eprintln!(
@@ -2189,7 +2236,7 @@ impl PaintStats {
             summary(&self.input),
             self.input.len(),
         );
-        if self.paint.iter().any(|cost| *cost >= SLOW_FRAME) {
+        if self.paint.iter().any(|cost| cost.elapsed >= SLOW_FRAME) {
             let mut before = Duration::ZERO;
             let steps: Vec<String> = self
                 .worst_steps

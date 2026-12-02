@@ -18,6 +18,7 @@ misketch-core.workspace = true
 misketch-editor.workspace = true
 misketch-render.workspace = true
 misketch-update.workspace = true
+rustix = { version = "1", features = ["time"] }
 serde.workspace = true
 serde_json.workspace = true
 unicode-segmentation = "1"

@@ -3178,6 +3178,7 @@ dependencies = [
  "misketch-editor",
  "misketch-render",
  "misketch-update",
+ "rustix",
  "serde",
  "serde_json",
  "unicode-segmentation",
