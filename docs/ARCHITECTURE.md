@@ -102,7 +102,7 @@ A second file, 300 cards with shadows, gradients, text and auto layout (2,400 la
 
 The input work of a large drag (moving the layers, recording the step, updating the scene the tiles are drawn from) is the costliest thing left on the UI thread. The scene is updated without holding the lock the tile threads hand their tiles in under.
 
-A frame at 120 Hz has 8.3 ms. The same card file on macOS runners at 2x (the Mac run workflow; Apple M2 Pro with 5 cores at first, Apple M1 with 3 cores for the later runs) costs less on average: pan 0.3–0.5 ms, zoom 0.6–1.5 ms, dragging about 90 cards 0.4–0.6 ms paint and 0.05–0.4 ms input. Worst frames there are mostly 1–4 ms, with single frames of 4–8 ms when the first tiles of a zoom level reach the GPU or frame titles are first laid out. [MAC-CHECKLIST.md](MAC-CHECKLIST.md) has the details, and what is still unmeasured on real hardware.
+A frame at 120 Hz has 8.3 ms. The same card file on macOS runners at 2x (the Mac run workflow; Apple M2 Pro with 5 cores at first, Apple M1 with 3 cores for the later runs) costs on average: pan 0.3–0.7 ms, zoom 0.6–1.7 ms, dragging 96 cards 1.1–1.5 ms paint and 0.8–1.8 ms input. Worst frames there are mostly 1–4 ms; the first update of the 96-card drag took 14 ms, and single frames of 4–14 ms turn up in a different step each run, which a shared virtual machine does not let one attribute. [MAC-CHECKLIST.md](MAC-CHECKLIST.md) has the details, and what is still unmeasured on real hardware.
 
 ## The agent (`agent`)
 
