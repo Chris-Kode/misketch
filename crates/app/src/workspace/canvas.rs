@@ -1245,14 +1245,9 @@ impl CanvasView {
             }
             // Other actors' name tags sit where a selected frame's title is;
             // the tag names the same thing, so the title steps aside.
-            let mut untitled: Vec<NodeId> = {
-                let editor = self.session.read(cx).editor();
-                editor
-                    .actors()
-                    .filter(|actor| actor.id != editor.you() && actor.page == self.page)
-                    .flat_map(|actor| actor.selection.iter().copied())
-                    .collect()
-            };
+            let mut untitled = self
+                .presence
+                .tagged_layers(self.session.read(cx).editor(), self.page);
             untitled.extend(
                 self.renaming
                     .as_ref()
