@@ -279,7 +279,7 @@ impl Editor {
     /// Ends `actor`'s gesture, keeping what it did as one history entry.
     /// No-op without a gesture.
     pub fn end_gesture(&mut self, actor: ActorId) {
-        self.state.history.end_gesture(actor);
+        self.state.history.end_gesture(actor, &self.state.document);
         self.stop_editing(actor);
     }
 
