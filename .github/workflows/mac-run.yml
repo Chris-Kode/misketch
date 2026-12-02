@@ -36,14 +36,15 @@ jobs:
     timeout-minutes: 15
     env:
       GH_TOKEN: ${{ github.token }}
-      OUT: ${{ runner.temp }}/mac-run
-      PROJECT: ${{ runner.temp }}/Mac run project
     steps:
       - name: Fetch the package
         env:
           RUN_ID: ${{ inputs.run_id }}
           BRANCH: ${{ github.ref_name }}
         run: |
+          OUT="$RUNNER_TEMP/mac-run"
+          echo "OUT=$OUT" >> "$GITHUB_ENV"
+          echo "PROJECT=$RUNNER_TEMP/Mac run project" >> "$GITHUB_ENV"
           mkdir -p "$OUT" package
           if [[ -z "$RUN_ID" ]]; then
             RUN_ID="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/runs?branch=$BRANCH&status=success&per_page=20" \
