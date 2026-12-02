@@ -82,7 +82,7 @@ The parity rules in DESIGN.md §2 are implemented here, not in the UI.
 
 ### Measured frame cost
 
-The canvas draws on tile threads; the UI thread only places finished tiles and overlays, at most 4 new tiles a frame. With `MISKETCH_CANVAS_STATS=1` the client prints the UI-thread cost of each canvas frame and of the tool's input work. On a release build, on a four-core Linux machine under a virtual display at 1440×900, with a page of 5,000 layers:
+The canvas draws on tile threads; the UI thread only places finished tiles and overlays. Each new tile costs it an upload to the GPU, so a frame brings in only as many new tiles as fit in 2 ms at the pace measured on that machine (1 to 8; 4 until measured). A tile in or next to the view comes with a spare copy of its pixels, made on a tile thread, which the UI thread hands to the GPU without copying; tile memory let go in bulk (after a zoom, say) is freed on a tile thread too. With `MISKETCH_CANVAS_STATS=1` the client prints the UI-thread cost of each canvas frame and of the tool's input work, each worst time with the processor time that frame used: a frame that took long on the clock but used little processor time was waiting for its turn on a busy machine, not working. On a release build, on a four-core Linux machine under a virtual display at 1440×900, with a page of 5,000 layers:
 
 | Action | Average per frame | Worst frame |
 |---|---|---|
@@ -91,14 +91,16 @@ The canvas draws on tile threads; the UI thread only places finished tiles and o
 | Drag one layer | 0.2–0.6 ms paint, under 0.1 ms input | 1.3 ms |
 | Drag several hundred layers | 0.9 ms paint, 0.5 ms input | 4.8 ms paint, 2.2 ms input |
 
-A second file, 300 cards with shadows, gradients, text and auto layout (2,400 layers), measured the same way over three runs:
+A second file, 300 cards with shadows, gradients, text and auto layout (2,400 layers), measured the same way over three runs on 2 December 2026 (four cores, GPU work done in software):
 
 | Action | Average per frame | Worst frame |
 |---|---|---|
-| Pan | 0.4–0.75 ms | 5.9 ms (the first frames after opening) |
-| Zoom | 0.4–1.3 ms | 6.8 ms |
-| Drag one card | 0.4–1.3 ms paint, under 0.3 ms input | 6.5 ms paint, 3.0 ms input |
-| Drag about 105 cards (some 850 layers) | 0.6–1.25 ms paint, 0.8–2.3 ms input | 5.0 ms paint, 8.0 ms input |
+| Pan | 0.4–0.7 ms | 2.8 ms |
+| Zoom | 0.5–1.1 ms | 4.2 ms, and once 15.8 ms handing new tiles to the software GPU |
+| Drag one card | 0.4–0.7 ms paint, 0.1–0.5 ms input | 3.5 ms paint, 2.7 ms input |
+| Drag about 105 cards (some 850 layers) | 1.0–1.4 ms paint, 1.9–3.3 ms input | 3.3 ms paint; input 6–8 ms, once 20 ms |
+
+The input work of a large drag (moving the layers, recording the step, updating the scene the tiles are drawn from) is the costliest thing left on the UI thread.
 
 A frame at 120 Hz has 8.3 ms. The same card file on an Apple M2 Pro macOS runner at 2x (the Mac run workflow) costs less: pan 0.4–0.8 ms, zoom 0.7–0.8 ms, dragging dozens of cards 0.6 ms paint and 0.1 ms input on average, 1–3 ms at worst, with a rare 6–12 ms frame in the renderer's frame call.
 

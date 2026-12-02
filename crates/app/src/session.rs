@@ -311,6 +311,13 @@ impl Session {
         self.canvas.frame(viewport)
     }
 
+    /// Reports the time the window spent uploading the tiles new in the
+    /// last [`Session::frame`], so later frames bring in as many as this
+    /// machine uploads without a hitch.
+    pub fn uploads_took(&mut self, elapsed: Duration) {
+        self.canvas.uploads_took(elapsed);
+    }
+
     /// A handle other threads use to work on this session's editor, such as
     /// the server that receives the agent's tool calls.
     pub fn remote(&self) -> RemoteEditor {

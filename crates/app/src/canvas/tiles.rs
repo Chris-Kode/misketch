@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use gpui::{
     Bounds, Corners, Hsla, Pixels, Point as ScreenPoint, RenderImage, Rgba, Window, fill, point,
@@ -28,18 +29,26 @@ impl TileLayer {
     /// Paints `frame` into the region of `projection`: the background
     /// first, then the tiles in order. Tiles new to this frame are uploaded;
     /// uploads of tiles no longer in the frame are released.
-    pub fn paint(&mut self, frame: &Frame, projection: &Projection, window: &mut Window) {
+    ///
+    /// Returns the time the uploads took, or `None` if no tile was new.
+    pub fn paint(
+        &mut self,
+        frame: &Frame,
+        projection: &Projection,
+        window: &mut Window,
+    ) -> Option<Duration> {
         let region = projection.region();
         if let Some(background) = frame.background {
             window.paint_quad(fill(region, color(background)));
         }
         let scale = projection.scale_factor() as f32;
         let mut shown = HashMap::with_capacity(frame.tiles.len());
+        let mut uploading = None;
         for tile in &frame.tiles {
-            let image = self
-                .uploads
-                .remove(&tile.id)
-                .unwrap_or_else(|| Arc::new(upload(tile)));
+            let kept = self.uploads.remove(&tile.id);
+            // GPUI uploads an image the first time it is painted.
+            let started = kept.is_none().then(Instant::now);
+            let image = kept.unwrap_or_else(|| Arc::new(upload(tile)));
             let destination = &tile.destination;
             let bounds = Bounds::new(
                 region.origin
@@ -53,12 +62,16 @@ impl TileLayer {
                 ),
             );
             let _ = window.paint_image(bounds, bounds, Corners::default(), image.clone(), 0, false);
+            if let Some(started) = started {
+                *uploading.get_or_insert(Duration::ZERO) += started.elapsed();
+            }
             shown.insert(tile.id, image);
         }
         for (_, gone) in std::mem::replace(&mut self.uploads, shown) {
             let _ = window.drop_image(gone);
         }
         self.shown.clone_from(frame);
+        uploading
     }
 
     /// The colors the last paint showed in a square of `cells` × `cells`

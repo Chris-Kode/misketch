@@ -1263,7 +1263,11 @@ impl CanvasView {
                 let document = self.session.read(cx).editor().document();
                 crate::canvas::outlines::paint(document, &projection, window, cx);
             } else {
-                self.tiles.paint(&frame, &projection, window);
+                let uploads = self.tiles.paint(&frame, &projection, window);
+                if let Some(elapsed) = uploads {
+                    self.session
+                        .update(cx, |session, _| session.uploads_took(elapsed));
+                }
             }
             self.stats.step("tiles", started.elapsed());
             let rule = Theme::of(cx).colors().rule;

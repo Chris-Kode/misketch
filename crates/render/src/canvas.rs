@@ -4,6 +4,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 use kurbo::{Affine, Point, Rect, Vec2};
 use misketch_core::{Change, Color, Document, NodeId};
@@ -26,9 +27,13 @@ const PREFETCH_RING: i32 = 1;
 /// How many cached zoom levels may stand in for a missing tile.
 const FALLBACK_LEVELS: usize = 4;
 /// Tiles a frame brings in that the client did not show the frame before
-/// (redrawn tiles replacing shown ones aside): each costs the client an
-/// upload on its UI thread.
+/// (redrawn tiles replacing shown ones aside), until the client says how
+/// long its uploads take: each costs it an upload on its UI thread.
 const NEW_TILES_PER_FRAME: usize = 4;
+/// The most a frame brings in, however quick the client's uploads are.
+const MOST_NEW_TILES_PER_FRAME: usize = 8;
+/// Time the uploads of one frame should fit in.
+const UPLOAD_TIME: Duration = Duration::from_millis(2);
 /// Frames a tile's spare upload copy is kept for once the tile is no
 /// longer in or next to the view, if the client does not take it.
 const SPARE_FRAMES: u64 = 30;
@@ -151,6 +156,9 @@ impl Canvas {
                 unspared: Vec::new(),
                 sparing: HashSet::new(),
                 discarded: Discarded::default(),
+                new_tiles: NEW_TILES_PER_FRAME,
+                brought_in: 0,
+                upload_cost: None,
                 shutdown: false,
             }),
             work: Condvar::new(),
@@ -206,6 +214,15 @@ impl Canvas {
         state.plan();
         drop(state);
         self.shared.work.notify_all();
+    }
+
+    /// Tells the canvas that the client spent `elapsed` uploading the
+    /// tiles new in the last [`Canvas::frame`]. Later frames then bring in
+    /// as many new tiles as fit in two milliseconds at that pace: one on a
+    /// machine with slow uploads, up to eight on a fast one. Without these
+    /// reports every frame brings in at most four.
+    pub fn uploads_took(&mut self, elapsed: Duration) {
+        self.shared.lock().learn_upload_cost(elapsed);
     }
 
     /// The tiles to paint for `viewport` right now. Never waits.
@@ -378,6 +395,11 @@ struct State {
     /// Tiles whose spare copy is being made.
     sparing: HashSet<TileKey>,
     discarded: Discarded,
+    /// New tiles a frame may bring in, and how many the last one did.
+    new_tiles: usize,
+    brought_in: usize,
+    /// What the client's upload of one tile costs, as last reported.
+    upload_cost: Option<Duration>,
     shutdown: bool,
 }
 
@@ -486,8 +508,8 @@ impl State {
     /// Picks the tiles to show for `viewport`: for each part of it, tiles
     /// at the exact zoom, or else from the nearest zoom levels that have
     /// it, nearest painted last. Tiles the client was not shown last frame
-    /// each cost it an upload, so a frame brings in at most
-    /// [`NEW_TILES_PER_FRAME`] of them, filling gaps before sharpening
+    /// each cost it an upload, so a frame brings in only as many of them
+    /// as the client uploads quickly ([`Canvas::uploads_took`]), filling gaps before sharpening
     /// stand-ins, nearest to the center first; the rest come in the next
     /// frames, with other levels standing in where they can. Redrawn tiles
     /// replacing what the client shows always come in at once, so edits
@@ -514,7 +536,8 @@ impl State {
         levels.insert(0, exact);
 
         let clock = self.clock;
-        let mut budget = NEW_TILES_PER_FRAME;
+        let mut budget = self.new_tiles;
+        let mut brought_in = 0;
         let mut chosen = HashSet::new();
         let mut by_level: Vec<Vec<TileKey>> = vec![Vec::new(); levels.len()];
         let mut pending = false;
@@ -552,6 +575,9 @@ impl State {
                         if !uploaded && !tile.replaces_shown {
                             budget -= 1;
                         }
+                        if !uploaded {
+                            brought_in += 1;
+                        }
                         tile.last_used = clock;
                         tile.shown = clock;
                         tile.replaces_shown = false;
@@ -568,6 +594,7 @@ impl State {
             }
         }
         pending |= held_back || self.in_flight.keys().any(|key| visible.contains(key));
+        self.brought_in = brought_in;
 
         // Farthest level first, so nearer levels paint over it.
         let tiles = by_level
@@ -765,6 +792,29 @@ impl State {
             tile.spare = None;
             false
         });
+    }
+
+    /// Sets the pace of new tiles from what uploading the last frame's
+    /// cost the client. A quick upload counts at once; a slow one only
+    /// half, so one frame that waited for its turn does not stall the rest.
+    fn learn_upload_cost(&mut self, elapsed: Duration) {
+        let Ok(count) = u32::try_from(self.brought_in) else {
+            return;
+        };
+        if count == 0 {
+            return;
+        }
+        self.brought_in = 0;
+        let latest = elapsed / count;
+        let cost = match self.upload_cost {
+            Some(known) if latest > known => (known + latest) / 2,
+            _ => latest,
+        };
+        self.upload_cost = Some(cost);
+        let fit = UPLOAD_TIME.as_nanos() / cost.as_nanos().max(1);
+        self.new_tiles = usize::try_from(fit)
+            .unwrap_or(MOST_NEW_TILES_PER_FRAME)
+            .clamp(1, MOST_NEW_TILES_PER_FRAME);
     }
 
     /// Counts the spare copy made for the tile at `key`, if the tile is
