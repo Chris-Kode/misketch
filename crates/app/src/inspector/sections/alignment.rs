@@ -66,7 +66,7 @@ impl Section for AlignmentSection {
     }
 
     fn show(&mut self, inspection: &Inspection, _: &mut Window, cx: &mut Context<Self>) -> bool {
-        let count = inspection.selection.nodes().len();
+        let count = inspection.selection.len();
         if count != self.count {
             self.count = count;
             cx.notify();

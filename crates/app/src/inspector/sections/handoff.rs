@@ -199,7 +199,7 @@ impl Section for HandoffSection {
         let document = selection.document();
         self.status.show(inspection, cx);
         self.has_status = selection.all(|node| takes_status(document, node));
-        let first = selection.nodes().first();
+        let first = selection.first();
         self.layer = first.map(|node| (node.id(), document.revision()));
         self.annotatable = first.map(annotatable).unwrap_or_default();
         if first.is_none() {

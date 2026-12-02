@@ -196,7 +196,7 @@ impl ExportSection {
     /// Renders the first selected layer once the file has been still for a
     /// moment, off the main thread.
     fn request_preview(&mut self, inspection: &Inspection, cx: &mut Context<Self>) {
-        let Some(node) = inspection.selection.nodes().first() else {
+        let Some(node) = inspection.selection.first() else {
             return;
         };
         // Redraw only when the layer itself changed (changes deep inside a

@@ -260,6 +260,11 @@ impl Edits {
         self.variables_dialog.get()
     }
 
+    /// Whether a scrub or drag the inspector started is in progress.
+    pub fn in_gesture(&self) -> bool {
+        self.state.borrow().gesture.is_some()
+    }
+
     /// Shows `write` while a scrub or drag is in progress. The first preview
     /// begins a gesture; each later one replaces the last, and the newest is
     /// applied on the next frame.

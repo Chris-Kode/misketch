@@ -59,8 +59,8 @@ impl Section for FlowStartSection {
     fn show(&mut self, inspection: &Inspection, _: &mut Window, cx: &mut Context<Self>) -> bool {
         let selection = &inspection.selection;
         let document = selection.document();
-        let frame = match selection.nodes() {
-            [node] if prototype::screen_of(document, node.id()) == Some(node.id()) => {
+        let frame = match selection.single() {
+            Some(node) if prototype::screen_of(document, node.id()) == Some(node.id()) => {
                 Some(node.id())
             }
             _ => None,

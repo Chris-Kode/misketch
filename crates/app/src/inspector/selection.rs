@@ -42,11 +42,13 @@ impl<T> Shared<T> {
 }
 
 /// Your selection at one moment: the selected layers (as they were when the
-/// snapshot was taken) and the document they live in. Cheap to clone.
+/// snapshot was taken) and the document they live in. Cheap to take and to
+/// clone: the layers are read from the document's own copy, never copied.
 #[derive(Clone)]
 pub struct Selection {
     document: Document,
-    nodes: Arc<[Node]>,
+    /// The selected layers that exist, in the order they were selected.
+    ids: Arc<[NodeId]>,
     page: Option<NodeId>,
 }
 
@@ -56,35 +58,58 @@ impl Selection {
     pub fn of(editor: &Editor) -> Self {
         let document = editor.document().clone();
         let you = editor.actor(editor.you());
-        let nodes = you
+        let ids = you
             .map(|actor| {
                 actor
                     .selection
                     .iter()
-                    .filter_map(|id| document.node(*id).cloned())
+                    .copied()
+                    .filter(|id| document.node(*id).is_some())
                     .collect()
             })
             .unwrap_or_default();
         Self {
             page: you.map(|actor| actor.page),
             document,
-            nodes,
+            ids,
         }
     }
 
     /// The selected layers, in the order they were selected.
-    pub fn nodes(&self) -> &[Node] {
-        &self.nodes
+    pub fn nodes(&self) -> impl ExactSizeIterator<Item = &Node> + Clone + '_ {
+        self.ids.iter().map(|id| {
+            self.document
+                .node(*id)
+                .expect("the snapshot keeps only layers of its document")
+        })
+    }
+
+    /// The first selected layer, if any.
+    pub fn first(&self) -> Option<&Node> {
+        self.nodes().next()
+    }
+
+    /// The selected layer, when exactly one is selected.
+    pub fn single(&self) -> Option<&Node> {
+        match *self.ids {
+            [id] => self.document.node(id),
+            _ => None,
+        }
+    }
+
+    /// How many layers are selected.
+    pub fn len(&self) -> usize {
+        self.ids.len()
     }
 
     /// The ids of the selected layers.
     pub fn ids(&self) -> impl Iterator<Item = NodeId> + '_ {
-        self.nodes.iter().map(Node::id)
+        self.ids.iter().copied()
     }
 
     /// Whether nothing is selected.
     pub fn is_empty(&self) -> bool {
-        self.nodes.is_empty()
+        self.ids.is_empty()
     }
 
     /// The document the snapshot was taken from.
@@ -104,7 +129,7 @@ impl Selection {
 
     /// Whether every selected layer satisfies `test` (false when empty).
     pub fn all(&self, test: impl Fn(&Node) -> bool) -> bool {
-        !self.nodes.is_empty() && self.nodes.iter().all(test)
+        !self.is_empty() && self.nodes().all(test)
     }
 
     /// Whether every selected layer is of one of `kinds`.
@@ -116,6 +141,6 @@ impl Selection {
     /// has the property (`read` returned `None` for all of them), `Mixed`
     /// when the layers that have it disagree.
     pub fn common<T: PartialEq>(&self, read: impl Fn(&Node) -> Option<T>) -> Option<Shared<T>> {
-        Shared::of(self.nodes.iter().filter_map(read))
+        Shared::of(self.nodes().filter_map(read))
     }
 }

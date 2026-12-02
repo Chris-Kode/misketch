@@ -71,7 +71,7 @@ impl<V: 'static> PropertyBinding<V> {
 
     fn bindable_in(&self, selection: &Selection) -> Option<Bindable> {
         let document = selection.document();
-        let first = selection.nodes().first()?;
+        let first = selection.first()?;
         let component = owning_component(document, first)?;
         let fits = selection
             .all(|node| self.fits(node) && owning_component(document, node) == Some(component));

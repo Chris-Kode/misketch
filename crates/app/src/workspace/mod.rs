@@ -565,6 +565,7 @@ impl Workspace {
             | SessionEvent::Pixels
             | SessionEvent::Hovered
             | SessionEvent::Comments
+            | SessionEvent::GestureEnded
             | SessionEvent::Mentioned { .. } => {}
         }
     }

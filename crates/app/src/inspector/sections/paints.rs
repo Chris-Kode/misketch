@@ -227,7 +227,7 @@ impl<V: 'static> PaintsEditor<V> {
     /// is being edited so it can show that gradient's handles.
     fn set_open(&mut self, open: Option<OpenPopover>, window: &mut Window) {
         let editing = open.as_ref().and_then(|open| {
-            let layer = self.selection.as_ref()?.nodes().first()?.id();
+            let layer = self.selection.as_ref()?.first()?.id();
             (self.list == PaintList::Fills).then_some((layer, open.index))
         });
         self.open = open;

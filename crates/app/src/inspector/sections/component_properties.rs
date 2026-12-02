@@ -92,8 +92,8 @@ impl Section for ComponentPropertiesSection {
     ) -> bool {
         let selection = &inspection.selection;
         let document = selection.document();
-        let component = match selection.nodes() {
-            [node] if matches!(node.kind, NodeKind::Component | NodeKind::ComponentSet) => {
+        let component = match selection.single() {
+            Some(node) if matches!(node.kind, NodeKind::Component | NodeKind::ComponentSet) => {
                 node.id()
             }
             _ => {

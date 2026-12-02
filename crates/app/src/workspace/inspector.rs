@@ -68,6 +68,8 @@ pub struct InspectorPanel {
     prototype: Vec<SectionSlot>,
     nothing_selected: bool,
     refresh_requested: bool,
+    /// Whether the last refresh skipped sections during a canvas drag.
+    behind: bool,
     variables_dialog: Option<(Entity<VariablesDialog>, Subscription)>,
     /// The paint last announced with [`InspectorEvent::EditingPaint`].
     announced_paint: Option<(NodeId, usize)>,
@@ -99,6 +101,8 @@ impl InspectorPanel {
                 SessionEvent::Document | SessionEvent::Selection(_) | SessionEvent::Actor(_) => {
                     panel.request_refresh(window, cx)
                 }
+                // Sections skipped during a canvas drag catch up when it ends.
+                SessionEvent::GestureEnded if panel.behind => panel.request_refresh(window, cx),
                 _ => {}
             },
         );
@@ -111,6 +115,7 @@ impl InspectorPanel {
             prototype,
             nothing_selected: true,
             refresh_requested: false,
+            behind: false,
             variables_dialog: None,
             announced_paint: None,
             announced_picks: 0,
@@ -223,13 +228,27 @@ impl InspectorPanel {
     }
 
     fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let editor = self.session.read(cx).editor();
+        let session = self.session.read(cx);
+        // During a canvas drag only the sections whose numbers follow it
+        // are brought up to date; the rest catch up when it ends. The
+        // inspector's own scrubs keep every section current.
+        let dragging = session.in_gesture() && !self.edits.in_gesture();
+        let editor = session.editor();
         let selection = Selection::of(editor);
         let holders = Holders::of(editor, &selection);
         let inspection = Inspection { selection, holders };
+        self.behind = dragging;
         // Hidden sections catch up when their mode is shown again.
         for section in self.sections_mut() {
-            section.show(&inspection, window, cx);
+            if dragging {
+                section.show_during_drag(&inspection, window, cx);
+            } else {
+                section.show(&inspection, window, cx);
+            }
+        }
+        if dragging {
+            cx.notify();
+            return;
         }
         self.nothing_selected = inspection.selection.is_empty();
         if let Some((dialog, _)) = &self.variables_dialog {

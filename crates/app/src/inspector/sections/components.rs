@@ -133,9 +133,12 @@ impl Section for ComponentsSection {
                     .and_then(|overrides| overrides.same().cloned()),
             }
         } else if selection.all_kinds(&[NodeKind::Component, NodeKind::ComponentSet]) {
-            let first = selection.nodes()[0].id();
+            let first = selection
+                .first()
+                .expect("all_kinds holds only for a non-empty selection")
+                .id();
             Subject::Mains {
-                set: set_of(document, first).filter(|_| selection.nodes().len() == 1),
+                set: set_of(document, first).filter(|_| selection.len() == 1),
                 is_set: selection.all_kinds(&[NodeKind::ComponentSet]),
             }
         } else {
@@ -147,7 +150,12 @@ impl Section for ComponentsSection {
         }
         self.own_properties = match self.subject {
             Subject::Mains { set: Some(_), .. } => document
-                .variant_properties(selection.nodes()[0].id())
+                .variant_properties(
+                    selection
+                        .first()
+                        .expect("all_kinds holds only for a non-empty selection")
+                        .id(),
+                )
                 .into_iter()
                 .collect(),
             _ => Vec::new(),

@@ -258,6 +258,23 @@ impl Section for TransformSection {
         cx.notify();
         applies
     }
+
+    /// Position, size and rotation follow a canvas drag; radius, smoothing
+    /// and clipping catch up when it ends.
+    fn show_live(
+        &mut self,
+        inspection: &Inspection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let applies = self.x.show(inspection, window, cx);
+        self.y.show(inspection, window, cx);
+        self.width.show(inspection, window, cx);
+        self.has_height = self.height.show(inspection, window, cx);
+        self.rotation.show(inspection, window, cx);
+        cx.notify();
+        applies
+    }
 }
 
 /// Mono labels for the four corners, top left first, clockwise.

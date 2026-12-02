@@ -537,6 +537,22 @@ fn critic(
             ));
             card
         }
+        "many" => {
+            let layers: Vec<Value> = (0..100)
+                .map(|index| {
+                    json!({ "kind": "rectangle", "name": format!("Tile {index}"),
+                            "x": -450 + (index % 10) * 24, "y": 40 + (index / 10) * 24,
+                            "width": 16, "height": 16, "fills": ["#1F5EFF"] })
+                })
+                .collect();
+            let made = report(session.run_json("layer.create", json!({ "layers": layers }), cx));
+            report(session.run_json(
+                "selection.set",
+                json!({ "layers": made.map(|made| made["ids"].clone()).unwrap_or_default() }),
+                cx,
+            ));
+            return;
+        }
         "image" => {
             let rectangle = key("rectangle");
             if let Ok(path) = std::env::var("MISKETCH_INSPECTOR_DEMO_IMAGE")
