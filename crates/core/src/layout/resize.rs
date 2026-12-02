@@ -397,11 +397,7 @@ fn scale_properties(node: &mut Node, factor: f64) {
 
 /// Maps a vector node's path data through `transform`.
 fn transform_paths(node: &mut Node, transform: Affine) {
-    for path in &mut node.vector.paths {
-        let mut bez = path.to_bez_path();
-        bez.apply_affine(transform);
-        path.data = bez.to_svg();
-    }
+    node.vector.transform(transform);
 }
 
 /// How much a length grows going from `old` to `new`; 1.0 when `old` is

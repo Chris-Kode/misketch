@@ -59,6 +59,7 @@ impl NodeGeometry {
                 paths: vec![OutlinePath {
                     path: kurbo::Shape::to_path(&local_box, shape::CURVE_TOLERANCE),
                     fill_rule: FillRule::NonZero,
+                    fills: None,
                 }],
             },
             _ => Outline {
@@ -68,13 +69,17 @@ impl NodeGeometry {
                     .map(|path| OutlinePath {
                         path: shape::close_subpaths(&path.path),
                         fill_rule: path.fill_rule,
+                        fills: path.fills.clone(),
                     })
                     .collect(),
             },
         };
         let outline_bounds = outline.bounding_box();
         let shape_bounds = outline_bounds.map_or(local_box, |bounds| bounds.union(local_box));
-        let stroke = StrokeGeometry::of(node, &outline);
+        let stroke = match &vector {
+            Some(vector) if vector.is_network() => StrokeGeometry::of_network(node, vector),
+            _ => StrokeGeometry::of(node, &outline),
+        };
         // Expanding a stroke nobody sees (text has a default weight) would
         // cost far more than everything else here.
         let stroke_bounds = node

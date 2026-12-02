@@ -70,9 +70,9 @@ pub use text::{
     LetterSpacing, LineHeight, TextAlign, TextAutoResize, TextCase, TextData, TextDecoration,
     TextLayout, TextSpan, TextStyle, TextVerticalAlign,
 };
-pub use vector::{FillRule, VectorData, VectorPath};
+pub use vector::{FillRule, RegionFill, VectorData, VectorPath};
 pub use vector_shape::{
-    Anchor, HandleMode, HandleSide, PointId, ShapePath, Subpath, SubpathId, VectorShape,
+    Anchor, HandleMode, HandleSide, PointId, Region, ShapePath, Subpath, SubpathId, VectorShape,
     VectorTarget,
 };
 

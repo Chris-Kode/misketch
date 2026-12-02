@@ -103,6 +103,47 @@ impl StrokeGeometry {
         geometry
     }
 
+    /// The stroke of a vector network: every segment once, the layer's cap
+    /// at points with one segment, joins where two meet, and at junctions of
+    /// three or more, segments ending flush with corner joins filling the
+    /// gaps wider than a half turn. Always centered on the segments.
+    pub(crate) fn of_network(node: &Node, shape: &crate::VectorShape) -> Self {
+        let weight = node.stroke.weight;
+        if weight <= 0.0 {
+            return Self::default();
+        }
+        let (chains, corners) = shape.network_strokes(weight * 2.0);
+        let style = kurbo_stroke(node, weight);
+        let mut region = BezPath::new();
+        for (path, start_cap, end_cap) in chains {
+            let mut chain_style = style.clone();
+            if !start_cap {
+                chain_style.start_cap = Cap::Butt;
+            }
+            if !end_cap {
+                chain_style.end_cap = Cap::Butt;
+            }
+            let stroked = kurbo::stroke(&path, &chain_style, &Default::default(), CURVE_TOLERANCE);
+            push_positive(&mut region, stroked);
+        }
+        let corner_style = style
+            .with_caps(Cap::Butt)
+            .with_dashes(0.0, std::iter::empty::<f64>());
+        for corner in corners {
+            let stroked =
+                kurbo::stroke(&corner, &corner_style, &Default::default(), CURVE_TOLERANCE);
+            push_positive(&mut region, stroked);
+        }
+        if region.elements().is_empty() {
+            return Self::default();
+        }
+        Self {
+            outline: None,
+            fills: vec![region],
+            lines: Vec::new(),
+        }
+    }
+
     /// Whether the stroke draws nothing.
     pub fn is_empty(&self) -> bool {
         self.outline.is_none() && self.fills.is_empty() && self.lines.is_empty()
@@ -302,6 +343,18 @@ fn line_arrow_stroke(node: &Node) -> Stroke {
     kurbo_stroke(node, node.stroke.weight.max(0.0))
         .with_join(Join::Miter)
         .with_dashes(0.0, std::iter::empty::<f64>())
+}
+
+/// Adds a stroked piece to a region filled with the non-zero rule, turned so
+/// that it adds coverage: pieces wound the other way would cancel where
+/// they overlap.
+fn push_positive(region: &mut BezPath, piece: BezPath) {
+    let piece = if piece.area() < 0.0 {
+        piece.reverse_subpaths()
+    } else {
+        piece
+    };
+    region.extend(piece);
 }
 
 /// Whether the node's outline has no corners for miters or caps to stick out

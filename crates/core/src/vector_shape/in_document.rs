@@ -60,8 +60,10 @@ impl Edit<'_> {
         id: NodeId,
         change: impl FnOnce(&mut VectorShape) -> R,
     ) -> Option<R> {
-        let mut vector = (*self.vector_shape(id)?).clone();
+        let before = self.vector_shape(id)?;
+        let mut vector = (*before).clone();
         let result = change(&mut vector);
+        vector.reconcile_regions(&before);
         let (offset, size) = vector.refit();
         let data = vector.to_data();
         self.update(id, |node| {
