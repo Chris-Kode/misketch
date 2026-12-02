@@ -699,7 +699,7 @@ impl Command for VectorRegions {
     type Output = Value;
     const ID: &'static str = "vector.regions";
     const LABEL: &'static str = "Read vector regions";
-    const DESCRIPTION: &'static str = "Returns the regions of a vector layer (the areas its segments enclose), in page coordinates: each region's id, bounds [x, y, width, height], whether it is filled, its own fills (null means the layer's fills) and its outline as SVG path data. For a layer that is not a network yet, lists the regions it would have, filled as it looks now. Use with vector.fill_region.";
+    const DESCRIPTION: &'static str = "Returns the regions of a vector layer (the areas its segments enclose), in page coordinates: each region's id, bounds [x, y, width, height], `filled` (the region's own on/off switch), `fills` (its own fills; null means it inherits the layer's), `paints` (the visible paints that actually paint it, resolved from its own fills or the layer's; [] means nothing shows, e.g. switched off or the layer has no visible fill) and its outline as SVG path data. For a layer that is not a network yet, lists the regions it would have, filled as it looks now. Use with vector.fill_region.";
     const CATEGORY: Category = Category::Read;
     const KIND: CommandKind = CommandKind::Query;
 
@@ -709,6 +709,10 @@ impl Command for VectorRegions {
             CommandError::failed(format!("Layer {} is not a vector layer.", self.layer))
         })?;
         let to_page = document.world_transform(self.layer);
+        let layer_fills = document
+            .node(self.layer)
+            .map(|node| node.fills.clone())
+            .unwrap_or_default();
         let regions: Vec<Value> = shape
             .regions()
             .into_iter()
@@ -721,6 +725,7 @@ impl Command for VectorRegions {
                     "bounds": [bounds.x0, bounds.y0, bounds.width(), bounds.height()],
                     "filled": region.filled,
                     "fills": region.fills,
+                    "paints": effective_paints(region.filled, region.fills.as_deref(), &layer_fills),
                     "path": outline.to_svg(),
                 })
             })
@@ -766,19 +771,35 @@ where
 }
 
 /// What vector.fill_region did.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct FilledRegion {
     /// The region.
     pub region: u32,
-    /// Whether it is now filled.
+    /// Whether it is now switched on.
     pub filled: bool,
+    /// The visible paints that now actually paint it: its own fills or the
+    /// layer's; empty when it is switched off or nothing visible paints it.
+    pub paints: Vec<Paint>,
+}
+
+/// The visible paints that actually paint a region: none when it is
+/// switched off, else its own fills or, without them, the layer's.
+fn effective_paints(filled: bool, own: Option<&[Paint]>, layer: &[Paint]) -> Vec<Paint> {
+    if !filled {
+        return Vec::new();
+    }
+    own.unwrap_or(layer)
+        .iter()
+        .filter(|paint| paint.visible)
+        .cloned()
+        .collect()
 }
 
 impl Command for VectorFillRegion {
     type Output = FilledRegion;
     const ID: &'static str = "vector.fill_region";
     const LABEL: &'static str = "Fill region";
-    const DESCRIPTION: &'static str = "The paint bucket: fills or empties one region of a vector layer, picked by id or by a page point inside it, optionally with fills of its own. Without `filled` or `fills` it toggles the region. Makes the layer a vector network. Returns the region's id and whether it is now filled.";
+    const DESCRIPTION: &'static str = "The paint bucket: fills or empties one region of a vector layer, picked by id or by a page point inside it, optionally with fills of its own. Without `filled` or `fills` it toggles the region. Makes the layer a vector network. Returns the region's id, `filled` (its on/off switch) and `paints` (the visible paints that now actually paint it, from its own fills or the layer's; [] when nothing shows).";
     const CATEGORY: Category = Category::Vector;
     const KIND: CommandKind = CommandKind::Edit;
 
@@ -814,16 +835,25 @@ impl Command for VectorFillRegion {
                     fill.filled = filled.unwrap_or(true);
                 }
             }
-            Some(FilledRegion {
-                region,
-                filled: fill.filled,
-            })
+            Some((fill.filled, fill.fills.clone()))
         })?
         .ok_or_else(|| {
             CommandError::failed(format!(
                 "Layer {} has no region {region}. List them with vector.regions.",
                 self.layer
             ))
+        })
+        .map(|(filled, own)| {
+            let layer_fills = context
+                .document()
+                .node(self.layer)
+                .map(|node| node.fills.clone())
+                .unwrap_or_default();
+            FilledRegion {
+                region,
+                filled,
+                paints: effective_paints(filled, own.as_deref(), &layer_fills),
+            }
         })
     }
 }
