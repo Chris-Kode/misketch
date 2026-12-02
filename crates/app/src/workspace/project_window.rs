@@ -229,7 +229,6 @@ pub(super) fn tab_strip(window: &Window, cx: &App) -> Option<AnyElement> {
             })
             // Tabs act on the press, as system tabs do.
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                eprintln!("TABDEBUG press on tab {index}");
                 cx.stop_propagation();
                 select.update(cx, |root, cx| root.show(index, window, cx));
             })
@@ -258,7 +257,6 @@ pub(super) fn tab_strip(window: &Window, cx: &App) -> Option<AnyElement> {
                     .group_hover(group, |style| style.opacity(1.))
                     // Runs before the tab's own press, which it then stops.
                     .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                        eprintln!("TABDEBUG press on close {index}");
                         cx.stop_propagation();
                         close.update(cx, |root, cx| root.close(index, window, cx));
                     })
@@ -373,7 +371,6 @@ impl ProjectWindow {
         let Some(tab) = self.tabs.get(index) else {
             return;
         };
-        eprintln!("TABDEBUG show {index}");
         self.shown = index;
         window.set_window_title(tab.session.read(cx).name());
         tab.workspace
