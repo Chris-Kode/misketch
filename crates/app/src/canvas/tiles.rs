@@ -3,7 +3,7 @@
 //! flat however far the person pans and zooms.
 
 use std::collections::HashMap;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use gpui::{
     Bounds, Corners, Hsla, Pixels, Point as ScreenPoint, RenderImage, Rgba, Window, fill, point,
@@ -99,13 +99,9 @@ impl TileLayer {
             x >= area.x0 && x < area.x1 && y >= area.y0 && y < area.y1
         })?;
         let (area, image) = (&tile.destination, &tile.image);
-        let column = ((x - area.x0) / area.width() * f64::from(image.width())) as usize;
-        let row = ((y - area.y0) / area.height() * f64::from(image.height())) as usize;
-        let at = (row * image.width() as usize + column) * 4;
-        image
-            .premultiplied_rgba()
-            .get(at..at + 4)
-            .and_then(|pixel| pixel.try_into().ok())
+        let column = ((x - area.x0) / area.width() * f64::from(image.width())) as u32;
+        let row = ((y - area.y0) / area.height() * f64::from(image.height())) as u32;
+        image.premultiplied_rgba_at(column, row)
     }
 
     /// How many tiles are uploaded right now.
@@ -114,57 +110,15 @@ impl TileLayer {
     }
 }
 
-/// The tile's pixels as a GPU image: straight-alpha BGRA, as GPUI's sprite
-/// shader blends them. The renderer's pixels are premultiplied, so partly
-/// covered pixels (anti-aliased edges over a transparent page) are divided
-/// back by their alpha; blending them premultiplied would darken every
-/// edge.
-///
-/// This runs for every new tile on the UI thread, so it works a pixel at a
-/// time with a plain channel swap, and divides only the few partly covered
-/// pixels, through a lookup table.
+/// The tile's pixels as a GPU image. This runs for every new tile on the
+/// UI thread, so it does no pixel work: the renderer hands the pixels over
+/// as GPUI's sprite shader blends them (straight-alpha BGRA), converted and
+/// usually already copied on its drawing threads.
 fn upload(tile: &Tile) -> RenderImage {
-    let source = tile.image.premultiplied_rgba();
-    let table = unpremultiply_table();
-    let mut bytes = vec![0; source.len()];
-    for (out, pixel) in bytes
-        .as_chunks_mut::<4>()
-        .0
-        .iter_mut()
-        .zip(source.as_chunks::<4>().0)
-    {
-        let alpha = pixel[3];
-        *out = if alpha == u8::MAX || alpha == 0 {
-            [pixel[2], pixel[1], pixel[0], alpha]
-        } else {
-            let row = &table[usize::from(alpha) * 256..][..256];
-            [
-                row[usize::from(pixel[2])],
-                row[usize::from(pixel[1])],
-                row[usize::from(pixel[0])],
-                alpha,
-            ]
-        };
-    }
-    let buffer = ImageBuffer::from_raw(tile.image.width(), tile.image.height(), bytes)
+    let image = &tile.image;
+    let buffer = ImageBuffer::from_raw(image.width(), image.height(), image.to_bgra_vec())
         .unwrap_or_else(|| ImageBuffer::new(0, 0));
     RenderImage::new(vec![ImageFrame::new(buffer)])
-}
-
-/// `table[alpha * 256 + channel]` is the straight value of a premultiplied
-/// `channel` at `alpha`.
-fn unpremultiply_table() -> &'static [u8] {
-    static TABLE: OnceLock<Vec<u8>> = OnceLock::new();
-    TABLE.get_or_init(|| {
-        (0..256u32)
-            .flat_map(|alpha| {
-                (0..256u32).map(move |channel| match alpha {
-                    0 => 0,
-                    _ => ((channel * 255 + alpha / 2) / alpha).min(255) as u8,
-                })
-            })
-            .collect()
-    })
 }
 
 /// `color` (straight alpha) premultiplied.
