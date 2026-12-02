@@ -211,7 +211,7 @@ impl<V: 'static> StyleSlotControl<V> {
         };
         let slot = self.slot;
         let write = Write::steps(move |start, session, cx| {
-            let Some(first) = start.nodes().first() else {
+            let Some(first) = start.first() else {
                 return;
             };
             let created = session.run(
@@ -253,7 +253,6 @@ impl<V: 'static> StyleSlotControl<V> {
             // in an instance, a change made while the style was detached
             // elsewhere): offer to make the style match it.
             let drifted = selection
-                .nodes()
                 .first()
                 .is_some_and(|node| value_of(self.slot, node) != style.value);
             Some((id, style.name.clone(), style_swatch(&style.value), drifted))
@@ -410,7 +409,7 @@ fn value_of(slot: StyleSlot, node: &Node) -> StyleValue {
 /// (`style.update`); every layer using the style follows.
 fn update_from_selection(style: StyleId, slot: StyleSlot) -> Write {
     Write::steps(move |start, session, cx| {
-        let Some(first) = start.nodes().first() else {
+        let Some(first) = start.first() else {
             return;
         };
         let _ = session.run(

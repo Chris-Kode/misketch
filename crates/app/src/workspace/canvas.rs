@@ -205,7 +205,7 @@ impl CanvasView {
                 | SessionEvent::History
                 | SessionEvent::Comments
                 | SessionEvent::Mentioned { .. } => {}
-                SessionEvent::Host(_) | SessionEvent::Saved => return,
+                SessionEvent::Host(_) | SessionEvent::Saved | SessionEvent::GestureEnded => return,
             }
             cx.notify();
         });

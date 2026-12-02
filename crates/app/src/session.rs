@@ -40,6 +40,9 @@ pub enum SessionEvent {
     Pixels,
     /// The last save succeeded or failed; see [`Session::save_error`].
     Saved,
+    /// The person's gesture (a drag or a scrub) ended or was cancelled;
+    /// views that did less work during it catch up.
+    GestureEnded,
     /// The layer under the pointer in the layer list or on the canvas
     /// changed; see [`Session::hovered_layer`].
     Hovered,
@@ -70,6 +73,8 @@ pub struct Session {
     comments_unsaved: bool,
     save_error: Option<String>,
     hovered: Option<NodeId>,
+    /// Whether the person at this computer has a gesture open.
+    in_gesture: bool,
     _background: Vec<Task<()>>,
     _on_quit: Subscription,
 }
@@ -147,6 +152,7 @@ impl Session {
             canvas_wake,
             remote: RemoteEditor { calls },
             pending_save: None,
+            in_gesture: false,
             comments_unsaved: false,
             save_error: None,
             hovered: None,
@@ -263,22 +269,34 @@ impl Session {
         result
     }
 
+    /// Whether the person at this computer is in the middle of a gesture
+    /// (a drag or a scrub), between [`Session::begin_gesture`] and its end
+    /// or cancel. Views can do less work until it ends.
+    pub fn in_gesture(&self) -> bool {
+        self.in_gesture
+    }
+
     /// Starts a gesture: every command the person runs until
     /// [`Session::end_gesture`] becomes one history entry (a drag, a scrub).
     pub fn begin_gesture(&mut self) {
+        self.in_gesture = true;
         self.editor.begin_gesture(self.editor.you());
     }
 
     /// Ends the gesture, recording it as one history entry.
     pub fn end_gesture(&mut self, cx: &mut Context<Self>) {
+        self.in_gesture = false;
         self.editor.end_gesture(self.editor.you());
+        cx.emit(SessionEvent::GestureEnded);
         self.publish(cx);
     }
 
     /// Abandons the gesture and restores the file as it was when the gesture
     /// began (`Esc` during a drag).
     pub fn cancel_gesture(&mut self, cx: &mut Context<Self>) {
+        self.in_gesture = false;
         self.editor.cancel_gesture(self.editor.you());
+        cx.emit(SessionEvent::GestureEnded);
         self.publish(cx);
     }
 

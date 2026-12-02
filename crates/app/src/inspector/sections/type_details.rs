@@ -310,7 +310,6 @@ impl TypeDetails {
         self.trim.show(inspection, cx);
         let font = selection
             .nodes()
-            .iter()
             .find_map(|node| shown_styles(node, range).into_iter().next());
         let (features, axes) = match &font {
             Some(font) => (
@@ -382,7 +381,6 @@ impl TypeDetails {
         self.show_link = range.is_some()
             || selection
                 .nodes()
-                .iter()
                 .any(|node| node.text.spans.iter().any(|span| span.link.is_some()));
         cx.notify();
     }
@@ -390,7 +388,7 @@ impl TypeDetails {
     fn change_level(&self, delta: i32, cx: &mut App) {
         let range = self.edits.text_range();
         let write = Write::steps(move |start, session, cx| {
-            for node in start.nodes().iter().filter(|node| is_text(node)) {
+            for node in start.nodes().filter(|node| is_text(node)) {
                 let (range, _) = shown_range(node, range);
                 let _ = session.run(
                     TextChangeListLevel {
@@ -409,15 +407,12 @@ impl TypeDetails {
 
 /// The list level the shown paragraphs agree on, counted from 1.
 fn list_level(selection: &Selection, range: Option<TextRange>) -> Option<u32> {
-    let levels =
-        selection
-            .nodes()
-            .iter()
-            .filter(|node| is_text(node))
-            .map(|node| match shown_range(node, range).1.list {
-                Mixed::Same(Some(list)) => Some(list.level + 1),
-                _ => None,
-            });
+    let levels = selection.nodes().filter(|node| is_text(node)).map(|node| {
+        match shown_range(node, range).1.list {
+            Mixed::Same(Some(list)) => Some(list.level + 1),
+            _ => None,
+        }
+    });
     Shared::of(levels)?.same().copied().flatten()
 }
 

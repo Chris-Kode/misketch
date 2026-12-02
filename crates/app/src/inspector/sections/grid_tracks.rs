@@ -53,7 +53,7 @@ impl Axis {
     /// Changes each selected grid's tracks on this axis.
     fn change(self, change: impl Fn(&mut Vec<Track>) + 'static) -> Write {
         Write::steps(move |start, session, cx| {
-            for node in start.nodes().iter().filter(|node| is_grid(node)) {
+            for node in start.nodes().filter(|node| is_grid(node)) {
                 let mut tracks = self.tracks(node).to_vec();
                 change(&mut tracks);
                 self.set(node, tracks).apply(start, session, cx);

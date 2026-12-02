@@ -1061,7 +1061,7 @@ impl Section for InteractionsSection {
         cx: &mut Context<Self>,
     ) -> bool {
         let selection = &inspection.selection;
-        let Some(first) = selection.nodes().first() else {
+        let Some(first) = selection.first() else {
             self.listed = Listed::Hidden;
             self.open = None;
             return false;
@@ -1079,7 +1079,7 @@ impl Section for InteractionsSection {
             Some(Shared::Same(count)) => Listed::Rows(
                 (0..count)
                     .map(|index| {
-                        let summary = Shared::of(selection.nodes().iter().map(|node| {
+                        let summary = Shared::of(selection.nodes().map(|node| {
                             let interaction = &node.interactions[index];
                             format!(
                                 "{} → {}",
@@ -1112,7 +1112,7 @@ impl Section for InteractionsSection {
         }
         // A connection chosen on the canvas opens its interaction.
         if let Some((layer, index)) = self.edits.take_interaction_request()
-            && selection.nodes().len() == 1
+            && selection.len() == 1
             && first.id() == layer
             && index < count
         {

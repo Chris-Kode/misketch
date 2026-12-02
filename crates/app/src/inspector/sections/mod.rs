@@ -59,7 +59,7 @@ pub fn design(edits: &Edits, window: &mut Window, cx: &mut App) -> Vec<SectionSl
         SectionSlot::new::<alignment::AlignmentSection>(edits, window, cx),
         SectionSlot::new::<components::ComponentsSection>(edits, window, cx),
         SectionSlot::new::<component_properties::ComponentPropertiesSection>(edits, window, cx),
-        SectionSlot::new::<transform::TransformSection>(edits, window, cx),
+        SectionSlot::new::<transform::TransformSection>(edits, window, cx).live(),
         SectionSlot::new::<constraints::ConstraintsSection>(edits, window, cx),
         SectionSlot::new::<auto_layout::AutoLayoutSection>(edits, window, cx),
         SectionSlot::new::<layer::LayerSection>(edits, window, cx),

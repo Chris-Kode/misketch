@@ -143,7 +143,6 @@ pub(super) fn shown_across<T: PartialEq>(
     Shared::of(
         selection
             .nodes()
-            .iter()
             .flat_map(|node| shown_styles(node, range))
             .map(|style| read(&style)),
     )
@@ -566,7 +565,7 @@ impl Section for TextSection {
         self.vertical_align.show(inspection, cx);
         self.auto_resize.show(inspection, cx);
         self.decoration.show(inspection, cx);
-        let small_caps = selection.nodes().iter().any(|node| {
+        let small_caps = selection.nodes().any(|node| {
             shown_styles(node, range).iter().any(|style| {
                 fonts::has_small_caps(&style.font_family, style.font_weight, style.italic)
             })

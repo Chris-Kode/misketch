@@ -117,7 +117,7 @@ impl<T: Clone + PartialEq + 'static> Property<T> {
         let varies = self
             .varies
             .as_ref()
-            .is_some_and(|varies| selection.nodes().iter().any(|node| varies(node)));
+            .is_some_and(|varies| selection.nodes().any(|node| varies(node)));
         Some(if varies { Shared::Mixed } else { value })
     }
 

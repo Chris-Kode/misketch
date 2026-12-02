@@ -76,6 +76,19 @@ pub trait Section: Render + Sized + 'static {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool;
+
+    /// Brings up to date only what visibly follows a canvas drag, for
+    /// sections kept current during drags ([`SectionSlot::live`]); the
+    /// full [`Section::show`] follows when the drag ends. Defaults to
+    /// `show`.
+    fn show_live(
+        &mut self,
+        inspection: &Inspection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.show(inspection, window, cx)
+    }
 }
 
 type ShowSection = dyn Fn(&Inspection, &mut Window, &mut App) -> bool;
@@ -84,20 +97,42 @@ type ShowSection = dyn Fn(&Inspection, &mut Window, &mut App) -> bool;
 pub struct SectionSlot {
     view: AnyView,
     show: Box<ShowSection>,
+    show_live: Box<ShowSection>,
     visible: bool,
+    live: bool,
 }
 
 impl SectionSlot {
     /// Builds the section `S`.
     pub fn new<S: Section>(edits: &Edits, window: &mut Window, cx: &mut App) -> Self {
         let section: Entity<S> = cx.new(|cx| S::new(edits, window, cx));
-        let target = section.clone();
+        let (target, live_target) = (section.clone(), section.clone());
         Self {
             view: section.into(),
             show: Box::new(move |inspection, window, cx| {
                 target.update(cx, |section, cx| section.show(inspection, window, cx))
             }),
+            show_live: Box::new(move |inspection, window, cx| {
+                live_target.update(cx, |section, cx| section.show_live(inspection, window, cx))
+            }),
             visible: false,
+            live: false,
+        }
+    }
+
+    /// Keeps the section current during canvas drags, when the panel
+    /// updates only such sections (their numbers visibly follow the drag)
+    /// and catches the others up when the drag ends.
+    pub fn live(mut self) -> Self {
+        self.live = true;
+        self
+    }
+
+    /// Refreshes during a canvas drag: live sections bring up to date
+    /// what follows the drag; the others wait for the drag to end.
+    pub fn show_during_drag(&mut self, inspection: &Inspection, window: &mut Window, cx: &mut App) {
+        if self.live {
+            self.visible = (self.show_live)(inspection, window, cx);
         }
     }
 
