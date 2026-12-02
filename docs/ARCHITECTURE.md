@@ -79,6 +79,7 @@ The parity rules in DESIGN.md §2 are implemented here, not in the UI.
 - A CPU rasterizer (tiny-skia) draws documents. It is the single source of pixels for the canvas, exports, thumbnails and the agent's screenshots, so what the agent sees is exactly what the person sees and what gets exported.
 - For the interactive canvas, `render` produces cached raster tiles on background threads for the current viewport; the app paints those tiles and draws overlays (selection, handles, guides, cursors, name tags) with GPUI primitives on top. Panning reuses tiles; zooming shows scaled tiles immediately and sharpens when new tiles arrive. The UI thread never waits for rasterization.
 - `render` invalidates from `Change::touched()`; callers never manage caches.
+- A layer with effects is drawn on a temporary image that extends past the tile by the effects' reach on screen. Zoomed far in that reach is thousands of pixels, so an effect that reaches more than 896 device pixels is not drawn at that zoom (a soft shadow of blur 24 disappears above roughly 1,000% on a 2x display). Drawing such effects at reduced resolution is in progress.
 
 ### Measured frame cost
 
