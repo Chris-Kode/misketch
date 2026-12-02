@@ -19,6 +19,7 @@ mod inspector;
 mod layers;
 mod libraries;
 mod library_dialog;
+mod tab_strip;
 mod thread;
 mod top_bar;
 mod transfer;
@@ -228,6 +229,10 @@ impl Workspace {
         })
         .detach();
         cx.observe(&libraries, |_, _, cx| cx.notify()).detach();
+        // The tab strip follows the window's tab group (macOS), which
+        // changes as windows are tabbed, closed or brought forward.
+        cx.observe_global_in::<gpui::SystemWindowTabController>(window, |_, _, cx| cx.notify())
+            .detach();
         let assets = cx.new(|cx| AssetsPanel::new(session.clone(), libraries.clone(), window, cx));
         let history = cx.new(|cx| HistoryPanel::new(session.clone(), window, cx));
         let inspector = cx.new(|cx| InspectorPanel::new(session.clone(), window, cx));
@@ -1164,6 +1169,7 @@ impl Render for Workspace {
             .text_color(colors.text)
             .docked(Theme::of(cx))
             .child(self.render_top_bar(window, cx))
+            .children(self.render_tab_strip(window, cx))
             .child(body)
             .children(self.command_bar.as_ref().map(|(bar, _)| {
                 let bar = bar.clone();

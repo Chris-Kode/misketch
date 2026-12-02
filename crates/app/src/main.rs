@@ -34,6 +34,7 @@ mod theme;
 mod toolbar;
 mod updates;
 mod window_state;
+mod window_tabs;
 mod workspace;
 
 use gpui::App;
