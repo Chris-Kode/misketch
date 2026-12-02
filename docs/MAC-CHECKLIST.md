@@ -33,6 +33,8 @@ The first launch of an unsigned build: right-click the app and choose Open, or a
 
 - [ ] Pinch zooms around the pointer at a comfortable rate; two-finger scroll pans; ⌘-scroll zooms.
 - [ ] Cursors change as expected: resize arrows on handles (turned with the layer), crosshair for drawing, I-beam in text, open and closed hand.
+- [ ] In vector edit mode (double-click a rectangle), P draws from an existing point and connects to another, B fills and empties regions with the hovered one highlighted, and V, P, B switch tools without leaving the mode.
+- [ ] Delete with a segment selected in vector edit mode removes only that segment; ⌘Z steps back through each point, connection and fill to the original rectangle.
 - [ ] Dragging and resizing feel instant on a Retina display, including in a file with thousands of layers.
 - [ ] PNG, JPEG and SVG files dragged from Finder land at the pointer; an unsupported file shows a message.
 - [ ] A component dragged from the Assets panel lands inside the frame under the pointer.

@@ -938,6 +938,25 @@ impl CanvasView {
                 _ => {}
             }
         }
+        // In vector edit mode, the move, pen and paint bucket tools are the
+        // mode's own.
+        if let Some(vector) = &mut self.vector {
+            let tool = match id {
+                "tool.move" => Some(tools::EditTool::Move),
+                "tool.pen" => Some(tools::EditTool::Pen),
+                "tool.paint_bucket" => Some(tools::EditTool::PaintBucket),
+                _ => None,
+            };
+            if let Some(tool) = tool {
+                vector.set_tool(tool);
+                cx.notify();
+                return;
+            }
+        }
+        // The paint bucket only works in vector edit mode.
+        if id == "tool.paint_bucket" {
+            return;
+        }
         // Keys bound to commands that mean something else to the tool in
         // use (enter finishes a pen path, delete removes vector points).
         let key = match id {

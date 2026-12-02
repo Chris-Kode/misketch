@@ -37,7 +37,7 @@ pub use self::move_tool::{MoveTool, layer_quad, number};
 pub use self::pen::PenTool;
 pub use self::pencil::PencilTool;
 pub use self::text::{TextEditing, TextTool, is_text};
-pub use self::vector_edit::VectorEditing;
+pub use self::vector_edit::{EditTool, VectorEditing};
 use super::comments::CommentTarget;
 use super::overlay::Overlay;
 use super::viewport::{Projection, View};

@@ -374,6 +374,8 @@ pub mod metrics {
     /// The connection handle's diameter; it sits this far right of the
     /// layer's edge.
     pub const CONNECTION_HANDLE: Pixels = SPACE_3;
+    /// A selected segment in vector edit mode.
+    pub const SEGMENT_SELECTED: Pixels = px(2.);
     /// The play icon in a flow starting point's tag.
     pub const FLOW_ICON: Pixels = SPACE_3;
     /// The border that frames the viewport in follow mode.
