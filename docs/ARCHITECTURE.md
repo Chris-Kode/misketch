@@ -80,6 +80,19 @@ The parity rules in DESIGN.md §2 are implemented here, not in the UI.
 - For the interactive canvas, `render` produces cached raster tiles on background threads for the current viewport; the app paints those tiles and draws overlays (selection, handles, guides, cursors, name tags) with GPUI primitives on top. Panning reuses tiles; zooming shows scaled tiles immediately and sharpens when new tiles arrive. The UI thread never waits for rasterization.
 - `render` invalidates from `Change::touched()`; callers never manage caches.
 
+### Measured frame cost
+
+The canvas draws on tile threads; the UI thread only places finished tiles and overlays, at most 8 new tiles a frame. With `MISKETCH_CANVAS_STATS=1` the client prints the UI-thread cost of each canvas frame and of the tool's input work. On a release build, on a four-core Linux machine under a virtual display at 1440×900, with a page of 5,000 layers:
+
+| Action | Average per frame | Worst frame |
+|---|---|---|
+| Pan | 0.2–0.3 ms | 0.7 ms |
+| Zoom (30 wheel steps in and out) | 0.3–0.8 ms | 3.5 ms |
+| Drag one layer | 0.2–0.6 ms paint, under 0.1 ms input | 2.4 ms |
+| Drag 1,600 layers | 0.9 ms paint, 0.1–0.6 ms input | 13 ms (one frame) |
+
+A frame at 120 Hz has 8.3 ms. These numbers have not been taken on a Mac; the rasterizer is the same CPU code there.
+
 ## The agent (`agent`)
 
 - The agent is the Claude Code CLI installed on the machine, run as a subprocess in the project folder with streaming JSON I/O. It uses the person's own Claude Code login and configuration.

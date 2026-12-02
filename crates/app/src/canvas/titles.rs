@@ -3,6 +3,8 @@
 //! status ("Ready for dev", "Completed") when it has one. A click on a title
 //! selects the frame; a double-click renames it in place.
 
+use std::collections::HashMap;
+
 use gpui::{App, Bounds, Pixels, Point as ScreenPoint, SharedString, Window, point, size};
 use misketch_core::geometry::Point;
 use misketch_core::{DevStatus, Document, NodeId, NodeKind};
@@ -12,11 +14,24 @@ use super::picking::Picker;
 use super::viewport::Projection;
 use crate::theme::{TypeStyle, metrics};
 
+/// Frames narrower than this on screen show no title (DESIGN.md §8).
+const MIN_TITLED_WIDTH: Pixels = metrics::SPACE_6;
+
 /// The titles painted in the last frame, for hit testing.
 #[derive(Default)]
 pub struct FrameTitles {
     painted: Vec<(NodeId, Bounds<Pixels>)>,
     cache: Option<Cache>,
+    /// Each titled frame's laid-out name, kept until the name or the
+    /// theme's text color changes: a zoomed-out page shows hundreds.
+    lines: HashMap<NodeId, TitleLine>,
+}
+
+/// A frame's name as laid out for painting.
+struct TitleLine {
+    name: String,
+    color: gpui::Hsla,
+    line: gpui::ShapedLine,
 }
 
 /// The titled frames of a page, kept while the child lists they came from
@@ -102,7 +117,9 @@ impl FrameTitles {
             .as_ref()
             .is_some_and(|cache| cache.is_current(document, page))
         {
-            self.cache = Some(Cache::build(document, page, &picker));
+            let cache = Cache::build(document, page, &picker);
+            self.lines.retain(|frame, _| cache.frames.contains(frame));
+            self.cache = Some(cache);
         }
         let frames = self
             .cache
@@ -123,14 +140,31 @@ impl FrameTitles {
             };
             let corner = projection.to_window(Point::new(bounds.x0, bounds.y0));
             let width = projection.rect_to_window(bounds).size.width;
+            if width < MIN_TITLED_WIDTH {
+                continue;
+            }
             let origin = point(corner.x, corner.y - font.line_height - metrics::SPACE_1);
             let rect = Bounds::new(origin, size(width, font.line_height));
             self.painted.push((frame, rect));
             if hidden.contains(&frame) {
                 continue;
             }
-            let name: SharedString = node.name.clone().into();
-            let title = painter.frame_title(&name, origin, width, window, cx);
+            let current = self
+                .lines
+                .get(&frame)
+                .is_some_and(|title| title.name == node.name && title.color == colors.text_2);
+            if !current {
+                let name: SharedString = node.name.clone().into();
+                let title = TitleLine {
+                    name: node.name.clone(),
+                    color: colors.text_2,
+                    line: painter.title_line(&name, window),
+                };
+                self.lines.insert(frame, title);
+            }
+            let line = &self.lines[&frame].line;
+            painter.frame_title(line, origin, width, window, cx);
+            let title = line.width;
             let status = match node.dev_status {
                 DevStatus::None => None,
                 DevStatus::ReadyForDev => Some(("Ready for dev", colors.success)),

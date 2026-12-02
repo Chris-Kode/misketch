@@ -390,25 +390,27 @@ impl<'a> Painter<'a> {
         );
     }
 
-    /// A frame title (DESIGN.md §8: `--type-ui` in `--text-2`) with its
-    /// top-left at a window position, clipped to `width`. Returns the
-    /// title's own width.
+    /// The laid-out line of a frame title (DESIGN.md §8): `--type-ui` in
+    /// `--text-2`. Lay a title out once and paint it every frame.
+    pub fn title_line(&self, text: &SharedString, window: &mut Window) -> gpui::ShapedLine {
+        shape(text, TypeStyle::Ui, self.colors.text_2, window)
+    }
+
+    /// Paints a frame title with its top-left at `origin`, cut off at
+    /// `width` (the frame's width on screen).
     pub fn frame_title(
         &self,
-        text: &SharedString,
+        line: &gpui::ShapedLine,
         origin: gpui::Point<Pixels>,
         width: Pixels,
         window: &mut Window,
         cx: &mut App,
-    ) -> Pixels {
-        let style = TypeStyle::Ui;
-        let line = shape(text, style, self.colors.text_2, window);
-        let font = style.font();
-        let clip = Bounds::new(origin, size(width, font.line_height));
+    ) {
+        let line_height = TypeStyle::Ui.font().line_height;
+        let clip = Bounds::new(origin, size(width, line_height));
         window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
-            let _ = line.paint(origin, font.line_height, TextAlign::Left, None, window, cx);
+            let _ = line.paint(origin, line_height, TextAlign::Left, None, window, cx);
         });
-        line.width
     }
 
     /// A Dev Mode status badge (DESIGN.md §8) with its left edge at
