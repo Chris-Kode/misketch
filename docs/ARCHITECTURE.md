@@ -91,6 +91,8 @@ The canvas draws on tile threads; the UI thread only places finished tiles and o
 | Drag one layer | 0.2–0.6 ms paint, under 0.1 ms input | 2.4 ms |
 | Drag 1,600 layers | 0.9 ms paint, 0.1–0.6 ms input | 13 ms (one frame) |
 
+A second file, 300 cards with shadows, gradients, text and auto layout (2,400 layers), measured the same way: pan 0.4 ms average (1.8 ms worst), zoom 0.5–1.4 ms (8.7 ms worst, once, when titles first appear), dragging one card 1.2 ms paint (2.5 ms worst), dragging dozens of cards 1.5–5 ms of input work per frame.
+
 A frame at 120 Hz has 8.3 ms. These numbers have not been taken on a Mac; the rasterizer is the same CPU code there.
 
 ## The agent (`agent`)

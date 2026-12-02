@@ -15,7 +15,7 @@ use super::viewport::Projection;
 use crate::theme::{TypeStyle, metrics};
 
 /// Frames narrower than this on screen show no title (DESIGN.md §8).
-const MIN_TITLED_WIDTH: Pixels = metrics::SPACE_6;
+const MIN_TITLED_WIDTH: Pixels = metrics::FRAME_TITLE_MIN;
 
 /// The titles painted in the last frame, for hit testing.
 #[derive(Default)]

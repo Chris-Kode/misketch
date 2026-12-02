@@ -354,6 +354,9 @@ pub mod metrics {
     /// Shape knobs (corner radius, arc, points) show only on shapes at least
     /// this large on screen, so they never crowd the resize handles.
     pub const SHAPE_KNOBS_MIN: Pixels = px(64.);
+    /// Frames narrower than this on screen show no title, so a zoomed-out
+    /// page is not covered in names.
+    pub const FRAME_TITLE_MIN: Pixels = px(64.);
     /// How far inside the shape a knob sits: a corner-radius knob at radius
     /// 0 from its corner, the point-count knob from the top point.
     pub const KNOB_INSET: Pixels = SPACE_3;
