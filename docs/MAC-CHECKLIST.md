@@ -42,7 +42,8 @@ The first launch of an unsigned build: right-click the app and choose Open, or a
 
 ## Panels and dialogs
 
-- [ ] File › Import…, Place image…, Export… › Choose…, New project, Open project and "Choose image" for a fill all open the system panel, and the chosen path is used.
+- [ ] File › Import…, Place image…, Export… › Choose…, Open project and "Choose image" for a fill all open the system panel, and the chosen path is used.
+- [ ] New project opens the save panel starting in Documents with the name "Untitled": type a name, pick a place, and the project folder is created there and opens. Cancelling does nothing.
 - [ ] Export writes the `@2x` suffix, numbers repeated names, and names the folder in its message.
 - [ ] The font picker shows each family in its own typeface.
 - [ ] From the comments list, a comment on another page opens its thread at the pin after the jump.

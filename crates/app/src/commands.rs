@@ -516,8 +516,8 @@ pub fn run_app_command(id: &str, cx: &mut App) {
         "app.hide" => cx.hide(),
         "app.hide_others" => cx.hide_other_apps(),
         "app.show_all" => cx.unhide_other_apps(),
-        "project.new" => prompt_for_project("Create", open_window, cx),
-        "project.open" => prompt_for_project("Open", open_window, cx),
+        "project.new" => prompt_for_new_project(open_window, cx),
+        "project.open" => prompt_for_project(open_window, cx),
         _ => {}
     }
 }
@@ -529,31 +529,63 @@ pub fn open_window(folder: PathBuf, cx: &mut App) {
     }
 }
 
-/// Asks for a project folder with the system's folder panel and hands it to
-/// `open`. A new project is a folder the person creates or picks in the same
-/// panel, so both use it; `button` labels the panel's confirm button. Where
-/// the platform has no folder panel (a bare Linux session used only for
-/// verification), `open` receives `~/misketch/Untitled`.
-pub fn prompt_for_project(
-    button: &'static str,
-    open: impl FnOnce(PathBuf, &mut App) + 'static,
-    cx: &mut App,
-) {
-    let paths = cx.prompt_for_paths(PathPromptOptions {
-        files: false,
-        directories: true,
-        multiple: false,
-        prompt: Some(button.into()),
-    });
+/// Asks where a new project goes with the system's save panel and hands
+/// the folder to `open`, which creates it: the person names the project and
+/// picks the place in one step. Where the platform has no panel (a bare
+/// Linux session used only for verification), `open` receives
+/// `~/misketch/Untitled`.
+pub fn prompt_for_new_project(open: impl FnOnce(PathBuf, &mut App) + 'static, cx: &mut App) {
+    let chosen = cx.prompt_for_new_path(&new_project_home(), Some("Untitled"));
     cx.spawn(async move |cx| {
-        let folder = match paths.await {
-            Ok(Ok(Some(mut paths))) if !paths.is_empty() => paths.swap_remove(0),
-            Ok(Ok(_)) => return,
-            Ok(Err(_)) | Err(_) => fallback_folder(),
+        let Some(folder) = chosen_or_fallback(chosen.await) else {
+            return;
         };
         cx.update(|cx| open(folder, cx));
     })
     .detach();
+}
+
+/// Asks for an existing project folder with the system's folder panel and
+/// hands it to `open`. Without a panel it falls back as
+/// [`prompt_for_new_project`] does.
+pub fn prompt_for_project(open: impl FnOnce(PathBuf, &mut App) + 'static, cx: &mut App) {
+    let chosen = cx.prompt_for_paths(PathPromptOptions {
+        files: false,
+        directories: true,
+        multiple: false,
+        prompt: Some("Open".into()),
+    });
+    cx.spawn(async move |cx| {
+        let first = chosen
+            .await
+            .map(|paths| paths.map(|paths| paths.and_then(|paths| paths.into_iter().next())));
+        let Some(folder) = chosen_or_fallback(first) else {
+            return;
+        };
+        cx.update(|cx| open(folder, cx));
+    })
+    .detach();
+}
+
+/// The folder a panel answered with: `None` when the person cancelled, the
+/// fallback folder when the platform could not show a panel.
+fn chosen_or_fallback<Closed>(
+    answer: Result<gpui::Result<Option<PathBuf>>, Closed>,
+) -> Option<PathBuf> {
+    match answer {
+        Ok(Ok(chosen)) => chosen,
+        Ok(Err(_)) | Err(_) => Some(fallback_folder()),
+    }
+}
+
+/// Where the save panel for a new project starts: Documents, or the home
+/// folder when there is none.
+fn new_project_home() -> PathBuf {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default();
+    let documents = home.join("Documents");
+    if documents.is_dir() { documents } else { home }
 }
 
 fn fallback_folder() -> PathBuf {

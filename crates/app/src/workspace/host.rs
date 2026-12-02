@@ -37,10 +37,10 @@ impl Workspace {
                 cx.defer(move |cx| commands::open_window(path, cx));
             }
             HostAction::NewProject { path: None } => {
-                cx.defer(|cx| commands::prompt_for_project("Create", commands::open_window, cx));
+                cx.defer(|cx| commands::prompt_for_new_project(commands::open_window, cx));
             }
             HostAction::OpenProject { path: None } => {
-                cx.defer(|cx| commands::prompt_for_project("Open", commands::open_window, cx));
+                cx.defer(|cx| commands::prompt_for_project(commands::open_window, cx));
             }
             HostAction::WriteFiles { folder, files } => self.write_files(folder.clone(), files, cx),
             HostAction::PlaceImage => self.place_image(cx),

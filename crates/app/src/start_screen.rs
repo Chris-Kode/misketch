@@ -76,8 +76,8 @@ impl StartScreen {
         };
         match choice {
             StartChoice::Recent(folder) => open(folder.clone(), cx),
-            StartChoice::New => commands::prompt_for_project("Create", open, cx),
-            StartChoice::Open => commands::prompt_for_project("Open", open, cx),
+            StartChoice::New => commands::prompt_for_new_project(open, cx),
+            StartChoice::Open => commands::prompt_for_project(open, cx),
         }
     }
 
