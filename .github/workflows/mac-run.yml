@@ -134,6 +134,22 @@ jobs:
               key(6, .maskCommand) // cmd-z
           case "escape":
               key(53, [])
+          case "text-tool":
+              key(17, []) // t
+          case "new-project":
+              key(45, .maskCommand) // cmd-n
+          case "present":
+              key(36, [.maskCommand, .maskAlternate]) // alt-cmd-return
+          case "type":
+              // Types the remaining arguments as text, a character at a time.
+              for character in arguments.dropFirst(2).joined(separator: " ").utf16 {
+                  for down in [true, false] {
+                      let event = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: down)
+                      var unit = character
+                      event?.keyboardSetUnicodeString(stringLength: 1, unicodeString: &unit)
+                      post(event)
+                  }
+              }
           default:
               print("unknown command")
           }
@@ -141,7 +157,8 @@ jobs:
           swiftc -O "$RUNNER_TEMP/input.swift" -o "$RUNNER_TEMP/input"
       - name: Start the client on a new project
         run: |
-          MISKETCH_CANVAS_STATS=1 "$APP/Contents/MacOS/misketch" "$PROJECT" > "$OUT/client.log" 2>&1 &
+          # Appending, so the step marks written below land between the client's lines.
+          MISKETCH_CANVAS_STATS=1 "$APP/Contents/MacOS/misketch" "$PROJECT" >> "$OUT/client.log" 2>&1 &
           echo "CLIENT_PID=$!" >> "$GITHUB_ENV"
           for _ in $(seq 1 30); do
             [[ -f "$PROJECT/.misketch/mcp-endpoint.json" ]] && break
@@ -206,6 +223,14 @@ jobs:
                                            "arguments": {"layers": [card(i) for i in range(start, start + 25)]}})["result"]
               if result.get("isError"):
                   raise SystemExit(result["content"][0]["text"])
+          # Two connected cards and a flow, so Present has something to play.
+          tree = json.loads(call("tools/call", {"name": "layer_tree", "arguments": {"depth": 1}})["result"]["content"][0]["text"])
+          first, second = tree["children"][0]["id"], tree["children"][1]["id"]
+          result = call("tools/call", {"name": "run_commands", "arguments": {"commands": [
+              {"command": "prototype.connect", "arguments": {"source": first, "destination": second}},
+              {"command": "flow.add", "arguments": {"start": first}},
+          ]}})["result"]
+          print(result["content"][0]["text"][:300])
           summary = call("tools/call", {"name": "document_summary", "arguments": {}})["result"]["content"][0]["text"]
           print(summary[:300])
           PY
@@ -223,11 +248,22 @@ jobs:
           "$input" zoom 12 30; mark 05-zoomed-in
           "$input" zoom -12 30; mark 06-zoomed-out
           "$input" fit; sleep 1
+          # One card, by its middle.
           "$input" drag "$cx" "$cy" 160 100 120; mark 07-drag-one
           "$input" undo; "$input" escape
-          "$input" drag $((x + 300)) $((y + 140)) $((width / 3)) $((height / 3)) 40; mark 08-marquee
-          "$input" drag $((x + 300 + width / 6)) $((y + 140 + height / 6)) 160 100 160; mark 09-drag-many
-          "$input" undo; mark 10-undone
+          # Many cards: a marquee from the empty canvas left of them, then a
+          # drag that ends on the empty canvas below them.
+          "$input" drag $((x + 262)) $((y + 135)) 260 260 40; mark 08-marquee
+          "$input" drag $((x + 400)) $((y + 280)) -40 340 160; mark 09-drag-many
+          "$input" undo; "$input" escape; mark 10-undone
+          # Typing into a new text layer, on the empty canvas left of the cards.
+          "$input" text-tool; "$input" click $((x + 262)) $((y + 600))
+          "$input" type "Typed on a Mac"; "$input" escape; mark 11-typed-text
+          # The presentation window, then the save panel of New project.
+          "$input" present; sleep 2; mark 12-presentation
+          "$input" escape; sleep 1
+          "$input" new-project; sleep 2; mark 13-new-project-panel
+          "$input" escape
       - name: Stop the client and show what it logged
         if: always()
         run: |
