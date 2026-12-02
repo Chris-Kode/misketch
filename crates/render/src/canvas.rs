@@ -28,7 +28,7 @@ const FALLBACK_LEVELS: usize = 4;
 /// Tiles a frame brings in that the client did not show the frame before
 /// (redrawn tiles replacing shown ones aside): each costs the client an
 /// upload on its UI thread.
-const NEW_TILES_PER_FRAME: usize = 8;
+const NEW_TILES_PER_FRAME: usize = 4;
 /// Frames a tile's spare upload copy is kept for if the client does not
 /// take it.
 const SPARE_FRAMES: u64 = 30;
@@ -518,7 +518,8 @@ impl State {
         // Gaps first: parts nothing the client has can cover get the
         // budget before parts that only get sharper.
         let mut areas = visible.clone();
-        areas.sort_by_key(|area| {
+        // Cached: the key looks tiles up at every fallback level.
+        areas.sort_by_cached_key(|area| {
             levels.iter().any(|level| {
                 area.covering(*level).iter().all(|key| {
                     self.tiles

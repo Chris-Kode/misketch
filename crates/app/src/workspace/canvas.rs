@@ -1272,7 +1272,7 @@ impl CanvasView {
             let session = self.session.read(cx);
             let editor = session.editor();
             let document = editor.document().clone();
-            let mut overlay = self.overlay(&projection, cx);
+            let mut overlay = self.overlay(&projection, started, cx);
             self.stats.step("overlay", started.elapsed());
             if self.prototype_mode {
                 let selection = editor
@@ -1368,7 +1368,7 @@ impl CanvasView {
         self.stats.record(started.elapsed(), self.tiles.len());
     }
 
-    fn overlay(&self, projection: &Projection, cx: &App) -> Overlay {
+    fn overlay(&mut self, projection: &Projection, started: Instant, cx: &App) -> Overlay {
         let editor = self.session.read(cx).editor();
         let document = editor.document();
         let view = ToolView {
@@ -1407,7 +1407,9 @@ impl CanvasView {
                 bounds.center().y,
             ));
         }
+        self.stats.step("selection", started.elapsed());
         self.current_tool().overlay(&mut overlay, &view);
+        self.stats.step("tool marks", started.elapsed());
         if self.eyedropper.is_some()
             && let Some(pointer) = view.pointer
         {

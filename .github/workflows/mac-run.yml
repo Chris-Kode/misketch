@@ -379,6 +379,12 @@ jobs:
           "$input" return; sleep 2; mark 17-tabs
           "$input" windows | tee "$OUT/windows-after-merge.txt"
           "$input" next-tab; sleep 1; mark 18-next-tab
+          # The tab strip is the 28-point row under the 40-point top bar; two
+          # tabs share the window's width. Click the second, then close it.
+          "$input" click $((x + width * 3 / 4)) $((y + 54)); sleep 1; mark 18b-clicked-second-tab
+          "$input" move $((x + width / 2 + 16)) $((y + 54)); sleep 1
+          "$input" click $((x + width / 2 + 16)) $((y + 54)); sleep 2; mark 18c-closed-second-tab
+          "$input" windows | tee "$OUT/windows-after-close.txt"
           ls -la "$HOME/Documents" > "$OUT/documents.txt" 2>&1 || true
       - name: Update itself from a local release server
         run: |
