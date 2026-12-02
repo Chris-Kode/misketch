@@ -29,8 +29,8 @@ const FALLBACK_LEVELS: usize = 4;
 /// (redrawn tiles replacing shown ones aside): each costs the client an
 /// upload on its UI thread.
 const NEW_TILES_PER_FRAME: usize = 4;
-/// Frames a tile's spare upload copy is kept for if the client does not
-/// take it.
+/// Frames a tile's spare upload copy is kept for once the tile is no
+/// longer in or next to the view, if the client does not take it.
 const SPARE_FRAMES: u64 = 30;
 
 /// What the canvas shows this frame.
@@ -51,14 +51,6 @@ pub struct Viewport {
 }
 
 impl Viewport {
-    /// Whether the viewport shows part of `area` (page coordinates) of
-    /// `page`.
-    fn shows(&self, page: NodeId, area: Rect) -> bool {
-        let scale = self.device_scale();
-        let size = Vec2::new(f64::from(self.width), f64::from(self.height)) / scale;
-        page == self.page && overlaps(Rect::from_origin_size(self.origin, size.to_size()), area)
-    }
-
     /// Device pixels per page pixel.
     fn device_scale(&self) -> f64 {
         let scale = self.zoom * self.scale_factor;
@@ -156,6 +148,9 @@ impl Canvas {
                 loading: Some(Vec::new()),
                 warm: Vec::new(),
                 spares: Vec::new(),
+                unspared: Vec::new(),
+                sparing: HashSet::new(),
+                discarded: Discarded::default(),
                 shutdown: false,
             }),
             work: Condvar::new(),
@@ -227,10 +222,9 @@ impl Canvas {
         state.clock += 1;
         let composed = state.compose(viewport);
         state.plan();
-        let released = state.release_spares();
+        state.release_spares();
         state.evict();
         drop(state);
-        drop(released);
         self.shared.work.notify_all();
         if composed.held_back {
             // The held tiles are ready: ask for the next frame now.
@@ -377,6 +371,13 @@ struct State {
     warm: Vec<TileKey>,
     /// Tiles whose images hold a spare upload copy.
     spares: Vec<TileKey>,
+    /// Cached tiles in or next to the view that the client would have to
+    /// copy to show: their spare copies are made when no tile is waiting
+    /// to be drawn.
+    unspared: Vec<TileKey>,
+    /// Tiles whose spare copy is being made.
+    sparing: HashSet<TileKey>,
+    discarded: Discarded,
     shutdown: bool,
 }
 
@@ -612,6 +613,7 @@ impl State {
     /// first. Work no longer needed is dropped.
     fn plan(&mut self) {
         self.queue.clear();
+        self.unspared.clear();
         if self.loading.is_some() {
             return;
         }
@@ -634,11 +636,22 @@ impl State {
         wanted.extend(visible.iter().copied());
         wanted.extend(around);
         let mut queued = HashSet::new();
+        let clock = self.clock;
         for key in wanted {
-            if needs(self, &key) && queued.insert(key) {
-                self.queue.push_back(key);
+            if needs(self, &key) {
+                if queued.insert(key) {
+                    self.queue.push_back(key);
+                }
+            } else if self.tiles.get(&key).is_some_and(|tile| {
+                tile.spare.is_none() && !tile.uploaded(clock) && !self.sparing.contains(&key)
+            }) {
+                // A tile panned out of view and back, or one that waited
+                // long next to it: the copy is made here, not by the client.
+                self.unspared.push(key);
             }
         }
+        // Handed out from the end: nearest to the view's center first.
+        self.unspared.reverse();
         // Then exact redraws of tiles composed during a gesture.
         for key in visible {
             let approximate = self
@@ -651,9 +664,13 @@ impl State {
         }
     }
 
-    /// The most urgent work: queued tiles first, then lift parts to
-    /// prepare. Marks a tile as in flight when handing it out.
+    /// The most urgent work: memory to free (quick, and it makes room),
+    /// queued tiles, spare copies, then lift parts to prepare. Marks a tile
+    /// as in flight when handing it out.
     fn next_job(&mut self) -> Option<Job> {
+        if !self.discarded.is_empty() {
+            return Some(Job::Discard(std::mem::take(&mut self.discarded)));
+        }
         if let Some(key) = self.queue.pop_front() {
             let snapshot = self.snapshot.clone();
             self.in_flight.insert(key, snapshot.generation);
@@ -665,15 +682,17 @@ impl State {
                 .current()
                 .filter(|lift| stale && lift.composes(key.page, key.page_rect()))
                 .cloned();
-            let spare = self
-                .viewport
-                .is_some_and(|last| last.viewport.shows(key.page, key.page_rect()));
             return Some(Job::Draw {
                 key,
                 snapshot,
                 lift,
-                spare,
             });
+        }
+        while let Some(key) = self.unspared.pop() {
+            if let Some(tile) = self.tiles.get(&key) {
+                self.sparing.insert(key);
+                return Some(Job::Spare(key, tile.image.clone()));
+            }
         }
         while let Some(key) = self.warm.pop() {
             if let Some(lift) = self
@@ -705,27 +724,39 @@ impl State {
             }
             if let Some(tile) = self.tiles.remove(&key) {
                 self.bytes -= tile.bytes();
+                self.discarded.images.push(tile.image);
             }
         }
     }
 
-    /// Stops counting spare upload copies the client took, and removes
-    /// those it has not taken for a while. Returns the removed copies, to
-    /// drop outside the lock.
-    fn release_spares(&mut self) -> Vec<Vec<u8>> {
-        let mut released = Vec::new();
+    /// Stops counting spare upload copies the client took, and discards
+    /// those of tiles that left the view and its surroundings a while ago.
+    fn release_spares(&mut self) {
+        let released = &mut self.discarded.spares;
         let clock = self.clock;
+        let near: HashSet<TileKey> = self
+            .viewport
+            .map(|last| {
+                let scale = last.viewport.device_scale();
+                let (visible, around) = Self::grid(&last.viewport, scale, PREFETCH_RING);
+                visible.into_iter().chain(around).collect()
+            })
+            .unwrap_or_default();
         let tiles = &mut self.tiles;
         let bytes = &mut self.bytes;
         self.spares.retain(|key| {
             let Some(tile) = tiles.get_mut(key) else {
                 return false;
             };
-            let Some((counted, since)) = tile.spare else {
+            let Some((counted, since)) = &mut tile.spare else {
                 return false;
             };
+            let counted = *counted;
             if tile.image.spare_bytes() > 0 {
-                if clock < since + SPARE_FRAMES {
+                if near.contains(key) {
+                    *since = clock;
+                }
+                if clock < *since + SPARE_FRAMES {
                     return true;
                 }
                 released.extend(tile.image.take_spare());
@@ -734,7 +765,22 @@ impl State {
             tile.spare = None;
             false
         });
-        released
+    }
+
+    /// Counts the spare copy made for the tile at `key`, if the tile is
+    /// still the one it was made for and the client has not taken it yet.
+    fn spared(&mut self, key: TileKey, image: &Arc<TileImage>) {
+        self.sparing.remove(&key);
+        let clock = self.clock;
+        let Some(tile) = self.tiles.get_mut(&key) else {
+            return;
+        };
+        let bytes = image.spare_bytes();
+        if Arc::ptr_eq(&tile.image, image) && tile.spare.is_none() && bytes > 0 {
+            tile.spare = Some((bytes, clock));
+            self.bytes += bytes;
+            self.spares.push(key);
+        }
     }
 
     /// Stores a drawn tile. It is stale if the document changed under it
@@ -774,6 +820,7 @@ impl State {
         self.bytes += tile.bytes();
         if let Some(previous) = self.tiles.insert(key, tile) {
             self.bytes -= previous.bytes();
+            self.discarded.images.push(previous.image);
         }
         if stale {
             self.plan();
@@ -794,11 +841,28 @@ enum Job {
         key: TileKey,
         snapshot: Arc<Snapshot>,
         lift: Option<Lift>,
-        /// The tile is in view: make its spare upload copy.
-        spare: bool,
     },
+    /// Make the spare upload copy of a cached tile.
+    Spare(TileKey, Arc<TileImage>),
+    /// Free memory the canvas no longer needs.
+    Discard(Discarded),
     /// Draw the lift's cached parts of a tile ahead of use.
     Prepare(Lift, TileKey),
+}
+
+/// Tile memory the canvas let go of. A zoom lets go of hundreds of tiles in
+/// one frame, and returning that much memory takes the thread doing it
+/// milliseconds, so a drawing thread does it.
+#[derive(Default)]
+struct Discarded {
+    spares: Vec<Vec<u8>>,
+    images: Vec<Arc<TileImage>>,
+}
+
+impl Discarded {
+    fn is_empty(&self) -> bool {
+        self.spares.is_empty() && self.images.is_empty()
+    }
 }
 
 /// A finished tile.
@@ -885,7 +949,7 @@ impl Shared {
             // draw is left blank rather than waited for.
             let blank = match &job {
                 Job::Draw { key, snapshot, .. } => Some((*key, snapshot.generation)),
-                Job::Prepare(..) => None,
+                Job::Spare(..) | Job::Discard(..) | Job::Prepare(..) => None,
             };
             let running = std::panic::AssertUnwindSafe(|| self.run(job));
             if std::panic::catch_unwind(running).is_err()
@@ -899,12 +963,16 @@ impl Shared {
     fn run(&self, job: Job) {
         match job {
             Job::Prepare(lift, key) => lift.prepare(&self.images, key.scale(), key.x, key.y),
+            Job::Discard(discarded) => drop(discarded),
+            Job::Spare(key, image) => {
+                image.make_spare();
+                self.lock().spared(key, &image);
+            }
             Job::Draw {
                 key,
                 snapshot,
                 lift,
-                spare,
-            } => self.draw_tile(key, &snapshot, lift, spare),
+            } => self.draw_tile(key, &snapshot, lift),
         }
     }
 
@@ -922,8 +990,8 @@ impl Shared {
     }
 
     /// Draws a tile, composing it from the lift when its parts are ready,
-    /// and publishes it, with a spare upload copy if asked.
-    fn draw_tile(&self, key: TileKey, snapshot: &Snapshot, lift: Option<Lift>, spare: bool) {
+    /// and publishes it with its spare upload copy.
+    fn draw_tile(&self, key: TileKey, snapshot: &Snapshot, lift: Option<Lift>) {
         let ready = lift
             .as_ref()
             .filter(|lift| lift.prepared(key.scale(), key.x, key.y));
@@ -940,9 +1008,7 @@ impl Shared {
             image: self.draw(snapshot, key),
             exact: true,
         });
-        if spare {
-            drawn.image.make_spare();
-        }
+        drawn.image.make_spare();
         let visible = {
             let mut state = self.lock();
             state.finish(key, snapshot.generation, drawn);
