@@ -152,8 +152,13 @@ jobs:
               usleep(8_000)
           }
           func pointer(_ type: CGEventType, _ x: Double, _ y: Double) {
-              post(CGEvent(mouseEventSource: source, mouseType: type,
-                           mouseCursorPosition: CGPoint(x: x, y: y), mouseButton: .left))
+              let event = CGEvent(mouseEventSource: source, mouseType: type,
+                                  mouseCursorPosition: CGPoint(x: x, y: y), mouseButton: .left)
+              // A press and its release count as one click, as from a mouse.
+              if type == .leftMouseDown || type == .leftMouseUp {
+                  event?.setIntegerValueField(.mouseEventClickState, value: 1)
+              }
+              post(event)
           }
           func wheel(_ lines: Int32, _ flags: CGEventFlags) {
               let event = CGEvent(scrollWheelEvent2Source: source, units: .pixel,
@@ -381,6 +386,7 @@ jobs:
           "$input" next-tab; sleep 1; mark 18-next-tab
           # The tab strip is the 28-point row under the 40-point top bar; two
           # tabs share the window's width. Click the second, then close it.
+          "$input" click $((x + width / 4)) $((y + 54)); sleep 1; mark 18a-clicked-first-tab
           "$input" click $((x + width * 3 / 4)) $((y + 54)); sleep 1; mark 18b-clicked-second-tab
           "$input" move $((x + width / 2 + 16)) $((y + 54)); sleep 1
           "$input" click $((x + width / 2 + 16)) $((y + 54)); sleep 2; mark 18c-closed-second-tab
