@@ -33,7 +33,7 @@ jobs:
     name: Run the packaged client on macOS
     if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[mac-run]')
     runs-on: macos-15
-    timeout-minutes: 15
+    timeout-minutes: 20
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -62,6 +62,78 @@ jobs:
           sw_vers | tee "$OUT/machine.txt"
           sysctl -n machdep.cpu.brand_string hw.ncpu | tee -a "$OUT/machine.txt"
           system_profiler SPDisplaysDataType | tee -a "$OUT/machine.txt"
+      - name: Add a 2x display
+        # The runner's own display is 1x. A virtual one with twice the pixels,
+        # made the main display, shows the client as a Retina screen does. If the
+        # runner refuses, the run goes on at 1x and machine.txt says so.
+        run: |
+          cat > "$RUNNER_TEMP/display.m" <<'OBJC'
+          #import <Foundation/Foundation.h>
+          #import <CoreGraphics/CoreGraphics.h>
+
+          @interface CGVirtualDisplayDescriptor : NSObject
+          @property(retain, nonatomic) dispatch_queue_t queue;
+          @property(retain, nonatomic) NSString *name;
+          @property(nonatomic) unsigned int maxPixelsWide;
+          @property(nonatomic) unsigned int maxPixelsHigh;
+          @property(nonatomic) CGSize sizeInMillimeters;
+          @property(nonatomic) unsigned int productID;
+          @property(nonatomic) unsigned int vendorID;
+          @property(nonatomic) unsigned int serialNum;
+          @end
+          @interface CGVirtualDisplayMode : NSObject
+          - (instancetype)initWithWidth:(unsigned int)width height:(unsigned int)height refreshRate:(double)rate;
+          @end
+          @interface CGVirtualDisplaySettings : NSObject
+          @property(nonatomic) unsigned int hiDPI;
+          @property(retain, nonatomic) NSArray *modes;
+          @end
+          @interface CGVirtualDisplay : NSObject
+          @property(readonly, nonatomic) unsigned int displayID;
+          - (instancetype)initWithDescriptor:(CGVirtualDisplayDescriptor *)descriptor;
+          - (BOOL)applySettings:(CGVirtualDisplaySettings *)settings;
+          @end
+
+          int main(void) {
+            @autoreleasepool {
+              CGVirtualDisplayDescriptor *descriptor = [[CGVirtualDisplayDescriptor alloc] init];
+              descriptor.queue = dispatch_get_main_queue();
+              descriptor.name = @"misketch 2x";
+              descriptor.maxPixelsWide = 2880;
+              descriptor.maxPixelsHigh = 1800;
+              descriptor.sizeInMillimeters = CGSizeMake(331, 207);
+              descriptor.productID = 0x1234;
+              descriptor.vendorID = 0x3456;
+              descriptor.serialNum = 1;
+              CGVirtualDisplay *display = [[CGVirtualDisplay alloc] initWithDescriptor:descriptor];
+              CGVirtualDisplaySettings *settings = [[CGVirtualDisplaySettings alloc] init];
+              settings.hiDPI = 1;
+              settings.modes = @[ [[CGVirtualDisplayMode alloc] initWithWidth:1440 height:900 refreshRate:60] ];
+              BOOL applied = [display applySettings:settings];
+              CGDirectDisplayID previous = CGMainDisplayID();
+              CGDisplayConfigRef configuration;
+              CGBeginDisplayConfiguration(&configuration);
+              CGConfigureDisplayOrigin(configuration, display.displayID, 0, 0);
+              CGConfigureDisplayOrigin(configuration, previous, 1440, 0);
+              CGError moved = CGCompleteDisplayConfiguration(configuration, kCGConfigureForSession);
+              printf("virtual display %u, settings applied %d, made main %d\n", display.displayID, applied, moved == kCGErrorSuccess);
+              fflush(stdout);
+              [[NSRunLoop mainRunLoop] run];
+            }
+            return 0;
+          }
+          OBJC
+          if clang -fobjc-arc -framework Foundation -framework CoreGraphics "$RUNNER_TEMP/display.m" -o "$RUNNER_TEMP/display"; then
+            "$RUNNER_TEMP/display" > "$OUT/display.txt" 2>&1 &
+            sleep 4
+          fi
+          cat "$OUT/display.txt" || true
+          system_profiler SPDisplaysDataType | tee -a "$OUT/machine.txt"
+      - name: Install Claude Code (not signed in)
+        continue-on-error: true
+        run: |
+          npm install --global @anthropic-ai/claude-code > "$OUT/claude-install.txt" 2>&1
+          (command -v claude && claude --version) | tee -a "$OUT/claude-install.txt"
       - name: Write the input helper
         run: |
           cat > "$RUNNER_TEMP/input.swift" <<'SWIFT'
@@ -140,6 +212,24 @@ jobs:
               key(45, .maskCommand) // cmd-n
           case "present":
               key(36, [.maskCommand, .maskAlternate]) // alt-cmd-return
+          case "command-bar":
+              key(40, .maskCommand) // cmd-k
+          case "return":
+              key(36, [])
+          case "next-tab":
+              key(48, .maskControl) // ctrl-tab
+          case "trackpad":
+              // A two-finger scroll as a trackpad sends it: continuous pixel
+              // deltas with a began, changed and ended phase. dy, count.
+              let count = Int(numbers[1])
+              for index in 0..<count {
+                  let event = CGEvent(scrollWheelEvent2Source: source, units: .pixel,
+                                      wheelCount: 1, wheel1: Int32(numbers[0]), wheel2: 0, wheel3: 0)
+                  event?.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
+                  let phase: Int64 = index == 0 ? 1 : (index == count - 1 ? 4 : 2)
+                  event?.setIntegerValueField(.scrollWheelEventScrollPhase, value: phase)
+                  post(event)
+              }
           case "type":
               // Types the remaining arguments as text, a character at a time.
               for character in arguments.dropFirst(2).joined(separator: " ").utf16 {
@@ -245,25 +335,34 @@ jobs:
           "$input" click "$cx" $((y + 120)); "$input" fit; mark 03-zoom-to-fit
           "$input" move "$cx" "$cy"
           "$input" pan -30 70; "$input" pan 30 70; mark 04-pan
+          "$input" trackpad -14 90; "$input" trackpad 14 90; mark 04b-trackpad-pan
           "$input" zoom 12 30; mark 05-zoomed-in
           "$input" zoom -12 30; mark 06-zoomed-out
           "$input" fit; sleep 1
           # One card, by its middle.
           "$input" drag "$cx" "$cy" 160 100 120; mark 07-drag-one
           "$input" undo; "$input" escape
-          # Many cards: a marquee from the empty canvas left of them, then a
-          # drag that ends on the empty canvas below them.
-          "$input" drag $((x + 262)) $((y + 135)) 260 260 40; mark 08-marquee
-          "$input" drag $((x + 400)) $((y + 280)) -40 340 160; mark 09-drag-many
+          # Many cards: a marquee from the empty canvas above and left of them,
+          # then a drag back up onto the empty canvas.
+          "$input" drag $((x + 250)) $((y + 80)) 260 330 40; mark 08-marquee
+          "$input" drag $((x + 400)) $((y + 300)) 0 -150 160; mark 09-drag-many
           "$input" undo; "$input" escape; mark 10-undone
-          # Typing into a new text layer, on the empty canvas left of the cards.
-          "$input" text-tool; "$input" click $((x + 262)) $((y + 600))
+          # Typing into a new text layer, on the empty canvas above the cards.
+          "$input" text-tool; "$input" click $((x + 262)) $((y + 100))
           "$input" type "Typed on a Mac"; "$input" escape; mark 11-typed-text
-          # The presentation window, then the save panel of New project.
+          # The presentation window.
           "$input" present; sleep 2; mark 12-presentation
           "$input" escape; sleep 1
-          "$input" new-project; sleep 2; mark 13-new-project-panel
-          "$input" escape
+          # Asking Claude: installed but not signed in, so the thread should say so.
+          "$input" click $((x + width - 140)) $((y + height - 26))
+          "$input" type "Say hello"; "$input" return; sleep 20; mark 13-ask-claude
+          # New project: the save panel, then a second window and native tabs.
+          "$input" new-project; sleep 2; mark 14-new-project-panel
+          "$input" type "Second project"; "$input" return; sleep 6; mark 15-second-window
+          "$input" command-bar; sleep 1; "$input" type "Merge all windows"; sleep 1; mark 16-command-bar
+          "$input" return; sleep 2; mark 17-tabs
+          "$input" next-tab; sleep 1; mark 18-next-tab
+          ls -la "$HOME/Documents" > "$OUT/documents.txt" 2>&1 || true
       - name: Update itself from a local release server
         run: |
           kill "$CLIENT_PID" 2>/dev/null || true
@@ -318,7 +417,7 @@ jobs:
           done
           sleep 3
           echo "installed after the update: $(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist")" | tee -a "$OUT/update.txt"
-          screencapture -x "$OUT/14-update-ready.png"
+          screencapture -x "$OUT/19-update-ready.png"
           kill "$client" 2>/dev/null || true
           sleep 2
           # The replaced bundle has to start again.
@@ -326,9 +425,24 @@ jobs:
           client=$!
           sleep 8
           if kill -0 "$client" 2>/dev/null; then echo "the updated bundle starts" | tee -a "$OUT/update.txt"; fi
-          screencapture -x "$OUT/15-after-update.png"
+          screencapture -x "$OUT/20-after-update.png"
           kill "$client" "$server" 2>/dev/null || true
           ls -la "$(dirname "$APP")" >> "$OUT/update.txt"
+      - name: Open a quarantined copy, as a download would be
+        # Releases are unsigned for now (docs/RELEASING.md), so macOS is expected
+        # to refuse the first open; this records what a person sees.
+        continue-on-error: true
+        run: |
+          mkdir -p "$RUNNER_TEMP/downloaded"
+          tar -xzf package/*/misketch-*-macos-arm64.tar.gz -C "$RUNNER_TEMP/downloaded"
+          copy="$(find "$RUNNER_TEMP/downloaded" -maxdepth 3 -name 'misketch.app' | head -1)"
+          xattr -r -w com.apple.quarantine "0083;$(printf '%x' "$(date +%s)");Safari;$(uuidgen)" "$copy"
+          spctl --assess --type execute -vv "$copy" > "$OUT/gatekeeper.txt" 2>&1 || true
+          cat "$OUT/gatekeeper.txt"
+          open "$copy" || true
+          sleep 6
+          screencapture -x "$OUT/21-quarantined-open.png"
+          pkill -x misketch || true
       - name: Stop the client and show what it logged
         if: always()
         run: |
