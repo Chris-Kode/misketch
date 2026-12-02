@@ -458,6 +458,9 @@ impl Workspace {
                 crate::presentation::present(&self.session, start, cx)
             }
             "comments.list" => self.toggle_comments(window, cx),
+            // The paint bucket belongs to vector edit mode, which the canvas
+            // runs; elsewhere it does nothing.
+            "tool.paint_bucket" => {}
             // The person's ⌘⇧E asks what and how to export; the agent runs
             // export.run with the layers' own settings.
             "export.run" if command.arguments().get("path").is_none() => {

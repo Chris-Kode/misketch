@@ -171,6 +171,10 @@ pub struct Overlay {
     pub grid_lines: Vec<Segment>,
     /// The grid cell a drag would place the layers in.
     pub grid_cell: Option<[Point; 4]>,
+    /// The selected segment in vector edit mode.
+    pub segment: Option<BezPath>,
+    /// The region the paint bucket would fill or empty.
+    pub region: Option<BezPath>,
 }
 
 impl Overlay {
@@ -226,8 +230,15 @@ impl Overlay {
                 cx,
             );
         }
+        if let Some(region) = &self.region {
+            painter.fill_path(region, colors.accent_wash, window);
+            painter.path(region, colors.accent, window);
+        }
         if let Some(vector) = &self.vector {
             painter.vector_marks(vector, window);
+        }
+        if let Some(segment) = &self.segment {
+            painter.stroke_path(segment, metrics::SEGMENT_SELECTED, colors.accent, window);
         }
         if let Some(selection) = &self.selection {
             painter.polygon(&selection.corners(), colors.accent, window);
@@ -478,8 +489,27 @@ impl<'a> Painter<'a> {
 
     /// A hairline along a page-space path.
     pub fn path(&self, path: &BezPath, color: Hsla, window: &mut Window) {
+        self.stroke_path(path, metrics::HAIRLINE, color, window);
+    }
+
+    /// A page-space path filled (nonzero; region outlines are simple).
+    pub fn fill_path(&self, path: &BezPath, color: Hsla, window: &mut Window) {
+        self.build_path(path, PathBuilder::fill(), color, window);
+    }
+
+    /// A page-space path stroked `width` wide on screen.
+    pub fn stroke_path(&self, path: &BezPath, width: Pixels, color: Hsla, window: &mut Window) {
+        self.build_path(path, PathBuilder::stroke(width), color, window);
+    }
+
+    fn build_path(
+        &self,
+        path: &BezPath,
+        mut builder: PathBuilder,
+        color: Hsla,
+        window: &mut Window,
+    ) {
         let to = |point: Point| self.projection.to_window(point);
-        let mut builder = PathBuilder::stroke(metrics::HAIRLINE);
         for element in path.elements() {
             match *element {
                 PathEl::MoveTo(point) => builder.move_to(to(point)),

@@ -71,7 +71,7 @@ Tier 3 followed and was checked the same way, including a prototype played in th
 | Corner radius | Uniform, per corner, corner smoothing | 1 | done, including smoothing and on-canvas handles |
 | Arcs | Start, sweep, ratio handles on ellipses | 2 | done |
 | Pen tool | Bezier paths, close path, continue path | 2 | done |
-| Vector edit mode | Move points, handles, bend, add/delete points, paint bucket | 2 | done; paint bucket and vector networks `later` |
+| Vector edit mode | Move points, handles, bend, add/delete points, paint bucket, vector networks | 2 | done |
 | Pencil | Freehand with smoothing | 3 | done |
 | Outline stroke, flatten | Convert to paths | 2 | done |
 | Images | Place image, image fills (fill, fit, crop, tile), adjustments | 1 | done |

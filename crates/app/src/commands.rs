@@ -36,6 +36,13 @@ const SHELL: &[(&str, &str, &str, Option<&str>)] = &[
         Some("cmd-alt-h"),
     ),
     ("app.show_all", "Show all", NO_ARGUMENTS, None),
+    // The paint bucket of vector edit mode; the canvas takes it.
+    (
+        "tool.paint_bucket",
+        "Paint bucket tool",
+        NO_ARGUMENTS,
+        Some("b"),
+    ),
     ("window.close", "Close window", NO_ARGUMENTS, Some("cmd-w")),
     ("window.minimize", "Minimize", NO_ARGUMENTS, Some("cmd-m")),
     (
