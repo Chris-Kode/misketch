@@ -615,6 +615,8 @@ impl Properties {
                 data: curves.to_svg(),
                 fill_rule,
             }];
+            // New path data replaces the geometry: no network regions remain.
+            node.vector.regions = None;
         } else if let Some(fill_rule) = self.fill_rule {
             for path in &mut node.vector.paths {
                 path.fill_rule = fill_rule;
