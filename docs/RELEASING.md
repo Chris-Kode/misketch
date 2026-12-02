@@ -139,7 +139,7 @@ The owner's decisions so far: releases stay unsigned until a Developer ID is add
 
 There is no test step: the project has no tests (AGENTS.md).
 
-`.github/workflows/mac-run.yml` is not part of CI. Run by hand or with `[mac-run]` in a commit message, it starts the package of the latest Release dry run on a macOS runner, drives it and uploads screenshots and frame costs for a person to read. It asserts nothing. It covers launch, the agent's tools, pointer, wheel and key input at 2x, the top bar and window tabs, the save panel, a self-update from a local release server and the first open of a quarantined copy.
+`.github/workflows/mac-run.yml` is not part of CI. macOS runners bill at ten times the Linux rate; a Mac run takes about five minutes, and the account's spending limit stopped further runs on 2 December 2026. Run by hand or with `[mac-run]` in a commit message, it starts the package of the latest Release dry run on a macOS runner, drives it and uploads screenshots and frame costs for a person to read. It asserts nothing. It covers launch, the agent's tools, pointer, wheel and key input at 2x, the top bar and window tabs, the save panel, a self-update from a local release server and the first open of a quarantined copy.
 
 ## For maintainers: exercising the updater locally
 
