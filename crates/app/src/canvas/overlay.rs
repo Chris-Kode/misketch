@@ -403,19 +403,25 @@ impl<'a> Painter<'a> {
     /// A Dev Mode status badge (DESIGN.md §8) with its left edge at
     /// `origin` and centered on the title line `line_height` tall: a check
     /// icon and the label in mono `--type-tag`, in `color` with a 1px
-    /// `color` outline. Returns its width.
+    /// `color` outline. A badge wider than `room` is left out, so it never
+    /// runs over the next frame's title.
+    #[allow(clippy::too_many_arguments)]
     pub fn status_badge(
         &self,
         label: &SharedString,
         color: Hsla,
         origin: gpui::Point<Pixels>,
         line_height: Pixels,
+        room: Pixels,
         window: &mut Window,
         cx: &mut App,
-    ) -> Pixels {
+    ) {
         let line = shape(label, TypeStyle::Tag, color, window);
         let icon_box = metrics::TAG_HEIGHT;
         let width = icon_box + line.width + metrics::TAG_PADDING;
+        if width > room {
+            return;
+        }
         let top = origin.y + (line_height - metrics::TAG_HEIGHT) / 2.;
         let origin = point(origin.x.round(), top.round());
         window.paint_quad(quad(
@@ -447,7 +453,6 @@ impl<'a> Painter<'a> {
             window,
             cx,
         );
-        width
     }
 
     /// A ruler label (mono `--type-tag` in `--text-2`) with its top-left

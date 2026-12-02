@@ -137,8 +137,10 @@ impl FrameTitles {
                 DevStatus::Completed => Some(("Completed", colors.text_2)),
             };
             if let Some((label, color)) = status {
-                let at = point(origin.x + title + metrics::SPACE_2, origin.y);
-                painter.status_badge(&label.into(), color, at, font.line_height, window, cx);
+                let offset = title.min(width) + metrics::SPACE_2;
+                let at = point(origin.x + offset, origin.y);
+                let room = width - offset;
+                painter.status_badge(&label.into(), color, at, font.line_height, room, window, cx);
             }
         }
     }
