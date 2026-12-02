@@ -18,7 +18,7 @@ Tier 3 followed and was checked the same way, including a prototype played in th
 
 | Feature | Figma behavior | Tier | Status |
 |---|---|---|---|
-| New project | Creates a file in a team or drafts | 1 | done — creates a folder at the path the person chooses; all project data lives in it |
+| New project | Creates a file in a team or drafts | 1 | done — the save panel takes the project's name and place, and the folder is created there; all project data lives in it |
 | Open / recent projects | File browser | 1 | done — open folder, recent list on the start screen |
 | Autosave | Continuous | 1 | done — atomic writes shortly after each change |
 | Pages | Add, rename, reorder, duplicate, delete; page background color | 1 | done |
