@@ -32,13 +32,12 @@ The first launch of a downloaded, unsigned build: macOS refuses it with "misketc
 
 ## Tabs
 
-- [ ] With System Settings › Desktop & Dock › "Prefer tabs when opening documents" set to Always, opening or creating a second project opens it as a tab in the current window; with the default (In full screen), it opens a new window that can be merged.
-- [ ] Window › Merge all windows gathers every project window into one window of tabs; Move tab to new window splits the current tab out again.
-- [ ] ⌃⇥ and ⌃⇧⇥ (Window › Show next tab, Show previous tab) move between tabs, and each tab keeps its own project, panels and selection.
-- [ ] With two or more project windows tabbed together, a strip under the top bar shows one tab per project (the current one raised); clicking a tab brings that project forward, hovering shows a close button at its left, middle-click closes it, and the strip updates in the remaining window. With one window there is no strip.
-- [ ] The start screen and the presentation window never join a project's tab group.
-- [ ] The Window menu does not list tab items twice (macOS can add its own tab items to the Window menu).
-- [ ] Closing a tab with ⌘W closes only that project.
+- [ ] With a project open, File › New project and Open project add the project as a tab of the same window; a strip under the top bar shows one tab per project (the shown one raised). Opening a project that is already open shows its tab.
+- [ ] Clicking a tab shows that project; ⌃⇥ and ⌃⇧⇥ (Window › Show next tab, Show previous tab) move between tabs; each tab keeps its own project, panels, selection and thread. The window title follows the shown tab.
+- [ ] Hovering a tab shows a close button at its left that closes that tab; middle-click closes too; ⌘W closes the shown tab, and the window with the last one. Unsaved changes are kept.
+- [ ] Window › Move tab to new window gives the shown project a window of its own; Merge all windows gathers every project window's tabs into the current one.
+- [ ] Asking Claude in one tab and switching to another: the first tab shows the orange agent marker while Claude works, the change is there when you switch back, and nothing stutters in the shown tab.
+- [ ] The window drags by empty top bar space and zooms on a double-click there; the start screen and presentation windows are never tabs.
 
 ## Keyboard
 

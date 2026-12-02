@@ -19,7 +19,11 @@ mod inspector;
 mod layers;
 mod libraries;
 mod library_dialog;
-mod tab_strip;
+mod project_window;
+
+pub use project_window::{
+    close_tab, merge_all_windows, move_tab_to_new_window, select_next_tab, select_previous_tab,
+};
 mod thread;
 mod top_bar;
 mod transfer;
@@ -30,7 +34,7 @@ use misketch_core::ProjectError;
 
 use gpui::{
     App, Context, DismissEvent, Entity, FocusHandle, Focusable, IntoElement, Pixels, SharedString,
-    Subscription, Window, WindowHandle, div, prelude::*, px, relative,
+    Subscription, Window, div, prelude::*, px, relative,
 };
 
 use self::{
@@ -44,7 +48,7 @@ use self::{
     thread::{ThreadEvent, ThreadPanel},
 };
 use crate::{
-    app::{self, FocusNext, FocusPrevious},
+    app::{FocusNext, FocusPrevious},
     command_bar::{CommandBar, CommandBarEvent},
     commands,
     components::toast::{Toast, ToastKind},
@@ -63,76 +67,32 @@ pub fn bind_keys(cx: &mut App) {
     layers::bind_keys(cx);
 }
 
-/// The tab group of project windows. The start screen and presentation
-/// windows stay out of it.
-const PROJECT_TABS: &str = "misketch-project";
-
 /// Opens the project in `folder` (creating it if the folder is missing or
-/// empty) in its own window, or brings its window forward if it is already
-/// open: one window per project.
+/// empty) as a new tab of the current project window, or in a new window
+/// when none is open. A project already open is brought forward instead:
+/// one tab per project.
 ///
 /// # Errors
 ///
 /// Fails when the folder cannot be opened as a project; the error's message
 /// says what to do next, so show it as it is.
 pub fn open(folder: &Path, cx: &mut App) -> Result<(), ProjectError> {
-    if let Some(window) = window_for(folder, cx) {
-        window
-            .update(cx, |_, window, _| window.activate_window())
-            .ok();
+    if project_window::reveal(folder, cx) {
         return Ok(());
     }
     let session = Session::open(folder, cx)?;
-    let title = session.read(cx).name().to_string();
-    let bounds = window_state::restore(
-        gpui::size(
-            metrics::WINDOW_DEFAULT_WIDTH,
-            metrics::WINDOW_DEFAULT_HEIGHT,
-        ),
-        cx,
-    );
-    let options = app::own_title_bar_drag(gpui::WindowOptions {
-        // Project windows share one tab group (macOS): new projects open as
-        // tabs when the system's tab preference says so.
-        tabbing_identifier: Some(PROJECT_TABS.into()),
-        ..app::window_options(&title, bounds)
-    });
-    cx.open_window(options, move |window, cx| {
-        Theme::follow_system(window, cx);
-        cx.new(|cx| Workspace::new(session, window, cx))
-    })
-    .expect("the project window should open");
+    project_window::open_tab(session, cx);
     Ok(())
 }
 
-/// The open window showing the project in `folder`, if there is one.
-fn window_for(folder: &Path, cx: &App) -> Option<WindowHandle<Workspace>> {
-    let wanted = folder
-        .canonicalize()
-        .unwrap_or_else(|_| folder.to_path_buf());
-    cx.windows().into_iter().find_map(|window| {
-        let workspace = window.downcast::<Workspace>()?;
-        let session = workspace.read(cx).ok()?.session.read(cx);
-        let open = session.folder();
-        let open = open.canonicalize().unwrap_or_else(|_| open.to_path_buf());
-        (open == wanted).then_some(workspace)
-    })
-}
-
 /// Shows `message` (a project or command error) as a dialog in the active
-/// window: a project window, or the start screen. With no window open, the
-/// start screen opens to show it.
+/// window: the project it shows, or the start screen. With no window open,
+/// the start screen opens to show it.
 pub fn show_error(message: String, cx: &mut App) {
-    let active = cx.active_window().or_else(|| cx.windows().first().copied());
-    if let Some(workspace) = active.and_then(|window| window.downcast::<Workspace>()) {
-        workspace
-            .update(cx, |workspace, window, cx| {
-                workspace.show_error(message, window, cx)
-            })
-            .ok();
-        return;
+    if let Err(message) = project_window::show_error(message, cx) {
+        let active = cx.active_window().or_else(|| cx.windows().first().copied());
+        crate::start_screen::show_error(active, message, cx);
     }
-    crate::start_screen::show_error(active, message, cx);
 }
 
 /// Where Help sends the person.
@@ -229,10 +189,6 @@ impl Workspace {
         })
         .detach();
         cx.observe(&libraries, |_, _, cx| cx.notify()).detach();
-        // The tab strip follows the window's tab group (macOS), which
-        // changes as windows are tabbed, closed or brought forward.
-        cx.observe_global_in::<gpui::SystemWindowTabController>(window, |_, _, cx| cx.notify())
-            .detach();
         let assets = cx.new(|cx| AssetsPanel::new(session.clone(), libraries.clone(), window, cx));
         let history = cx.new(|cx| HistoryPanel::new(session.clone(), window, cx));
         let inspector = cx.new(|cx| InspectorPanel::new(session.clone(), window, cx));
@@ -534,6 +490,20 @@ impl Workspace {
         }
     }
 
+    /// Called when this project becomes the one its window shows: it takes
+    /// the keyboard (on the canvas) and the menu bar.
+    pub(super) fn bring_forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.canvas.focus_handle(cx), cx);
+        self.install_menus(cx);
+        cx.notify();
+    }
+
+    /// Installs the menu bar for this project's commands (what can run
+    /// depends on its selection and history).
+    fn install_menus(&self, cx: &mut Context<Self>) {
+        menu_bar::install(&commands::catalog(self.session.read(cx).editor()), cx);
+    }
+
     fn on_run_command(&mut self, action: &RunCommand, window: &mut Window, cx: &mut Context<Self>) {
         if commands::is_app_command(&action.id) {
             cx.propagate();
@@ -553,7 +523,9 @@ impl Workspace {
             SessionEvent::Host(action) => self.handle_host_action(action, window, cx),
             // What can run changes with the selection and the history.
             SessionEvent::Selection(_) | SessionEvent::History => {
-                menu_bar::install(&commands::catalog(self.session.read(cx).editor()), cx);
+                if project_window::is_shown(cx.entity_id(), window, cx) {
+                    self.install_menus(cx);
+                }
                 cx.notify();
             }
             SessionEvent::Actor(_) => {
@@ -561,7 +533,9 @@ impl Workspace {
                 let view = editor.actor(editor.you()).map(|you| you.view);
                 if view != self.menu_view {
                     self.menu_view = view;
-                    menu_bar::install(&commands::catalog(editor), cx);
+                    if project_window::is_shown(cx.entity_id(), window, cx) {
+                        self.install_menus(cx);
+                    }
                 }
                 cx.notify();
             }
@@ -1169,7 +1143,7 @@ impl Render for Workspace {
             .text_color(colors.text)
             .docked(Theme::of(cx))
             .child(self.render_top_bar(window, cx))
-            .children(self.render_tab_strip(window, cx))
+            .children(project_window::tab_strip(window, cx))
             .child(body)
             .children(self.command_bar.as_ref().map(|(bar, _)| {
                 let bar = bar.clone();

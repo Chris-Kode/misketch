@@ -489,22 +489,13 @@ pub fn is_app_command(id: &str) -> bool {
 /// Returns whether `id` was one.
 pub fn run_window_command(id: &str, window: &mut Window, cx: &mut App) -> bool {
     match id {
-        "window.close" => {
-            window.remove_window();
-            crate::window_tabs::redraw_after_regrouping(cx);
-        }
-        // Tabs (macOS); elsewhere a window is never part of a tab group, so
-        // these do nothing.
-        "window.next_tab" => crate::window_tabs::select_next(window, cx),
-        "window.previous_tab" => crate::window_tabs::select_previous(window, cx),
-        "window.move_tab_to_new_window" => {
-            window.move_tab_to_new_window();
-            crate::window_tabs::redraw_after_regrouping(cx);
-        }
-        "window.merge_all_windows" => {
-            window.merge_all_windows();
-            crate::window_tabs::redraw_after_regrouping(cx);
-        }
+        // Project windows hold their projects as tabs (the app's own);
+        // elsewhere these close the window or do nothing.
+        "window.close" => crate::workspace::close_tab(window, cx),
+        "window.next_tab" => crate::workspace::select_next_tab(window, cx),
+        "window.previous_tab" => crate::workspace::select_previous_tab(window, cx),
+        "window.move_tab_to_new_window" => crate::workspace::move_tab_to_new_window(window, cx),
+        "window.merge_all_windows" => crate::workspace::merge_all_windows(window, cx),
         "window.minimize" => window.minimize_window(),
         "window.zoom" => window.zoom_window(),
         "view.full_screen" => window.toggle_fullscreen(),
