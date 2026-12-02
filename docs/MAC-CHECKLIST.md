@@ -54,6 +54,7 @@ The first launch of a downloaded, unsigned build: macOS refuses it with "misketc
 - [ ] In vector edit mode (double-click a rectangle), P draws from an existing point and connects to another, B fills and empties regions with the hovered one highlighted, and V, P, B switch tools without leaving the mode.
 - [ ] Delete with a segment selected in vector edit mode removes only that segment; ⌘Z steps back through each point, connection and fill to the original rectangle.
 - [ ] Dragging and resizing feel instant on a Retina display, including in a file with thousands of layers.
+- [ ] With several layers selected, a drag that starts on the empty canvas between them moves them all; a click there lets go of the selection.
 - [ ] PNG, JPEG and SVG files dragged from Finder land at the pointer; an unsupported file shows a message.
 - [ ] A component dragged from the Assets panel lands inside the frame under the pointer.
 - [ ] Copy as PNG (⇧⌘C) pastes as an image in Preview or Keynote; Copy as SVG pastes as SVG text.

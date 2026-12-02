@@ -97,6 +97,9 @@ enum PressTarget {
     Layers {
         pick: Option<NodeId>,
     },
+    /// Empty canvas between the layers of a selection of several: a drag
+    /// moves them all, a click lets go of them.
+    Between,
     Empty,
 }
 
@@ -161,6 +164,11 @@ impl Tool for MoveTool {
                 layers: vec![layer],
             });
             PressTarget::Layers { pick: None }
+        } else if selection.len() > 1
+            && SelectionBox::of(cx.document(), &selection)
+                .is_some_and(|selected| selected.contains(pointer.page))
+        {
+            PressTarget::Between
         } else {
             if !selection.is_empty() {
                 cx.run(SelectionClear {});
@@ -202,7 +210,7 @@ impl Tool for MoveTool {
                         None => State::Idle,
                     }
                 }
-                PressTarget::Layers { .. } => {
+                PressTarget::Layers { .. } | PressTarget::Between => {
                     cx.begin_gesture();
                     if pointer.modifiers.alt {
                         cx.run(LayerDuplicate::default());
@@ -261,6 +269,12 @@ impl Tool for MoveTool {
                 if cx.selection() != [pick] {
                     cx.run(SelectionSet { layers: vec![pick] });
                 }
+            }
+            State::Pressed {
+                target: PressTarget::Between,
+                ..
+            } => {
+                cx.run(SelectionClear {});
             }
             State::Moving(drag) => {
                 drag.drop(pointer, cx);

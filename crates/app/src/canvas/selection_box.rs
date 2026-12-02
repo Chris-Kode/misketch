@@ -77,6 +77,11 @@ impl SelectionBox {
         }
     }
 
+    /// Whether the page point `point` lies in the box.
+    pub fn contains(&self, point: Point) -> bool {
+        self.rect.contains(self.transform.inverse() * point)
+    }
+
     /// The four corners on the page, clockwise from the top-left.
     pub fn corners(&self) -> [Point; 4] {
         let r = self.rect;
