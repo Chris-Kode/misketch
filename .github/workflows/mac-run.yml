@@ -386,19 +386,18 @@ jobs:
           # Asking Claude: installed but not signed in, so the thread should say so.
           "$input" click $((x + width - 140)) $((y + height - 26))
           "$input" type "Say hello"; "$input" return; sleep 20; mark 13-ask-claude
-          # New project: the save panel, then a second window and native tabs.
+          # New project: the save panel, then the project as a second tab of
+          # this window. The tab strip is the 28-point row under the 40-point
+          # top bar; two tabs share the window's width.
           "$input" new-project; sleep 2; mark 14-new-project-panel
           "$input" type "Second project"; sleep 1; mark 14b-name-typed
-          "$input" return; sleep 6; mark 15-second-window
-          "$input" windows | tee "$OUT/windows-before-merge.txt"
-          "$input" command-bar; sleep 1; "$input" type "Merge all windows"; sleep 1; mark 16-command-bar
-          "$input" return; sleep 2; mark 17-tabs
-          "$input" windows | tee "$OUT/windows-after-merge.txt"
-          "$input" next-tab; sleep 1; mark 18-next-tab
-          # The tab strip is the 28-point row under the 40-point top bar; two
-          # tabs share the window's width. Click the second, then close it.
-          "$input" click $((x + width / 4)) $((y + 54)); sleep 1; mark 18a-clicked-first-tab
-          "$input" click $((x + width * 3 / 4)) $((y + 54)); sleep 1; mark 18b-clicked-second-tab
+          "$input" return; sleep 6; mark 15-second-tab
+          "$input" windows | tee "$OUT/windows-with-two-tabs.txt"
+          "$input" command-bar; sleep 1; "$input" type "Zoom to fit"; sleep 1; mark 16-command-bar
+          "$input" escape; sleep 1
+          "$input" next-tab; sleep 1; mark 17-next-tab
+          "$input" click $((x + width * 3 / 4)) $((y + 54)); sleep 1; mark 18a-clicked-second-tab
+          "$input" click $((x + width / 4)) $((y + 54)); sleep 1; mark 18b-clicked-first-tab
           "$input" move $((x + width / 2 + 16)) $((y + 54)); sleep 1
           "$input" click $((x + width / 2 + 16)) $((y + 54)); sleep 2; mark 18c-closed-second-tab
           "$input" windows | tee "$OUT/windows-after-close.txt"
