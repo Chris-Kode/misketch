@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use kurbo::{Affine, Point, Vec2};
 
-use crate::{Document, Edit, NodeId};
+use crate::{Document, Edit, NodeId, NodePatch};
 
 impl Document {
     /// `point`, given in page coordinates, in the local coordinates of node
@@ -112,7 +112,17 @@ impl Edit<'_> {
             return;
         };
         let in_parent = parent_inverse * change * parent_world;
-        self.update(id, |node| node.transform = in_parent * node.transform);
+        let Some(current) = self.node(id).map(|node| node.transform) else {
+            return;
+        };
+        // Assigned directly: a drag moves many layers on every frame, and
+        // `update` would copy and compare each whole node for one field.
+        let moved = in_parent * current;
+        let mut patch = NodePatch::default();
+        if moved != current {
+            patch.transform = Some(moved);
+        }
+        self.patch(id, patch);
     }
 
     /// The layers among `ids` that are not inside another one of them, in

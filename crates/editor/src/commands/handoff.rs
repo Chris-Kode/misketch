@@ -306,7 +306,10 @@ impl Command for AnnotationList {
         let document = context.document();
         let mut entries = Vec::new();
         for layer in layers {
-            let Some(node) = document.node(layer) else {
+            let Some(node) = document
+                .node(layer)
+                .filter(|node| !node.annotations.is_empty())
+            else {
                 continue;
             };
             let bounds = document.world_bounds(layer);

@@ -23,6 +23,9 @@ struct Fields {
     text: bool,
     /// `layout` or `kind`: whether and how the node lays out its children.
     container: bool,
+    /// Something other than where the node sits: its own box, or what it
+    /// holds, may need settling. A move alone only concerns the parent.
+    inner: bool,
 }
 
 impl Fields {
@@ -33,10 +36,15 @@ impl Fields {
                 "layout_item" => fields.item = true,
                 "text" => fields.text = true,
                 "layout" | "kind" | "grid" => fields.container = true,
-                "transform" | "size" | "visible" | "stroke" | "strokes" | "grid_cell" => {}
+                "transform" => {
+                    fields.geometry = true;
+                    continue;
+                }
+                "size" | "visible" | "stroke" | "strokes" | "grid_cell" => {}
                 _ => continue,
             }
             fields.geometry = true;
+            fields.inner = true;
         }
         fields
     }
@@ -104,7 +112,9 @@ impl Solver<'_, '_> {
                             note(&mut normalize, *child, false);
                         }
                     }
-                    queue.push(self.edit, id);
+                    if fields.inner {
+                        queue.push(self.edit, id);
+                    }
                     queue.push_parent(self.edit, id);
                 }
             }
