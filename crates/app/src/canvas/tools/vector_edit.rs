@@ -65,6 +65,9 @@ pub struct VectorEditing {
     drag: Option<Drag>,
     /// The pen's next segment starts here.
     pen: Option<PenFrom>,
+    /// The point the pen press in progress placed, and the press: dragging
+    /// gives it handles until release (one gesture, one entry).
+    placing: Option<(PointId, Pointer)>,
     /// The latest pointer on the page, for previews and the region hover.
     hover: Option<Point>,
     /// The layer's regions (page coordinates) at a document revision.
@@ -123,6 +126,7 @@ impl VectorEditing {
             segment: None,
             drag: None,
             pen: None,
+            placing: None,
             hover: None,
             regions: RefCell::new(None),
             converted_at,
@@ -339,6 +343,10 @@ impl VectorEditing {
                     point: added.point,
                     extends: true,
                 });
+                if let Some(pen) = self.pen {
+                    self.placing = Some((pen.point, *pointer));
+                    return;
+                }
             }
             // Not drawing, on a segment: a point there.
             (None, Some(VectorTarget::Segment { start, t })) => {
@@ -364,6 +372,10 @@ impl VectorEditing {
                     point: started.point,
                     extends: true,
                 });
+                if let Some(pen) = self.pen {
+                    self.placing = Some((pen.point, *pointer));
+                    return;
+                }
             }
         }
         cx.end_gesture();
@@ -397,6 +409,10 @@ impl Tool for VectorEditing {
 
     fn moved(&mut self, pointer: &Pointer, cx: &mut ToolContext) {
         self.hover = Some(pointer.page);
+        if let Some((point, press)) = self.placing {
+            super::pen::drag_handles(self.layer, point, &press, pointer, cx);
+            return;
+        }
         match &mut self.drag {
             Some(Drag::Points {
                 points,
@@ -447,12 +463,17 @@ impl Tool for VectorEditing {
     }
 
     fn release(&mut self, _: &Pointer, cx: &mut ToolContext) {
-        if self.drag.take().is_some() {
+        if self.drag.take().is_some() || self.placing.take().is_some() {
             cx.end_gesture();
         }
     }
 
     fn cancel(&mut self, cx: &mut ToolContext) -> bool {
+        if self.placing.take().is_some() {
+            // Esc while dragging out handles keeps the point, as the pen does.
+            cx.end_gesture();
+            return true;
+        }
         if self.drag.take().is_some() {
             cx.cancel_gesture();
             // Cancelling the first edit also undoes the conversion it
@@ -471,7 +492,7 @@ impl Tool for VectorEditing {
     }
 
     fn is_busy(&self) -> bool {
-        self.drag.is_some()
+        self.drag.is_some() || self.placing.is_some()
     }
 
     fn cursor(&self, _: &ToolView) -> CursorStyle {
@@ -506,6 +527,7 @@ impl Tool for VectorEditing {
             }
             EditTool::Pen => {
                 if let (Some(from), Some(hover)) = (self.pen, hover)
+                    && self.placing.is_none()
                     && let Some(start) = shape.anchor(from.point)
                 {
                     // The preview snaps to a point it would connect to.

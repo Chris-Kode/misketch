@@ -1,14 +1,17 @@
 //! The pen tool, as in Figma: click to add corner points, click and drag
-//! to add a smooth point with mirrored handles, click the first point to
-//! close the path, shift keeps new segments and handles at 45° steps, and
-//! enter or esc finishes the path. Each point is one history entry.
+//! to add a smooth point with mirrored handles (alt drags the outgoing
+//! handle alone), click the first point to close the path, shift keeps new
+//! segments and handles at 45° steps, and enter or esc finishes the path.
+//! Each point is one history entry. Vector edit mode's pen places points
+//! with [`drag_handles`] too.
 
 use gpui::{CursorStyle, Keystroke};
 use misketch_core::geometry::{Point, Vec2};
-use misketch_core::{HandleSide, NodeId, PointId, SubpathId};
+use misketch_core::{HandleMode, HandleSide, NodeId, PointId, SubpathId};
 use misketch_editor::Targets;
 use misketch_editor::commands::{
-    LayerDelete, SelectionSet, VectorAddPoint, VectorClose, VectorSetHandle, VectorStartPath,
+    LayerDelete, SelectionSet, VectorAddPoint, VectorClose, VectorSetHandle, VectorSetPointMode,
+    VectorStartPath,
 };
 use misketch_editor::snap::Segment;
 
@@ -22,6 +25,43 @@ use crate::canvas::picking::Picker;
 const CLOSE_DISTANCE: f32 = 6.;
 /// Pointer travel, in screen pixels, that turns a click into a handle drag.
 const DRAG_THRESHOLD: f32 = 3.;
+
+/// Follows a drag that began at `press` on the just-placed `point`: past
+/// the drag threshold, the point gets handles toward the pointer, mirrored
+/// on both sides, or with alt only the outgoing one (a broken point); shift
+/// keeps them at 45° steps. Runs inside the gesture that placed the point.
+pub(super) fn drag_handles(
+    layer: NodeId,
+    point: PointId,
+    press: &Pointer,
+    pointer: &Pointer,
+    cx: &mut ToolContext,
+) {
+    if ((pointer.position - press.position).magnitude() as f32) < DRAG_THRESHOLD {
+        return;
+    }
+    let mut handle: Vec2 = pointer.page - press.page;
+    if pointer.modifiers.shift {
+        handle = constrain_to_45(handle);
+    }
+    let mode = if pointer.modifiers.alt {
+        HandleMode::Independent
+    } else {
+        HandleMode::Mirrored
+    };
+    cx.run(VectorSetPointMode {
+        layer,
+        points: vec![point],
+        mode,
+    });
+    cx.run(VectorSetHandle {
+        layer,
+        point,
+        side: HandleSide::Out,
+        dx: handle.x,
+        dy: handle.y,
+    });
+}
 
 /// The pen tool. See the module documentation.
 #[derive(Default)]
@@ -134,20 +174,7 @@ impl Tool for PenTool {
         let (Some((point, press)), Some(path)) = (self.placing, &self.path) else {
             return;
         };
-        if ((pointer.position - press.position).magnitude() as f32) < DRAG_THRESHOLD {
-            return;
-        }
-        let mut handle: Vec2 = pointer.page - press.page;
-        if pointer.modifiers.shift {
-            handle = constrain_to_45(handle);
-        }
-        cx.run(VectorSetHandle {
-            layer: path.layer,
-            point,
-            side: HandleSide::Out,
-            dx: handle.x,
-            dy: handle.y,
-        });
+        drag_handles(path.layer, point, &press, pointer, cx);
     }
 
     fn release(&mut self, _: &Pointer, cx: &mut ToolContext) {
