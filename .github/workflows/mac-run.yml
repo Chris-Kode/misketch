@@ -369,9 +369,17 @@ jobs:
           # Typing into a new text layer, on the empty canvas above the cards.
           "$input" text-tool; "$input" click $((x + 262)) $((y + 100))
           "$input" type "Typed on a Mac"; "$input" escape; mark 11-typed-text
-          # A control in the top bar, which lies in the window's title bar area.
+          # Controls in the top bar, which lies in the window's title bar area:
+          # the page menu (opens on press) and Share (acts on a click).
           "$input" click $((x + 226)) $((y + 20)); sleep 1; mark 11b-page-menu
           "$input" escape; sleep 1
+          "$input" click $((x + width - 89)) $((y + 20)); sleep 1; mark 11c-share
+          "$input" escape; sleep 1
+          # Dragging the window by the empty middle of its top bar, then back.
+          "$input" windows > "$OUT/window-before-drag.txt"
+          "$input" drag $((x + 700)) $((y + 20)) 60 40 30; sleep 1
+          "$input" windows > "$OUT/window-after-drag.txt"; mark 11d-window-dragged
+          "$input" drag $((x + 760)) $((y + 60)) -60 -40 30; sleep 1
           # The presentation window.
           "$input" present; sleep 2; mark 12-presentation
           "$input" escape; sleep 1
