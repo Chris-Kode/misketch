@@ -21,7 +21,7 @@ use super::canvas::TextSelection;
 use crate::{
     components::{EmptyState, PanelSection, ScrollArea},
     inspector::{
-        Edits, Holders, Inspection, SectionSlot, Selection, TextRange, sections,
+        Edits, Holders, Inspection, LinkedAssets, SectionSlot, Selection, TextRange, sections,
         variables_dialog::{CloseVariables, VariablesDialog},
     },
     session::{Session, SessionEvent},
@@ -160,6 +160,12 @@ impl InspectorPanel {
         self.mode = mode;
         cx.emit(InspectorEvent::ModeChanged(mode));
         self.refresh(window, cx);
+    }
+
+    /// Offers the styles and variables of linked libraries in the pickers:
+    /// `source` answers the libraries as last read (it must not read them).
+    pub fn set_libraries(&mut self, source: impl Fn(&App) -> Vec<LinkedAssets> + 'static) {
+        self.edits.set_libraries(source);
     }
 
     /// Selects `source`, switches to Prototype mode and opens the popover

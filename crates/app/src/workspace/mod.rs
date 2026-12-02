@@ -231,6 +231,28 @@ impl Workspace {
         let assets = cx.new(|cx| AssetsPanel::new(session.clone(), libraries.clone(), window, cx));
         let history = cx.new(|cx| HistoryPanel::new(session.clone(), window, cx));
         let inspector = cx.new(|cx| InspectorPanel::new(session.clone(), window, cx));
+        // The pickers offer linked libraries' styles and variables, as the
+        // libraries model last read them.
+        let library_source = libraries.downgrade();
+        inspector.update(cx, |inspector, _| {
+            inspector.set_libraries(move |cx| {
+                let Some(libraries) = library_source.upgrade() else {
+                    return Vec::new();
+                };
+                libraries
+                    .read(cx)
+                    .libraries()
+                    .iter()
+                    .filter_map(|library| {
+                        Some(crate::inspector::LinkedAssets {
+                            id: library.linked.id,
+                            name: library.linked.name.clone().into(),
+                            snapshot: library.snapshot.as_ref().ok()?.clone(),
+                        })
+                    })
+                    .collect()
+            })
+        });
         let thread = cx.new(|cx| ThreadPanel::new(session.clone(), window, cx));
         cx.subscribe_in(
             &thread,

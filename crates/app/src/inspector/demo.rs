@@ -10,7 +10,8 @@
 //! and `critic-image` select a text with mixed styles, an auto layout frame
 //! with bound variables, a boolean, and a layer with an image fill (from
 //! the PNG named by `MISKETCH_INSPECTOR_DEMO_IMAGE`). Every variant adds a
-//! few local styles and variables.
+//! few local styles and variables, and links the project named by
+//! `MISKETCH_INSPECTOR_DEMO_LIBRARY` as a library.
 
 use gpui::{App, Entity};
 use serde_json::{Value, json};
@@ -76,6 +77,9 @@ pub fn build(session: &Entity<Session>, cx: &mut App) {
             "gradient" => vec![key("gradient")],
             _ => Vec::new(),
         };
+        if let Ok(path) = std::env::var("MISKETCH_INSPECTOR_DEMO_LIBRARY") {
+            report(session.run_json("library.link", json!({ "path": path }), cx));
+        }
         let _ = session.run_json("selection.set", json!({ "layers": selection }), cx);
         if let Some(subject) = what.strip_prefix("critic-") {
             critic(session, subject, &key, cx);

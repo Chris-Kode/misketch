@@ -9,7 +9,9 @@ use gpui::{
     AnyElement, Context, Entity, Hsla, IntoElement, SharedString, Subscription, Window, div,
     prelude::*,
 };
-use misketch_core::{Node, PaintKind, StyleId, StyleSlot, StyleValue};
+use misketch_core::{
+    LibraryAsset, LinkedLibraryId, Node, PaintKind, StyleId, StyleSlot, StyleValue,
+};
 use misketch_editor::{
     Targets,
     commands::{StyleApply, StyleCreate, StyleDetach, StyleUpdate},
@@ -123,7 +125,7 @@ impl<V: 'static> StyleSlotControl<V> {
         let library = selection.document().library();
         let kind = self.slot.kind();
         let current = self.applied();
-        let styles: Vec<(StyleId, SearchItem)> = library
+        let local = library
             .styles()
             .into_iter()
             .filter(|(_, style)| style.value.kind() == kind)
@@ -135,10 +137,36 @@ impl<V: 'static> StyleSlotControl<V> {
                     checked: Some(id) == current,
                     ..SearchItem::new(name)
                 };
-                (id, item)
-            })
-            .collect();
-        let ids: Vec<StyleId> = styles.iter().map(|(id, _)| *id).collect();
+                ((None, id), item)
+            });
+        // Linked libraries' styles follow, under the library's name.
+        let linked = self.edits.libraries(cx).into_iter().flat_map(|linked| {
+            let document = linked.snapshot.document();
+            linked
+                .snapshot
+                .assets()
+                .into_iter()
+                .filter_map(|asset| match asset.asset {
+                    LibraryAsset::Style(id) => Some(id),
+                    _ => None,
+                })
+                .filter_map(|id| {
+                    let style = document.library().style(id)?;
+                    (style.value.kind() == kind).then(|| {
+                        let item = SearchItem {
+                            group: Some(linked.name.clone()),
+                            swatch: style_swatch(&style.value),
+                            ..SearchItem::new(style.name.clone())
+                        };
+                        ((Some(linked.id), id), item)
+                    })
+                })
+                .collect::<Vec<_>>()
+        });
+        let styles: Vec<((Option<LinkedLibraryId>, StyleId), SearchItem)> =
+            local.chain(linked).collect();
+        let ids: Vec<(Option<LinkedLibraryId>, StyleId)> =
+            styles.iter().map(|(id, _)| *id).collect();
         let items = styles.into_iter().map(|(_, item)| item).collect();
         let list = cx.new(|cx| SearchList::new("Search styles", items, window, cx));
         let name = cx.new(|cx| Field::text("", "", window, cx).placeholder("New style name", cx));
@@ -147,11 +175,13 @@ impl<V: 'static> StyleSlotControl<V> {
         let edits = self.edits.clone();
         let events = cx.subscribe(&list, move |section, _, event, cx| {
             let SearchListEvent::Chosen(index) = event;
-            if let Some(style) = ids.get(*index).copied() {
+            if let Some((library, style)) = ids.get(*index).copied() {
+                // A library's style is copied into the file in the same
+                // history entry, then applies as a local one.
                 let write = Write::command(StyleApply {
                     layers: Targets::selection(),
                     style,
-                    library: None,
+                    library,
                     slot: Some(slot),
                 });
                 edits.commit(write, cx);

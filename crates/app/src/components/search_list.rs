@@ -3,7 +3,8 @@
 //! styles, variables). Items can be grouped (a header row per group while
 //! nothing is typed), carry a swatch, a trailing mono detail, a check mark,
 //! and be set in their own font family. Typing filters by fuzzy match over
-//! the group and label; Enter chooses the first match.
+//! the group and label, keeping grouped matches under their headers (flat
+//! lists rank the best matches first); Enter chooses the first match.
 
 use std::rc::Rc;
 
@@ -162,11 +163,18 @@ impl SearchList {
                     fuzzy_match(&query, &text).map(|found| (index, found.score))
                 })
                 .collect();
-            matches.sort_by_key(|(index, score)| (std::cmp::Reverse(*score), *index));
-            matches
-                .into_iter()
-                .map(|(index, _)| Line::Item(index))
-                .collect()
+            // Grouped lists keep their order and headers, so matches stay
+            // under the group (collection, library) they come from; flat
+            // lists put the best matches first.
+            if self.items.iter().any(|item| item.group.is_some()) {
+                self.grouped(matches.into_iter().map(|(index, _)| index))
+            } else {
+                matches.sort_by_key(|(index, score)| (std::cmp::Reverse(*score), *index));
+                matches
+                    .into_iter()
+                    .map(|(index, _)| Line::Item(index))
+                    .collect()
+            }
         };
         self.scroll.scroll_to_item(0, gpui::ScrollStrategy::Top);
         cx.notify();
