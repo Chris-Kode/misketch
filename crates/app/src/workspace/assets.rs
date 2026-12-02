@@ -30,6 +30,8 @@ use crate::{
 
 /// How long the document must stay still before thumbnails are redrawn.
 const REDRAW_DELAY: Duration = Duration::from_millis(300);
+/// How long edits must pause before the components are listed again.
+const RELOAD_DELAY: Duration = Duration::from_millis(150);
 
 /// Device pixels per page pixel at most in a thumbnail, so tiny components
 /// are not blown up past a sharp 2x.
@@ -97,6 +99,8 @@ pub struct AssetsPanel {
     assets: Vec<Asset>,
     thumbnails: HashMap<ThumbnailKey, Arc<RenderImage>>,
     redraw: Option<Task<()>>,
+    /// Lists the components again once edits pause.
+    pending_reload: Option<Task<()>>,
     menu: MenuSlot,
     _subscriptions: Vec<Subscription>,
 }
@@ -124,7 +128,7 @@ impl AssetsPanel {
         let subscriptions = vec![
             cx.subscribe(&session, |this, _, event, cx| {
                 if matches!(event, SessionEvent::Document) {
-                    this.reload(cx);
+                    this.reload_soon(cx);
                 }
             }),
             cx.observe(&libraries, |this, _, cx| this.reload(cx)),
@@ -142,11 +146,22 @@ impl AssetsPanel {
             assets: Vec::new(),
             thumbnails: HashMap::new(),
             redraw: None,
+            pending_reload: None,
             menu: MenuSlot::default(),
             _subscriptions: subscriptions,
         };
         panel.reload(cx);
         panel
+    }
+
+    /// After an edit, lists the components again once edits pause for
+    /// [`RELOAD_DELAY`]: listing reads the whole document, too much to do
+    /// on every frame of a drag.
+    fn reload_soon(&mut self, cx: &mut Context<Self>) {
+        self.pending_reload = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(RELOAD_DELAY).await;
+            let _ = this.update(cx, |this, cx| this.reload(cx));
+        }));
     }
 
     /// Lists the components again and redraws their thumbnails once the

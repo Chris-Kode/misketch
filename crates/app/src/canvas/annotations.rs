@@ -34,15 +34,29 @@ pub struct PinRef {
 /// enter, `false` on leave).
 pub type PinHandler = Rc<dyn Fn(PinRef, bool, &mut Window, &mut App)>;
 
-/// The page's annotations, read once per document revision. See the module
-/// documentation.
+/// The page's annotations. See the module documentation.
+///
+/// Reading every layer of a page for notes costs about as much as the page
+/// is large, so the full read happens when the page changes or edits pause
+/// ([`Annotations::rescan`]); on every other revision only the layers known
+/// to carry notes are read again, so pins follow a drag at no cost.
 #[derive(Default)]
 pub struct Annotations {
-    cache: Option<(NodeId, u64, Vec<AnnotationEntry>)>,
+    cache: Option<Cached>,
+}
+
+struct Cached {
+    page: NodeId,
+    revision: u64,
+    /// Whether the next read covers the whole page.
+    rescan: bool,
+    entries: Vec<AnnotationEntry>,
 }
 
 impl Annotations {
-    /// The annotations of `page`, read again when the document changed.
+    /// The annotations of `page` as of the current revision, for the layers
+    /// known to carry notes (the whole page after [`Annotations::rescan`]
+    /// or on a new page).
     pub fn entries(
         &mut self,
         session: &Entity<Session>,
@@ -50,28 +64,62 @@ impl Annotations {
         cx: &mut App,
     ) -> &[AnnotationEntry] {
         let revision = session.read(cx).editor().document().revision();
-        let current = self
-            .cache
-            .as_ref()
-            .is_some_and(|(at, seen, _)| *at == page && *seen == revision);
-        if !current {
-            let entries = session
-                .update(cx, |session, cx| {
-                    session.run(
+        let (scan, known) = match &self.cache {
+            Some(cached) if cached.page == page && !cached.rescan => {
+                if cached.revision == revision {
+                    return &self.cache.as_ref().expect("just matched").entries;
+                }
+                let mut layers: Vec<NodeId> =
+                    cached.entries.iter().map(|entry| entry.layer).collect();
+                layers.dedup();
+                (false, layers)
+            }
+            _ => (true, Vec::new()),
+        };
+        let entries = session.update(cx, |session, cx| {
+            if scan {
+                return session
+                    .run(
                         AnnotationList {
                             layer: None,
                             page: Some(page),
                         },
                         cx,
                     )
+                    .unwrap_or_default();
+            }
+            known
+                .into_iter()
+                .flat_map(|layer| {
+                    session
+                        .run(
+                            AnnotationList {
+                                layer: Some(layer),
+                                page: None,
+                            },
+                            cx,
+                        )
+                        .unwrap_or_default()
                 })
-                .unwrap_or_default();
-            self.cache = Some((page, revision, entries));
+                .collect()
+        });
+        &self
+            .cache
+            .insert(Cached {
+                page,
+                revision,
+                rescan: false,
+                entries,
+            })
+            .entries
+    }
+
+    /// Reads the whole page again on the next call to
+    /// [`Annotations::entries`], to find notes added or removed anywhere.
+    pub fn rescan(&mut self) {
+        if let Some(cached) = &mut self.cache {
+            cached.rescan = true;
         }
-        self.cache
-            .as_ref()
-            .map(|(_, _, entries)| entries.as_slice())
-            .unwrap_or_default()
     }
 }
 

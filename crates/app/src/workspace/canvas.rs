@@ -66,6 +66,9 @@ use crate::{
 const SCROLL_ZOOM_RATE: f64 = std::f64::consts::LN_2 / 200.;
 /// How many frames the paint statistics cover.
 const STATS_WINDOW: usize = 60;
+/// How long edits must pause before the canvas looks for annotations
+/// anywhere on the page again.
+const ANNOTATION_RESCAN_DELAY: Duration = Duration::from_millis(250);
 
 /// What the canvas tells its owner.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -138,6 +141,8 @@ pub struct CanvasView {
     selected_connection: Option<ConnectionRef>,
     /// The page's annotations (Dev Mode pins).
     annotations: Annotations,
+    /// Reads the page's annotations again once edits pause.
+    annotation_rescan: Option<Task<()>>,
     /// The annotation pin clicked open, and the one under the pointer.
     open_pin: Option<PinRef>,
     hovered_pin: Option<PinRef>,
@@ -194,8 +199,8 @@ impl CanvasView {
                     let hovered = session.read(cx).hovered_layer();
                     this.set_hovered_layer(hovered, cx);
                 }
+                SessionEvent::Document => this.rescan_annotations_soon(cx),
                 SessionEvent::Pixels
-                | SessionEvent::Document
                 | SessionEvent::Selection(_)
                 | SessionEvent::History
                 | SessionEvent::Comments
@@ -235,6 +240,7 @@ impl CanvasView {
             selected_connection: None,
             title_offset: None,
             annotations: Annotations::default(),
+            annotation_rescan: None,
             open_pin: None,
             hovered_pin: None,
             guide: None,
@@ -796,6 +802,21 @@ impl CanvasView {
     ) {
         window.focus(&self.focus_handle, cx);
         self.start_picking(Eyedropper::for_callback(Box::new(picked)), cx);
+    }
+
+    /// After an edit, once edits pause for [`ANNOTATION_RESCAN_DELAY`],
+    /// looks for annotations anywhere on the page (between edits, only the
+    /// layers known to carry notes are followed).
+    fn rescan_annotations_soon(&mut self, cx: &mut Context<Self>) {
+        self.annotation_rescan = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(ANNOTATION_RESCAN_DELAY)
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.annotations.rescan();
+                cx.notify();
+            });
+        }));
     }
 
     /// Shows or hides the prototype on the canvas: connection noodles, the
