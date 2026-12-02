@@ -128,8 +128,12 @@ impl Session {
         let remote_calls = cx.spawn(async move |session, cx| {
             while let Ok(call) = incoming.recv().await {
                 let alive = session.update(cx, |session, cx| {
+                    let before = session.editor.document().revision();
                     call(&mut session.editor);
                     session.publish(cx);
+                    if session.editor.document().revision() != before {
+                        session.warm_hit_testing(cx);
+                    }
                 });
                 if alive.is_err() {
                     break;
@@ -371,6 +375,21 @@ impl Session {
             }
         }
         cx.notify();
+    }
+
+    /// Brings each page's hit-testing index up to date on a background
+    /// thread. After the agent adds hundreds of layers, the next pointer
+    /// move over the canvas would otherwise pay for all of them in one
+    /// frame. The index is shared with the document the canvas reads.
+    fn warm_hit_testing(&self, cx: &mut Context<Self>) {
+        let document = self.editor.document().clone();
+        cx.background_executor()
+            .spawn(async move {
+                for page in document.canvas_pages() {
+                    document.hit_test(page, misketch_core::geometry::Point::ORIGIN, 0.0);
+                }
+            })
+            .detach();
     }
 
     fn save_soon(&mut self, cx: &mut Context<Self>) {
