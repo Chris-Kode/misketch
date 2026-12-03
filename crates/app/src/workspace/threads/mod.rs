@@ -46,7 +46,7 @@ use crate::{
     },
     icons::Icon,
     keymap::RunCommand,
-    session::Session,
+    session::{Session, SessionEvent},
     theme::{Theme, ThemeStyled, TypeStyle, metrics},
 };
 
@@ -178,6 +178,12 @@ impl ThreadsPanel {
                 }
             }
         });
+        // The empty list offers quick actions while something is selected.
+        let selecting = cx.subscribe(&session, |this, _, event: &SessionEvent, cx| {
+            if matches!(event, SessionEvent::Selection(_)) && this.shown == Shown::List {
+                cx.notify();
+            }
+        });
         // Status lines count seconds while threads work.
         let ticking = cx.spawn(async move |panel: WeakEntity<Self>, cx| {
             loop {
@@ -208,7 +214,7 @@ impl ThreadsPanel {
             list_scroll: ScrollHandle::new(),
             messages_scroll: ScrollHandle::new(),
             seen: (0, 0),
-            _subscriptions: vec![composing, threads, streaming],
+            _subscriptions: vec![composing, threads, streaming, selecting],
             _ticking: ticking,
         }
     }

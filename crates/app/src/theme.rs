@@ -327,6 +327,9 @@ pub mod metrics {
     /// Below this window width the right panel overlays the canvas.
     pub const OVERLAY_BREAKPOINT: Pixels = px(1200.);
 
+    /// *Jump to Claude*'s width, for keeping it on screen: its padding,
+    /// marker, name and arrow.
+    pub const JUMP_WIDTH: Pixels = px(96.);
     /// Actor cursor arrow size.
     pub const CURSOR: Pixels = px(16.);
     /// Name tag offset right of the cursor tip.

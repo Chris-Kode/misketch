@@ -10,10 +10,12 @@ use gpui::{
     AnyElement, App, ClickEvent, Context, IntoElement, KeyBinding, MouseButton, MouseDownEvent,
     SharedString, Window, actions, div, prelude::*,
 };
+use serde_json::Value;
 
 use super::{Shown, ThreadsPanel, can_stop, delete_item, stop_item, thread_items};
 use crate::{
     agent::{self, ThreadId, ThreadStatus, ThreadSummary},
+    commands,
     components::{EmptyState, IconButton, Menu, Row, ScrollArea, row::rename_field},
     icons::Icon,
     keymap::RunCommand,
@@ -84,7 +86,13 @@ impl ThreadsPanel {
             .filter(|_| !rows.is_empty())
             .map(|text| problem_line(text, cx));
         let content = if rows.is_empty() {
-            EmptyState::new(problem.unwrap_or_else(|| EMPTY.to_owned())).into_any_element()
+            let offered = problem.is_none() && !self.selection(cx).is_empty();
+            let line = EmptyState::new(problem.unwrap_or_else(|| EMPTY.to_owned()));
+            if offered {
+                line.rows(quick_action_rows()).into_any_element()
+            } else {
+                line.into_any_element()
+            }
         } else {
             let rows: Vec<AnyElement> = rows.iter().map(|row| self.render_row(row, cx)).collect();
             ScrollArea::new("thread-list")
@@ -313,6 +321,19 @@ impl ThreadsPanel {
             self.open_row_menu(id, None, window, cx);
         }
     }
+}
+
+/// The quick actions about the selection, as rows named as their commands.
+fn quick_action_rows() -> impl Iterator<Item = Row> {
+    commands::quick_actions()
+        .enumerate()
+        .map(|(index, (name, arguments))| {
+            let arguments: Value = serde_json::from_str(arguments).unwrap_or_default();
+            Row::new(("quick-action", index), name).on_click(move |_, window, cx| {
+                let run = RunCommand::with_arguments("thread.quick_action", arguments.clone());
+                window.dispatch_action(Box::new(run), cx);
+            })
+        })
 }
 
 /// Why Claude cannot work, over the rows: the warning icon and the text in

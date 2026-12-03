@@ -435,6 +435,29 @@ impl Agent {
         }
     }
 
+    /// The title of the thread whose agent actor is `actor`.
+    pub fn title_of(&self, actor: ActorId) -> Option<String> {
+        self.threads
+            .iter()
+            .find(|thread| thread.actor() == Some(actor))
+            .map(|thread| thread.record.title.clone())
+            .filter(|title| !title.is_empty())
+    }
+
+    /// What `actor`'s name tag says of its thread, while more than one
+    /// works: the title, cut to 24 characters (DESIGN.md §7.3).
+    pub fn tag_title(&self, actor: ActorId) -> Option<String> {
+        const TAG_TITLE_CHARS: usize = 24;
+        if self.working_count() < 2 {
+            return None;
+        }
+        let title = self.title_of(actor)?;
+        Some(match title.char_indices().nth(TAG_TITLE_CHARS) {
+            Some((cut, _)) => format!("{}…", title[..cut].trim_end()),
+            None => title,
+        })
+    }
+
     /// What agent actor `actor` is doing while its run works, in the
     /// activity words of DESIGN.md §7.3, for its name tag.
     pub fn activity_of(&self, actor: ActorId) -> Option<String> {

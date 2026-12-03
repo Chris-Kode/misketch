@@ -31,6 +31,7 @@ use misketch_editor::commands::{
     SelectionParent, SelectionSet, ViewFollow, ViewSet,
 };
 use misketch_editor::{CommentId, RunId, Targets};
+use serde_json::json;
 
 use super::assets::DraggedComponent;
 use super::threads::{Composer, ComposerEvent, Transcript, said_message};
@@ -60,12 +61,23 @@ use crate::{
     components::{
         MenuSlot,
         text_input::{self, TextInput, TextInputEvent},
+        tooltip::Tooltip,
     },
+    icons::Icon,
     keymap::RunCommand,
     session::{Session, SessionEvent},
-    theme::{Theme, ThemeStyled, TypeStyle, metrics, motion},
+    theme::{PresenceColor, Theme, ThemeStyled, TypeStyle, metrics, motion, radius},
     toolbar::Tool as ToolKind,
 };
+
+/// A side of the canvas.
+#[derive(Clone, Copy)]
+enum Edge {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
 
 /// How much one pixel of vertical ⌘-scroll changes the zoom, as a factor
 /// exponent: scrolling 200px doubles or halves it.
@@ -992,6 +1004,96 @@ impl CanvasView {
         })
     }
 
+    /// *Jump to Claude* (DESIGN.md §8, *Canvas overlays*): while a working
+    /// agent's cursor is outside your view, a control inside the canvas edge
+    /// nearest to it, pointing there. Pressing it centers your view on the
+    /// cursor.
+    fn jump_to_claude(
+        &self,
+        projection: &Projection,
+        cx: &App,
+    ) -> Option<impl IntoElement + use<>> {
+        let editor = self.session.read(cx).editor();
+        let (actor, cursor) = self.presence.away(editor, projection.visible_page())?;
+        let tooltip = match self.agent.read(cx).title_of(actor) {
+            Some(title) => format!("Jump to Claude: {title}"),
+            None => "Jump to Claude".to_owned(),
+        };
+        let region = projection.region();
+        let at = projection.to_window(cursor) - region.origin;
+        let width = region.size.width - self.covered_right;
+        let height = region.size.height;
+        let inset = metrics::SPACE_2;
+        // Clear of the toolbar, which floats at the bottom center.
+        let bottom = metrics::SPACE_4 + metrics::TOOLBAR_HEIGHT + inset;
+        // Room the box takes along the edge it sits on.
+        let along = |at: Pixels, length: Pixels, size: Pixels, end: Pixels| {
+            (at - size / 2.).max(inset).min(length - size - end)
+        };
+        let x = along(at.x, width, metrics::JUMP_WIDTH, inset);
+        let y = along(at.y, height, metrics::CONTROL_HEIGHT, bottom);
+        let overshoot = [
+            (Edge::Left, -at.x),
+            (Edge::Right, at.x - width),
+            (Edge::Top, -at.y),
+            (Edge::Bottom, at.y - height),
+        ];
+        let edge = overshoot
+            .into_iter()
+            .max_by(|(_, a), (_, b)| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
+            .map_or(Edge::Right, |(edge, _)| edge);
+        let toward = (f32::from(at.y) - f32::from(height) / 2.)
+            .atan2(f32::from(at.x) - f32::from(width) / 2.);
+        let theme = Theme::of(cx);
+        let colors = *theme.colors();
+        let control = div()
+            .id("jump-to-claude")
+            .absolute()
+            .map(|this| match edge {
+                Edge::Left => this.left(inset).top(y),
+                Edge::Right => this.right(self.covered_right + inset).top(y),
+                Edge::Top => this.top(inset).left(x),
+                Edge::Bottom => this.bottom(bottom).left(x),
+            })
+            .floating(theme)
+            .rounded(radius::R2)
+            .flex()
+            .items_center()
+            .gap(metrics::SPACE_1)
+            .h(metrics::CONTROL_HEIGHT)
+            .px(metrics::SPACE_2)
+            .cursor_pointer()
+            .hover(|style| style.bg(colors.surface_hover))
+            .occlude()
+            .tooltip(Tooltip::builder(tooltip, None))
+            .tooltip_show_delay(motion::TOOLTIP_DELAY)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(move |_, window, cx| {
+                let run =
+                    RunCommand::with_arguments("view.set", json!({ "x": cursor.x, "y": cursor.y }));
+                window.dispatch_action(Box::new(run), cx);
+            })
+            .child(
+                div()
+                    .flex_none()
+                    .size(metrics::AGENT_MARKER)
+                    .bg(PresenceColor::Agent.fill()),
+            )
+            .child(
+                div()
+                    .type_style(TypeStyle::Label)
+                    .text_color(colors.text)
+                    .child("Claude"),
+            )
+            .child(
+                Icon::ArrowRight
+                    .element()
+                    .rotated(toward)
+                    .text_color(colors.text),
+            );
+        Some(control)
+    }
+
     fn rescan_annotations_soon(&mut self, cx: &mut Context<Self>) {
         self.annotation_rescan = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
@@ -1727,9 +1829,13 @@ impl Render for CanvasView {
         };
         let editor = self.session.read(cx).editor();
         let agent = self.agent.read(cx);
-        let presence = self
-            .presence
-            .elements(editor, &projection, &|actor| agent.activity_of(actor));
+        let presence = self.presence.elements(
+            editor,
+            &projection,
+            &|actor| agent.activity_of(actor),
+            &|actor| agent.tag_title(actor),
+        );
+        let jump = self.jump_to_claude(&projection, cx);
         let weak = cx.entity().downgrade();
         let comment_pins = comments::pins(
             editor,
@@ -1826,6 +1932,7 @@ impl Render for CanvasView {
             .children(comment_pins)
             .children(annotation_pins)
             .children(comment_popover)
+            .children(jump)
             .children(
                 self.menu
                     .render(cx, |canvas: &mut CanvasView| &mut canvas.menu),

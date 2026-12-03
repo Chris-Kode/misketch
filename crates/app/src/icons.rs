@@ -6,7 +6,9 @@
 //! glyphs stay crisp at 1x. The SVG documents are generated from the path data
 //! below and served from the binary by [`crate::assets::Assets`].
 
-use gpui::{App, IntoElement, RenderOnce, StyleRefinement, Styled, Svg, Window, svg};
+use gpui::{
+    App, IntoElement, RenderOnce, StyleRefinement, Styled, Svg, Transformation, Window, svg,
+};
 
 use crate::theme::metrics;
 
@@ -50,6 +52,8 @@ icons! {
         r#"<path d="M3.5 12.5L12.5 3.5"/>"#;
     Arrow => "arrow", "Arrow shapes.",
         r#"<path d="M3.5 12.5L12.5 3.5M7.25 3.5H12.5V8.75"/>"#;
+    ArrowRight => "arrow-right", "Toward something out of view (turned to point at it).",
+        r#"<path d="M2.75 8H13.25M9 3.75L13.25 8L9 12.25"/>"#;
     Polygon => "polygon", "Polygon shapes.",
         r#"<path d="M8 2.75L13.25 12.75H2.75Z"/>"#;
     Star => "star", "Star shapes.",
@@ -242,6 +246,16 @@ impl IntoElement for Icon {
 #[derive(IntoElement)]
 pub struct IconElement {
     svg: Svg,
+}
+
+impl IconElement {
+    /// Turns the glyph clockwise by `radians` about its center.
+    pub fn rotated(mut self, radians: f32) -> Self {
+        self.svg = self
+            .svg
+            .with_transformation(Transformation::rotate(gpui::radians(radians)));
+        self
+    }
 }
 
 impl Styled for IconElement {

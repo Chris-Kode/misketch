@@ -240,6 +240,14 @@ impl Transcript {
         if let Some(changes) = message.changes
             && let Some(run) = changes.run
         {
+            if !changes.reverted {
+                buttons.push(
+                    Button::new(("show-changes", run.0), "Show changes")
+                        .kind(ButtonKind::Quiet)
+                        .on_click(run_command("history.select_run", json!({ "run": run.0 })))
+                        .into_any_element(),
+                );
+            }
             buttons.push(
                 Button::new(("view-in-history", run.0), "View in history")
                     .kind(ButtonKind::Quiet)
@@ -265,7 +273,7 @@ impl Transcript {
             buttons.push(
                 Button::new("dismiss", "Dismiss")
                     .kind(ButtonKind::Quiet)
-                    .on_click(run_on_thread("thread.dismiss", json!({ "thread": id.0 })))
+                    .on_click(run_command("thread.dismiss", json!({ "thread": id.0 })))
                     .into_any_element(),
             );
         }
@@ -276,7 +284,7 @@ impl Transcript {
                 Button::new("retry", "Retry")
                     .kind(ButtonKind::Quiet)
                     .disabled(claude_missing)
-                    .on_click(run_on_thread("thread.retry", json!({ "thread": id.0 })))
+                    .on_click(run_command("thread.retry", json!({ "thread": id.0 })))
                     .into_any_element(),
             );
         }
@@ -300,7 +308,7 @@ impl Transcript {
             .child(
                 Button::new(("cancel-queued", queued.0), "Cancel")
                     .kind(ButtonKind::Quiet)
-                    .on_click(run_on_thread(
+                    .on_click(run_command(
                         "thread.cancel_queued",
                         json!({ "thread": id.0, "message": queued.0 }),
                     )),
@@ -343,11 +351,11 @@ fn your_block(message: Stateful<gpui::Div>, cx: &App) -> Stateful<gpui::Div> {
 fn stop_button(id: ThreadId) -> impl IntoElement {
     Button::new("stop", "Stop")
         .kind(ButtonKind::Quiet)
-        .on_click(run_on_thread("thread.stop", json!({ "thread": id.0 })))
+        .on_click(run_command("thread.stop", json!({ "thread": id.0 })))
 }
 
-/// A click that runs the thread command `command` with `arguments`.
-fn run_on_thread<E>(
+/// A click that runs the command `command` with `arguments`.
+fn run_command<E>(
     command: &'static str,
     arguments: Value,
 ) -> impl Fn(&E, &mut Window, &mut App) + 'static {

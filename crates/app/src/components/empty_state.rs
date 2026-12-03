@@ -1,5 +1,5 @@
 //! Empty state (DESIGN.md §8): one line of `--type-body` in `--text-2` and one
-//! quiet button. No illustration.
+//! quiet button, or full-width rows under it. No illustration.
 
 use gpui::{AnyElement, App, IntoElement, SharedString, Window, div, prelude::*};
 
@@ -10,6 +10,7 @@ use crate::theme::{Theme, ThemeStyled, TypeStyle, metrics};
 pub struct EmptyState {
     text: SharedString,
     actions: Vec<AnyElement>,
+    rows: Vec<AnyElement>,
 }
 
 impl EmptyState {
@@ -18,12 +19,20 @@ impl EmptyState {
         Self {
             text: text.into(),
             actions: Vec::new(),
+            rows: Vec::new(),
         }
     }
 
     /// Adds an action, normally one quiet [`super::Button`].
     pub fn action(mut self, action: impl IntoElement) -> Self {
         self.actions.push(action.into_any_element());
+        self
+    }
+
+    /// Adds full-width rows under the line.
+    pub fn rows(mut self, rows: impl IntoIterator<Item = impl IntoElement>) -> Self {
+        self.rows
+            .extend(rows.into_iter().map(IntoElement::into_any_element));
         self
     }
 }
@@ -37,15 +46,21 @@ impl RenderOnce for EmptyState {
             .items_center()
             .justify_center()
             .gap(metrics::SPACE_2)
-            .p(metrics::SPACE_4)
+            .py(metrics::SPACE_4)
             .size_full()
             .child(
                 div()
+                    .px(metrics::SPACE_4)
                     .type_style(TypeStyle::Body)
                     .text_color(colors.text_2)
                     .text_center()
                     .child(self.text),
             )
-            .child(div().flex().gap(metrics::SPACE_1).children(self.actions))
+            .when(!self.actions.is_empty(), |this| {
+                this.child(div().flex().gap(metrics::SPACE_1).children(self.actions))
+            })
+            .when(!self.rows.is_empty(), |this| {
+                this.child(div().flex().flex_col().w_full().children(self.rows))
+            })
     }
 }

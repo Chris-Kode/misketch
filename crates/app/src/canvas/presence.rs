@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{AnyElement, App, IntoElement, Pixels, SharedString, point, px};
 use misketch_core::NodeId;
-use misketch_core::geometry::Point;
+use misketch_core::geometry::{Point, Rect};
 use misketch_editor::{ActorId, ActorKind, Editor, Status};
 
 use super::viewport::Projection;
@@ -39,6 +39,9 @@ pub struct Presence {
     last_seen: HashMap<ActorId, (Actor, Status)>,
     /// Agents that have left the file, their cursors fading out.
     departing: Vec<Departing>,
+    /// Which cursor moved when: each one's latest move, numbered.
+    moved: HashMap<ActorId, u64>,
+    moves: u64,
 }
 
 /// A fade in or out over `duration`, from `started`.
@@ -98,6 +101,14 @@ impl Presence {
             let target = as_pixels(cursor);
             seen.push(actor.id);
             let joined = !self.glides.contains_key(&actor.id);
+            if self
+                .glides
+                .get(&actor.id)
+                .is_none_or(|glide| glide.target() != target)
+            {
+                self.moves += 1;
+                self.moved.insert(actor.id, self.moves);
+            }
             self.glides
                 .entry(actor.id)
                 .and_modify(|glide| {
@@ -131,6 +142,7 @@ impl Presence {
             }
         }
         self.glides.retain(|id, _| seen.contains(id));
+        self.moved.retain(|id, _| seen.contains(id));
         self.last_seen.retain(|id, _| seen.contains(id));
         self.arriving
             .retain(|id, fade| seen.contains(id) && fade.is_running());
@@ -219,17 +231,36 @@ impl Presence {
         tagged
     }
 
+    /// The working agent whose cursor lies outside `visible` (a page area)
+    /// and moved last, with where its cursor is: whom *Jump to Claude* goes
+    /// to.
+    pub fn away(&self, editor: &Editor, visible: Rect) -> Option<(ActorId, Point)> {
+        let you = editor.actor(editor.you())?;
+        editor
+            .actors()
+            .filter(|actor| {
+                actor.kind == ActorKind::Agent
+                    && actor.page == you.page
+                    && matches!(actor.status, Status::Reading { .. } | Status::Editing)
+            })
+            .filter_map(|actor| Some((actor.id, actor.cursor?)))
+            .filter(|(_, cursor)| !visible.contains(*cursor))
+            .max_by_key(|(actor, _)| self.moved.get(actor).copied())
+    }
+
     /// The selections and cursors of everyone else on your page, positioned
     /// inside the canvas region for `projection`. Selections come first so
     /// cursors draw over them. `activity` names what an agent actor is
     /// doing while its run works (`creating 12 layers`), or `None` where it
     /// does not know; its tag then reads as the editor's status
-    /// (`editing`, `reading 3 layers`).
+    /// (`editing`, `reading 3 layers`). `thread` names the actor's thread
+    /// where the tag should say it, before the status.
     pub fn elements(
         &self,
         editor: &Editor,
         projection: &Projection,
         activity: &dyn Fn(ActorId) -> Option<String>,
+        thread: &dyn Fn(ActorId) -> Option<String>,
     ) -> Vec<AnyElement> {
         let you = editor.you();
         let document = editor.document();
@@ -248,6 +279,12 @@ impl Presence {
                 && let Some(doing) = activity(actor.id)
             {
                 status = Some(doing.into());
+            }
+            if let Some(thread) = thread(actor.id) {
+                status = Some(match status {
+                    Some(status) => format!("{thread} · {status}").into(),
+                    None => thread.into(),
+                });
             }
             let (layers, mode) = outlined_layers(actor);
             let glide = self.glides.get(&actor.id);
