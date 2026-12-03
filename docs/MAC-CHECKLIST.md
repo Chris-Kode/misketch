@@ -70,7 +70,7 @@ The first launch of a downloaded, unsigned build: macOS refuses it with "misketc
 
 ## Look
 
-- [ ] Zooming far in (2,000% and more) on layers with shadows or blurs stays responsive and memory stays flat; for now such effects are not drawn once they would reach more than about 900 screen pixels.
+- [ ] Zooming far in (2,000% and more, up to 25,600%) on layers with shadows or layer blurs stays responsive, memory stays flat, and the shadows stay smooth with no squares showing. Background blurs and glass are not drawn once they would reach more than about 900 screen pixels.
 - [ ] At 2x, hairlines are one crisp pixel, asset thumbnails are sharp, and Geist and Geist Mono are the fonts in the interface.
 - [ ] Appearance › System follows the macOS setting while the app runs.
 - [ ] With Reduce Motion on (System Settings › Accessibility), nothing animates.

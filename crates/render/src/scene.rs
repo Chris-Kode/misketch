@@ -862,6 +862,22 @@ pub(crate) fn effect_reach(node: &Node) -> f64 {
         .fold(0.0, f64::max)
 }
 
+/// How far around a point a node's inner shadows read the node's own
+/// shape, in local pixels: a pixel deep inside still needs to know where
+/// the edge is.
+pub(crate) fn inner_reach(node: &Node) -> f64 {
+    node.effects
+        .iter()
+        .filter(|effect| effect.is_visible())
+        .map(|effect| match effect {
+            Effect::InnerShadow(shadow) => {
+                shadow.x.abs().max(shadow.y.abs()) + shadow.spread.abs() + blur_extent(shadow.blur)
+            }
+            _ => 0.0,
+        })
+        .fold(0.0, f64::max)
+}
+
 /// How far textures move the layer's edges outward, in local pixels.
 fn texture_reach(node: &Node) -> f64 {
     node.effects

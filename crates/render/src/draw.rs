@@ -19,7 +19,7 @@ use crate::images::{ImageCache, LayerKey};
 use crate::paint::{Placement, plus_darker, skia_blend, skia_color, source};
 use crate::scene::{
     Entry, Region, Scene, Shape, blur_extent, blur_sigma, drawing_order, draws_children,
-    effect_reach, paint_groups,
+    effect_reach, inner_reach, paint_groups,
 };
 use misketch_core::shape::StrokeClip;
 
@@ -82,14 +82,21 @@ pub(crate) fn round_out(rect: Rect) -> Option<IntRect> {
     IntRect::from_ltrb(x0 as i32, y0 as i32, x1 as i32, y1 as i32)
 }
 
-/// `rect` grown by `amount` pixels on every side.
-/// The widest reach of an effect that is still drawn, in device pixels.
-/// Zoomed far in, a shadow or blur reaches thousands of pixels past the
-/// tile being drawn, and the layer holding all of that would take hundreds
-/// of megabytes a tile, gigabytes at the largest zoom. Beyond this reach a
-/// node is drawn without its effects.
+/// The widest reach of a backdrop effect (background blur, glass) that is
+/// still drawn, in device pixels. Such an effect reads what is beneath it
+/// that far around the surface being drawn; zoomed far in that is
+/// thousands of pixels each way, hundreds of megabytes a tile. Beyond this
+/// reach the effect is left out.
 pub(crate) const WIDEST_REACH: f64 = 896.0;
 
+/// The reach of a node's own effects (shadows, layer blur), in device
+/// pixels, up to which its layer is drawn whole at full resolution. Past
+/// it the far-reaching parts are drawn smaller and scaled up
+/// ([`Painter::draw_reduced`]): a blur that wide shows no detail finer
+/// than the reduction.
+const FULL_REACH: f64 = 256.0;
+
+/// `rect` grown by `amount` pixels on every side.
 pub(crate) fn outset(rect: IntRect, amount: i32) -> IntRect {
     IntRect::from_ltrb(
         rect.left().saturating_sub(amount),
@@ -293,21 +300,25 @@ impl Painter<'_> {
         }
         // Effects read pixels around what is visible (blur, offset shadows),
         // so the layer extends past the surface by their reach.
-        let reach = (effect_reach(node) * max_scale(to_device)).ceil();
-        let effects = reach <= WIDEST_REACH;
-        let margin = if effects { reach as i32 + 2 } else { 0 };
-        let Some(layer_rect) = device_bounds.intersect(&outset(surface.rect(), margin)) else {
+        let reach = effect_reach(node).max(inner_reach(node)) * max_scale(to_device);
+        let layer = if reach <= FULL_REACH {
+            let margin = reach.ceil() as i32 + 2;
+            device_bounds
+                .intersect(&outset(surface.rect(), margin))
+                .and_then(Surface::new)
+                .map(|mut layer| {
+                    self.draw_content(id, node, entry, to_device, &mut layer, None, 1.0);
+                    self.apply_effects(node, &entry.shape, to_device, &mut layer);
+                    layer
+                })
+        } else {
+            self.draw_reduced(id, node, entry, to_device, reach, surface.rect())
+        };
+        let Some(layer) = layer else {
             return;
         };
-        let Some(mut layer) = Surface::new(layer_rect) else {
-            return;
-        };
-        self.draw_content(id, node, entry, to_device, &mut layer, None, 1.0);
-        if effects {
-            self.apply_effects(node, &entry.shape, to_device, &mut layer);
-            if self.scene.backdrop_reach(self.document, id) * self.zoom <= WIDEST_REACH {
-                self.draw_backdrop_effects(node, &entry.shape, to_device, &layer, surface, clip);
-            }
+        if self.scene.backdrop_reach(self.document, id) * self.zoom <= WIDEST_REACH {
+            self.draw_backdrop_effects(node, &entry.shape, to_device, &layer, surface, clip);
         }
         composite(
             surface,
@@ -906,59 +917,14 @@ impl Painter<'_> {
             return;
         };
         let scale = max_scale(to_device);
-        for effect in &effects {
-            if let Effect::DropShadow(shadow) = effect {
-                let mut alpha =
-                    self.shadow_alpha(node, shape, to_device, layer, &content_alpha, shadow, false);
-                gaussian_blur(
-                    &mut alpha,
-                    width as usize,
-                    height as usize,
-                    1,
-                    blur_sigma(shadow.blur) * scale,
-                );
-                if !shadow.show_behind {
-                    for (value, cover) in alpha.iter_mut().zip(&content_alpha) {
-                        *value = mul_u8(*value, 255 - cover);
-                    }
+        let shadows = self.shadows(node, shape, to_device, layer, &content_alpha);
+        compose_shadowed(&mut result, &content, &content_alpha, &shadows, |result| {
+            for effect in &effects {
+                if let Effect::Noise(noise) = effect {
+                    add_noise(result, &content_alpha, noise, to_local);
                 }
-                composite_pixmap(
-                    &mut result,
-                    &colorize(&alpha, width, height, shadow),
-                    shadow.blend_mode,
-                );
             }
-        }
-        composite_pixmap(&mut result, &content, BlendMode::Normal);
-        for effect in &effects {
-            if let Effect::Noise(noise) = effect {
-                add_noise(&mut result, &content_alpha, noise, to_local);
-            }
-        }
-        for effect in &effects {
-            if let Effect::InnerShadow(shadow) = effect {
-                let mut alpha =
-                    self.shadow_alpha(node, shape, to_device, layer, &content_alpha, shadow, true);
-                for value in alpha.iter_mut() {
-                    *value = 255 - *value;
-                }
-                gaussian_blur(
-                    &mut alpha,
-                    width as usize,
-                    height as usize,
-                    1,
-                    blur_sigma(shadow.blur) * scale,
-                );
-                for (value, cover) in alpha.iter_mut().zip(&content_alpha) {
-                    *value = mul_u8(*value, *cover);
-                }
-                composite_pixmap(
-                    &mut result,
-                    &colorize(&alpha, width, height, shadow),
-                    shadow.blend_mode,
-                );
-            }
-        }
+        });
         for effect in &effects {
             if let Effect::LayerBlur(blur) = effect {
                 let (width, height) = (width as usize, height as usize);
@@ -985,6 +951,136 @@ impl Painter<'_> {
             }
         }
         layer.pixmap = result;
+    }
+
+    /// The blurred coverage of each of the node's shadows over `layer`,
+    /// whose content has the coverage `content_alpha`: not yet cut to where
+    /// a shadow shows (outside the content for a drop shadow that does not
+    /// show behind it, inside it for an inner shadow).
+    fn shadows<'n>(
+        &self,
+        node: &'n Node,
+        shape: &Shape,
+        to_device: Affine,
+        layer: &Surface,
+        content_alpha: &[u8],
+    ) -> Shadows<'n> {
+        let (width, height) = (
+            layer.pixmap.width() as usize,
+            layer.pixmap.height() as usize,
+        );
+        let scale = max_scale(to_device);
+        let mut shadows = Shadows::default();
+        for effect in node.effects.iter().filter(|effect| effect.is_visible()) {
+            let (shadow, inner) = match effect {
+                Effect::DropShadow(shadow) => (shadow, false),
+                Effect::InnerShadow(shadow) => (shadow, true),
+                _ => continue,
+            };
+            let mut alpha =
+                self.shadow_alpha(node, shape, to_device, layer, content_alpha, shadow, inner);
+            if inner {
+                for value in alpha.iter_mut() {
+                    *value = 255 - *value;
+                }
+            }
+            gaussian_blur(
+                &mut alpha,
+                width,
+                height,
+                1,
+                blur_sigma(shadow.blur) * scale,
+            );
+            if inner {
+                shadows.inner.push((shadow, alpha));
+            } else {
+                shadows.drop.push((shadow, alpha));
+            }
+        }
+        shadows
+    }
+
+    /// The layer of a node whose effects reach more than [`FULL_REACH`]
+    /// device pixels (`reach`), for the part of it that `view` shows.
+    ///
+    /// Zoomed far in, a soft shadow reaches thousands of pixels past the
+    /// tile being drawn, and a layer holding all of that at full
+    /// resolution takes hundreds of megabytes. So the node is drawn twice:
+    /// sharp, just where `view` shows it, and reduced by a power of two
+    /// over everything the effects reach. Shadows are blurred on the
+    /// reduced copy and scaled up, then cut along the sharp content's
+    /// edge; a blurred layer is the reduced copy scaled up. The reduced
+    /// pixels sit on a grid fixed to the page, so neighbouring tiles agree.
+    fn draw_reduced(
+        &self,
+        id: NodeId,
+        node: &Node,
+        entry: &Entry,
+        to_device: Affine,
+        reach: f64,
+        view: IntRect,
+    ) -> Option<Surface> {
+        let bounds = entry.bounds?;
+        let device_bounds = round_out(to_device.transform_rect_bbox(bounds))?;
+        let mut sharp = Surface::new(device_bounds.intersect(&view)?)?;
+
+        let factor = 2f64.powf((reach / FULL_REACH).log2().ceil());
+        let reduced = Painter {
+            zoom: self.zoom / factor,
+            passed: Cell::new(self.passed.get()),
+            ..*self
+        };
+        let to_reduced = Affine::scale(1.0 / factor) * to_device;
+        let reduced_view = round_out(Rect::new(
+            f64::from(view.left()) / factor,
+            f64::from(view.top()) / factor,
+            f64::from(view.right()) / factor,
+            f64::from(view.bottom()) / factor,
+        ))?;
+        let margin = (reach / factor).ceil() as i32 + 2;
+        let mut small = round_out(to_reduced.transform_rect_bbox(bounds))?
+            .intersect(&outset(reduced_view, margin))
+            .and_then(Surface::new)?;
+        reduced.draw_content(id, node, entry, to_reduced, &mut small, None, 1.0);
+
+        let effects = || node.effects.iter().filter(|effect| effect.is_visible());
+        if effects().any(|effect| matches!(effect, Effect::LayerBlur(_))) {
+            // Everything the node draws is blurred: nothing sharp is left.
+            reduced.apply_effects(node, &entry.shape, to_reduced, &mut small);
+            let data = enlarge(small.pixmap.data(), 4, small.rect(), sharp.rect(), factor);
+            sharp.pixmap.data_mut().copy_from_slice(&data);
+            return Some(sharp);
+        }
+
+        self.draw_content(id, node, entry, to_device, &mut sharp, None, 1.0);
+        let texture = |layer: &Surface, to_device: Affine| {
+            let to_local = layer.to_surface(to_device).inverse();
+            let mut content = layer.pixmap.clone();
+            for effect in effects() {
+                if let Effect::Texture(texture) = effect {
+                    content = roughen(&content, texture, to_local);
+                }
+            }
+            content
+        };
+        let small_alpha = alpha_plane(&texture(&small, to_reduced));
+        let content = texture(&sharp, to_device);
+        let content_alpha = alpha_plane(&content);
+        let mut shadows = reduced.shadows(node, &entry.shape, to_reduced, &small, &small_alpha);
+        for (_, plane) in shadows.drop.iter_mut().chain(&mut shadows.inner) {
+            *plane = enlarge(plane, 1, small.rect(), sharp.rect(), factor);
+        }
+        let mut result = Pixmap::new(sharp.pixmap.width(), sharp.pixmap.height())?;
+        let to_local = sharp.to_surface(to_device).inverse();
+        compose_shadowed(&mut result, &content, &content_alpha, &shadows, |result| {
+            for effect in effects() {
+                if let Effect::Noise(noise) = effect {
+                    add_noise(result, &content_alpha, noise, to_local);
+                }
+            }
+        });
+        sharp.pixmap = result;
+        Some(sharp)
     }
 
     /// The silhouette that casts a shadow, offset and grown by its spread,
@@ -1314,6 +1410,105 @@ fn limit_mask(mask: &mut Mask, clip: Option<&Mask>, invert: bool) {
 
 /// Composites a layer surface onto a surface with opacity, blend mode and
 /// an optional mask (the size of `surface`).
+/// The blurred coverage of a node's shadows, in the order its effects list
+/// them; see [`Painter::shadows`].
+#[derive(Default)]
+struct Shadows<'n> {
+    drop: Vec<(&'n Shadow, Vec<u8>)>,
+    inner: Vec<(&'n Shadow, Vec<u8>)>,
+}
+
+/// Builds a layer in `result` from its `content`: the drop shadows beneath
+/// it, the content, what `grain` adds to it (noise), then the inner shadows
+/// inside it.
+fn compose_shadowed(
+    result: &mut Pixmap,
+    content: &Pixmap,
+    content_alpha: &[u8],
+    shadows: &Shadows,
+    grain: impl FnOnce(&mut Pixmap),
+) {
+    let (width, height) = (result.width(), result.height());
+    for (shadow, plane) in &shadows.drop {
+        let mut alpha = plane.clone();
+        if !shadow.show_behind {
+            for (value, cover) in alpha.iter_mut().zip(content_alpha) {
+                *value = mul_u8(*value, 255 - cover);
+            }
+        }
+        composite_pixmap(
+            result,
+            &colorize(&alpha, width, height, shadow),
+            shadow.blend_mode,
+        );
+    }
+    composite_pixmap(result, content, BlendMode::Normal);
+    grain(result);
+    for (shadow, plane) in &shadows.inner {
+        let mut alpha = plane.clone();
+        for (value, cover) in alpha.iter_mut().zip(content_alpha) {
+            *value = mul_u8(*value, *cover);
+        }
+        composite_pixmap(
+            result,
+            &colorize(&alpha, width, height, shadow),
+            shadow.blend_mode,
+        );
+    }
+}
+
+/// The coverage of each pixel of `pixmap`.
+fn alpha_plane(pixmap: &Pixmap) -> Vec<u8> {
+    pixmap
+        .data()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|pixel| pixel[3])
+        .collect()
+}
+
+/// Pixels covering `to` (device pixels) scaled up, with linear filtering,
+/// from `data`: `channels` bytes a pixel covering `from`, where one pixel
+/// is `factor` device pixels wide and pixel `(x, y)` covers the device
+/// pixels from `(x, y) * factor`. Outside `from` the source is empty.
+fn enlarge(data: &[u8], channels: usize, from: IntRect, to: IntRect, factor: f64) -> Vec<u8> {
+    // For each target row or column: the first of the two source pixels it
+    // lies between, and the weight (of 256) of the second.
+    let taps = |start: i32, count: u32, origin: i32| -> Vec<(i64, u32)> {
+        (0..count)
+            .map(|index| {
+                let center = (f64::from(start) + f64::from(index) + 0.5) / factor - 0.5;
+                let first = center.floor();
+                let weight = ((center - first) * 256.0).round() as u32;
+                (first as i64 - i64::from(origin), weight)
+            })
+            .collect()
+    };
+    let columns = taps(to.x(), to.width(), from.x());
+    let rows = taps(to.y(), to.height(), from.y());
+    let (width, height) = (i64::from(from.width()), i64::from(from.height()));
+    let at = |x: i64, y: i64, channel: usize| -> u32 {
+        if (0..width).contains(&x) && (0..height).contains(&y) {
+            u32::from(data[(y * width + x) as usize * channels + channel])
+        } else {
+            0
+        }
+    };
+    let mut out = Vec::with_capacity(columns.len() * rows.len() * channels);
+    for (y, down) in &rows {
+        for (x, across) in &columns {
+            for channel in 0..channels {
+                let top = at(*x, *y, channel) * (256 - across) + at(x + 1, *y, channel) * across;
+                let bottom =
+                    at(*x, y + 1, channel) * (256 - across) + at(x + 1, y + 1, channel) * across;
+                out.push(((top * (256 - down) + bottom * down + (1 << 15)) >> 16) as u8);
+            }
+        }
+    }
+    out
+}
+
 fn composite(
     surface: &mut Surface,
     layer: &Pixmap,
