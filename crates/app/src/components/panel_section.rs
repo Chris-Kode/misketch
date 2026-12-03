@@ -45,6 +45,7 @@ impl PanelSection {
             names: names.to_vec(),
             current,
             marked: None,
+            last_apart: false,
             on_switch: Rc::new(move |index: &usize, window: &mut Window, cx: &mut App| {
                 on_switch(*index, window, cx)
             }),
@@ -58,6 +59,15 @@ impl PanelSection {
     pub fn mark_mode(mut self, index: usize, color: Hsla) -> Self {
         if let Some(modes) = &mut self.modes {
             modes.marked = Some((index, color));
+        }
+        self
+    }
+
+    /// Sets the last mode apart at the title row's right end (DESIGN.md §6,
+    /// *Agent*). Only with [`PanelSection::modes`], on a row with no actions.
+    pub fn last_mode_apart(mut self) -> Self {
+        if let Some(modes) = &mut self.modes {
+            modes.last_apart = true;
         }
         self
     }
@@ -90,6 +100,12 @@ impl ParentElement for PanelSection {
 impl RenderOnce for PanelSection {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let colors = Theme::of(cx).colors();
+        // A name at the right end lines up as the left ones do; icon buttons
+        // there carry their own inset.
+        let end_padding = match &self.modes {
+            Some(modes) if modes.last_apart => metrics::PANEL_PADDING,
+            _ => metrics::SPACE_1,
+        };
         div()
             .flex()
             .flex_col()
@@ -105,7 +121,7 @@ impl RenderOnce for PanelSection {
                     .justify_between()
                     .h(metrics::ROW_HEIGHT)
                     .pl(metrics::PANEL_PADDING)
-                    .pr(metrics::SPACE_1)
+                    .pr(end_padding)
                     .type_style(TypeStyle::UiStrong)
                     .text_color(colors.text)
                     .map(|this| match self.modes {
@@ -131,33 +147,39 @@ struct Modes {
     names: Vec<&'static str>,
     current: usize,
     marked: Option<(usize, Hsla)>,
+    last_apart: bool,
     on_switch: super::Handler<usize>,
 }
 
 impl Modes {
     fn render(self, cx: &App) -> impl IntoElement {
         let colors = *Theme::of(cx).colors();
-        div().flex().items_center().gap(metrics::SPACE_3).children(
-            self.names.into_iter().enumerate().map(|(index, name)| {
-                let on_switch = self.on_switch.clone();
-                let current = index == self.current;
-                div()
-                    .id(name)
-                    .text_color(if current { colors.text } else { colors.text_2 })
-                    .when(!current, |this| {
-                        this.cursor_pointer()
-                            .hover(|style| style.text_color(colors.text))
-                            .on_click(move |_, window, cx| on_switch(&index, window, cx))
-                    })
-                    .flex()
-                    .items_center()
-                    .gap(metrics::SPACE_1)
-                    .child(name)
-                    .when_some(
-                        self.marked.filter(|(marked, _)| *marked == index),
-                        |this, (_, color)| this.child(div().size(metrics::AGENT_MARKER).bg(color)),
-                    )
-            }),
-        )
+        let apart = self.last_apart.then(|| self.names.len().saturating_sub(1));
+        let row = div()
+            .flex()
+            .items_center()
+            .gap(metrics::SPACE_3)
+            .when(apart.is_some(), |this| this.flex_1());
+        row.children(self.names.into_iter().enumerate().map(|(index, name)| {
+            let on_switch = self.on_switch.clone();
+            let current = index == self.current;
+            div()
+                .id(name)
+                .when(apart == Some(index), |this| this.ml_auto())
+                .text_color(if current { colors.text } else { colors.text_2 })
+                .when(!current, |this| {
+                    this.cursor_pointer()
+                        .hover(|style| style.text_color(colors.text))
+                        .on_click(move |_, window, cx| on_switch(&index, window, cx))
+                })
+                .flex()
+                .items_center()
+                .gap(metrics::SPACE_1)
+                .child(name)
+                .when_some(
+                    self.marked.filter(|(marked, _)| *marked == index),
+                    |this, (_, color)| this.child(div().size(metrics::AGENT_MARKER).bg(color)),
+                )
+        }))
     }
 }

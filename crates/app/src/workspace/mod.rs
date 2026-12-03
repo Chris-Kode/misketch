@@ -1084,6 +1084,7 @@ impl Workspace {
                     })
                 },
             )
+            .last_mode_apart()
             .first()
             .flush();
         if self.agent.read(cx).needs_attention() {
