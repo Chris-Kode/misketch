@@ -756,7 +756,7 @@ impl CanvasView {
         }
     }
 
-    fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.editing.is_some() {
             let keystroke = event.keystroke.clone();
             let mut handled = false;
@@ -766,6 +766,11 @@ impl CanvasView {
             if handled {
                 cx.stop_propagation();
             }
+            return;
+        }
+        // Keys typed into a field the canvas holds (a comment's reply, a
+        // layer's name) are text, not the canvas's own keys.
+        if !self.focus_handle.is_focused(window) {
             return;
         }
         if event.keystroke.key == "space" && !event.is_held {

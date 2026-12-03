@@ -9,7 +9,7 @@ use misketch_agent::{ImageError, Prompt};
 use misketch_core::NodeId;
 
 /// Most images one message carries (DESIGN.md §8, *Reference image*).
-pub const MAX_IMAGES: usize = 4;
+pub const MAX_IMAGES: usize = crate::theme::metrics::REFERENCE_IMAGES_MAX;
 
 /// What the person asks, as the composer, the command bar or a quick action
 /// builds it. Images are checked when they are attached, so a request that

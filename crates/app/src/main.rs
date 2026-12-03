@@ -23,10 +23,6 @@ mod menu_bar;
 mod presentation;
 mod recent_projects;
 mod seams;
-#[expect(
-    dead_code,
-    reason = "frame, remote and gesture calls are for the canvas and agent views being wired in parallel"
-)]
 mod session;
 mod settings;
 mod start_screen;

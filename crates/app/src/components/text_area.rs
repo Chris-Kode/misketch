@@ -49,6 +49,12 @@ pub enum TextAreaEvent {
     Submitted,
     /// Escape was pressed.
     Cancelled,
+    /// Backspace was pressed with no text to delete (the owner may remove
+    /// what sits before the text, such as an attached chip).
+    BackspaceWhenEmpty,
+    /// An encoded image (PNG, JPEG, GIF, WebP, ...) was pasted; the owner
+    /// decides whether to take it. Text pasted with it is inserted as usual.
+    PastedImage(Vec<u8>),
 }
 
 /// Editable, wrapping, multi-line text. Create it with
@@ -250,6 +256,10 @@ impl TextArea {
     }
 
     fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
+        if self.content.is_empty() {
+            cx.emit(TextAreaEvent::BackspaceWhenEmpty);
+            return;
+        }
         if self.selected_range.is_empty() {
             self.select_to(previous_boundary(&self.content, self.cursor_offset()), cx);
         }
@@ -385,7 +395,15 @@ impl TextArea {
     }
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+        let Some(item) = cx.read_from_clipboard() else {
+            return;
+        };
+        for entry in item.entries() {
+            if let gpui::ClipboardEntry::Image(image) = entry {
+                cx.emit(TextAreaEvent::PastedImage(image.bytes.clone()));
+            }
+        }
+        if let Some(text) = item.text() {
             self.replace_selection(&text.replace("\r\n", "\n"), window, cx);
         }
     }

@@ -20,7 +20,6 @@
 // The thread list, the open thread's controls, comments and the top bar
 // that call much of this interface are being rebuilt on it; until they are,
 // parts of it have no caller in the app.
-#![allow(dead_code, reason = "interface for the thread panel being rebuilt")]
 
 mod context;
 mod mcp_command;
@@ -48,11 +47,7 @@ use serde_json::json;
 
 pub use mcp_command::run as serve_mcp;
 pub use mcp_settings::dialog as mcp_settings_dialog;
-#[allow(
-    unused_imports,
-    reason = "interface for the thread panel being rebuilt"
-)]
-pub use request::{AttachError, Attachment, MAX_IMAGES, Request};
+pub use request::{AttachError, Request};
 pub use store::{Author, Origin, SelectionChip, ThreadId};
 pub use view::{
     AgentActor, Changes, Choice, ImageView, MessageView, Progress, ThreadStatus, ThreadSummary,
@@ -400,12 +395,17 @@ impl Agent {
 
     /// The thread tied to `comment` (started by an @Claude there), with its
     /// status, for the comment popover.
+    #[allow(dead_code, reason = "for the comment popover, not built yet")]
     pub fn thread_for_comment(&self, comment: CommentId, cx: &App) -> Option<ThreadSummary> {
         let thread = self.comment_thread(comment)?;
         Some(self.summary(thread, cx))
     }
 
     /// The thread `actor` works for, while it is in the file.
+    #[allow(
+        dead_code,
+        reason = "for the top bar's avatars and the canvas's agent tags, not built yet"
+    )]
     pub fn thread_of_actor(&self, actor: ActorId) -> Option<ThreadId> {
         self.threads
             .iter()
@@ -415,6 +415,7 @@ impl Agent {
 
     /// What agent actor `actor` is doing while its run works, in the
     /// activity words of DESIGN.md §7.3, for its name tag.
+    #[allow(dead_code, reason = "for the canvas's agent tags, not built yet")]
     pub fn activity_of(&self, actor: ActorId) -> Option<String> {
         self.threads
             .iter()
@@ -425,6 +426,7 @@ impl Agent {
 
     /// The agent actors in the file, in the order their runs started, each
     /// with its thread.
+    #[allow(dead_code, reason = "for the top bar's avatars, not built yet")]
     pub fn agent_actors(&self) -> Vec<AgentActor> {
         let mut actors: Vec<(u64, AgentActor)> = self
             .threads
@@ -555,7 +557,7 @@ impl Agent {
         let selection = self
             .session
             .upgrade()
-            .and_then(|session| selection_chip(session.read(cx).editor(), &request.selection));
+            .and_then(|session| SelectionChip::of(session.read(cx).editor(), &request.selection));
         let images = request
             .images()
             .iter()
@@ -978,28 +980,37 @@ fn run_changes(editor: &Editor, run: Option<RunId>) -> usize {
     run.map_or(0, |run| editor.history().run_entries(run).count())
 }
 
-/// The chip for `layers` as they are now; `None` for none, or when none of
-/// them exists.
-fn selection_chip(editor: &Editor, layers: &[misketch_core::NodeId]) -> Option<SelectionChip> {
-    let document = editor.document();
-    let existing: Vec<_> = layers
-        .iter()
-        .copied()
-        .filter(|id| document.node(*id).is_some())
-        .collect();
-    match existing.as_slice() {
-        [] => None,
-        [layer] => {
-            let node = document.node(*layer)?;
-            Some(SelectionChip::Layer {
-                layer: *layer,
-                name: node.name.clone(),
-                node_kind: node.kind,
-            })
+impl SelectionChip {
+    /// The chip for `layers` as they are now in `editor`: the layer's name
+    /// and type for one, `N layers` for more. `None` for none, or when none
+    /// of them exists.
+    pub fn of(editor: &Editor, layers: &[misketch_core::NodeId]) -> Option<SelectionChip> {
+        let document = editor.document();
+        let existing: Vec<_> = layers
+            .iter()
+            .copied()
+            .filter(|id| document.node(*id).is_some())
+            .collect();
+        match existing.as_slice() {
+            [] => None,
+            [layer] => {
+                let node = document.node(*layer)?;
+                // An unnamed layer reads as its kind, as in the layer list.
+                let name = if node.name.is_empty() {
+                    node.kind.label().to_owned()
+                } else {
+                    node.name.clone()
+                };
+                Some(SelectionChip::Layer {
+                    layer: *layer,
+                    name,
+                    node_kind: node.kind,
+                })
+            }
+            layers => Some(SelectionChip::Layers {
+                layers: layers.to_vec(),
+            }),
         }
-        layers => Some(SelectionChip::Layers {
-            layers: layers.to_vec(),
-        }),
     }
 }
 

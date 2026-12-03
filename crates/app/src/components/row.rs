@@ -279,20 +279,7 @@ impl RenderOnce for Row {
         });
 
         let label = match self.renaming {
-            Some(input) => div()
-                .flex_1()
-                .min_w_0()
-                .h(metrics::CONTROL_HEIGHT)
-                .px(metrics::SPACE_1)
-                .flex()
-                .items_center()
-                .rounded(radius::R2)
-                .bg(colors.surface_raised)
-                .border_1()
-                .focus_ring(Theme::of(cx))
-                .text_color(colors.text)
-                .child(input)
-                .into_any_element(),
+            Some(input) => rename_field(input, cx).into_any_element(),
             None => div()
                 .flex_1()
                 .min_w_0()
@@ -415,4 +402,25 @@ impl RenderOnce for Row {
             None => row,
         }
     }
+}
+
+/// The field that replaces a label while it is renamed in place (a row, a
+/// thread's title): the Field treatment, 24px, focused, filling the room
+/// the label had.
+pub fn rename_field(input: Entity<TextInput>, cx: &App) -> impl IntoElement + use<> {
+    let theme = Theme::of(cx);
+    let colors = theme.colors();
+    div()
+        .flex_1()
+        .min_w_0()
+        .h(metrics::CONTROL_HEIGHT)
+        .px(metrics::SPACE_1)
+        .flex()
+        .items_center()
+        .rounded(radius::R2)
+        .bg(colors.surface_raised)
+        .border_1()
+        .focus_ring(theme)
+        .text_color(colors.text)
+        .child(input)
 }

@@ -446,7 +446,7 @@ impl LayersPanel {
                 })
                 .ok();
         }
-        let catalog = commands::catalog(self.session.read(cx).editor());
+        let catalog = commands::catalog(self.session.read(cx).editor(), cx);
         let panel = cx.entity();
         let menu = Menu::build(window, cx, move |mut menu| {
             // Rename needs a name, so it is not a runnable catalog entry: it
@@ -780,6 +780,15 @@ pub(super) fn icon_for(node: &misketch_core::Node) -> Icon {
         {
             Icon::Image
         }
+        kind => icon_for_kind(kind),
+    }
+}
+
+/// The icon of a layer kind, for a layer that may no longer exist (a sent
+/// message's selection chip).
+pub(super) fn icon_for_kind(kind: NodeKind) -> Icon {
+    match kind {
+        NodeKind::Frame | NodeKind::Slice => Icon::Frame,
         NodeKind::Rectangle => Icon::Rectangle,
         NodeKind::Group => Icon::Group,
         NodeKind::Section => Icon::Section,
@@ -792,7 +801,6 @@ pub(super) fn icon_for(node: &misketch_core::Node) -> Icon {
         NodeKind::Boolean => Icon::Boolean,
         NodeKind::Component | NodeKind::ComponentSet => Icon::Component,
         NodeKind::Instance => Icon::Instance,
-        NodeKind::Slice => Icon::Frame,
         NodeKind::Page | NodeKind::Document => Icon::Page,
     }
 }

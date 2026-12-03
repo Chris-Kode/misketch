@@ -392,7 +392,9 @@ impl Menu {
             } => {
                 let handler = handler.clone();
                 cx.emit(DismissEvent);
-                handler(window, cx);
+                // Once the menu has closed and given focus back, so an item
+                // that moves focus (Rename in place) keeps it there.
+                window.defer(cx, move |window, cx| handler(window, cx));
             }
             MenuEntry::Submenu { .. } => {
                 self.open_submenu(index, window, cx);

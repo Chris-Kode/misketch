@@ -485,7 +485,7 @@ fn migrate_old_conversation(state_folder: &Path, model: Model, thinking: Thinkin
 }
 
 /// Most characters in a title (DESIGN.md §10).
-const TITLE_CHARS: usize = 60;
+const TITLE_CHARS: usize = crate::theme::metrics::THREAD_TITLE_MAX;
 
 /// A thread's title from the request that started it: its first line, cut
 /// at a word to at most 60 characters (a single longer word is cut where

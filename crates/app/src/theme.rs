@@ -424,6 +424,23 @@ pub mod metrics {
     pub const VARIABLES_DIALOG_WIDTH: Pixels = px(800.);
     /// Height of the variables dialog. Not in DESIGN.md.
     pub const VARIABLES_DIALOG_HEIGHT: Pixels = px(520.);
+
+    /// A thread row: two lines of 16px plus 4px above and below.
+    pub const THREAD_ROW_HEIGHT: Pixels = px(40.);
+    /// A reference image's square thumbnail.
+    pub const REFERENCE_THUMBNAIL: Pixels = px(48.);
+    /// Most reference images one message carries.
+    pub const REFERENCE_IMAGES_MAX: usize = 4;
+    /// The drawn square of a thumbnail's or chip's remove control; its hit
+    /// target stays [`HIT_TARGET`].
+    pub const REMOVE_BADGE: Pixels = px(16.);
+    /// How far inside a thumbnail's top-right corner its remove control
+    /// sits.
+    pub const REMOVE_BADGE_INSET: Pixels = px(2.);
+    /// Most characters in a thread title made from a request.
+    pub const THREAD_TITLE_MAX: usize = 60;
+    /// Most rows the comment field's mention list shows.
+    pub const MENTION_LIST_ROWS_MAX: usize = 8;
 }
 
 /// Corner radii (DESIGN.md §5.2). `R0` documents the square default.

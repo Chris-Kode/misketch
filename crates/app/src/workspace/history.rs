@@ -100,10 +100,6 @@ impl HistoryPanel {
     /// Expands `run` and scrolls its group into view, as "view in history"
     /// from the thread does. Does nothing for a run the history no longer
     /// holds.
-    #[allow(
-        dead_code,
-        reason = "called by the thread's \"view in history\" once the agent is wired in"
-    )]
     pub fn reveal_run(&mut self, run: RunId, cx: &mut Context<Self>) {
         self.expanded.insert(run);
         self.rows = flatten(self.session.read(cx).editor(), &self.expanded);

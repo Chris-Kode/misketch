@@ -253,7 +253,7 @@ impl Workspace {
             .collect();
         let current = current_page(editor);
         let position = pages.iter().position(|(page, _)| Some(*page) == current);
-        let catalog = commands::catalog(editor);
+        let catalog = commands::catalog(editor, cx);
         let entity = cx.entity();
         let menu = Menu::build(window, cx, move |mut menu| {
             for (page, name) in &pages {
@@ -339,7 +339,7 @@ impl Workspace {
 
     /// The zoom level's menu: the view commands with their shortcuts.
     fn open_zoom_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let catalog = commands::catalog(self.session.read(cx).editor());
+        let catalog = commands::catalog(self.session.read(cx).editor(), cx);
         let menu = Menu::build(window, cx, move |menu| {
             let entry = |menu: Menu, id: &str, arguments: serde_json::Value| match commands::find(
                 &catalog, id, &arguments,

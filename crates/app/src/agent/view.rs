@@ -184,6 +184,13 @@ pub struct Changes {
     pub reverted: bool,
 }
 
+impl Changes {
+    /// `N changes`, singular for one.
+    pub fn words(&self) -> String {
+        changes(self.count)
+    }
+}
+
 /// A reference image on a sent message.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImageView {
@@ -197,6 +204,7 @@ pub struct ImageView {
 
 /// An agent actor in the file and the thread it works for, for the top
 /// bar's avatars (`Follow Claude: <thread title>`).
+#[allow(dead_code, reason = "for the top bar's avatars, not built yet")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AgentActor {
     /// The actor.
