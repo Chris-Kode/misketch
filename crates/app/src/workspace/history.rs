@@ -216,7 +216,7 @@ impl HistoryPanel {
 fn run_controls(run: RunId, agent: ActorId, state: RunState) -> impl IntoElement {
     let follow = RunCommand::with_arguments("view.follow", json!({ "actor": agent }));
     let revert = RunCommand::with_arguments("history.revert_run", json!({ "run": run }));
-    let stop = RunCommand::new("agent.stop");
+    let stop = RunCommand::with_arguments("agent.stop", json!({ "run": run }));
     div()
         .flex()
         .gap(metrics::SPACE_1)

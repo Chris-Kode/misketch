@@ -13,6 +13,7 @@
 use std::path::PathBuf;
 
 use gpui::{App, Global};
+use misketch_agent::{Model, Thinking};
 use serde_json::{Value, json};
 
 use crate::theme::{AppearancePreference, Theme};
@@ -31,6 +32,12 @@ pub struct Settings {
     pub snap_to_layers: bool,
     /// Whether positions and sizes snap to whole pixels.
     pub snap_to_pixels: bool,
+    /// The model a new thread with Claude starts with: the last one chosen
+    /// anywhere.
+    pub thread_model: Model,
+    /// The thinking level a new thread with Claude starts with: the last
+    /// one chosen anywhere.
+    pub thread_thinking: Thinking,
 }
 
 impl Default for Settings {
@@ -41,6 +48,8 @@ impl Default for Settings {
             big_nudge: 10.,
             snap_to_layers: true,
             snap_to_pixels: true,
+            thread_model: Model::Opus,
+            thread_thinking: Thinking::Medium,
         }
     }
 }
@@ -111,6 +120,14 @@ impl Settings {
             big_nudge: number("big_nudge", defaults.big_nudge),
             snap_to_layers: flag("snap_to_layers", defaults.snap_to_layers),
             snap_to_pixels: flag("snap_to_pixels", defaults.snap_to_pixels),
+            thread_model: saved
+                .get("thread_model")
+                .and_then(|value| serde_json::from_value(value.clone()).ok())
+                .unwrap_or(defaults.thread_model),
+            thread_thinking: saved
+                .get("thread_thinking")
+                .and_then(|value| serde_json::from_value(value.clone()).ok())
+                .unwrap_or(defaults.thread_thinking),
         }
     }
 
@@ -124,6 +141,8 @@ impl Settings {
             "big_nudge": self.big_nudge,
             "snap_to_layers": self.snap_to_layers,
             "snap_to_pixels": self.snap_to_pixels,
+            "thread_model": self.thread_model,
+            "thread_thinking": self.thread_thinking,
         });
         // Preferences are a convenience: if the folder is not writable the
         // change still holds until the app quits.

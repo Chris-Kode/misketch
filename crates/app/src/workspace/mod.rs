@@ -435,8 +435,15 @@ impl Workspace {
                 self.focus_region(Region::Layers, window, cx);
                 cx.notify();
             }
-            "agent.stop" => crate::agent::Agent::for_session(&self.session, cx)
-                .update(cx, |agent, cx| agent.stop(cx)),
+            // With a run (Stop on a history run group) only that run's
+            // thread stops; without, every thread in every window.
+            "agent.stop" => match command.arguments().get("run").and_then(|run| run.as_u64()) {
+                Some(run) => crate::agent::Agent::for_session(&self.session, cx)
+                    .update(cx, |agent, cx| {
+                        agent.stop_run(misketch_editor::RunId(run), cx)
+                    }),
+                None => crate::agent::stop_all(cx),
+            },
             "mcp.settings" => {
                 let dialog = crate::agent::mcp_settings_dialog(&self.session, window, cx);
                 self.open_dialog(dialog, window, cx);
@@ -549,9 +556,11 @@ impl Workspace {
         }
     }
 
-    /// Asking Claude from the command bar: the request goes to the thread.
+    /// Asking Claude from the command bar: the request starts a new thread,
+    /// which the Threads panel shows.
     fn ask_agent(&mut self, request: &str, cx: &mut Context<Self>) {
-        self.thread.update(cx, |thread, cx| thread.ask(request, cx));
+        self.thread
+            .update(cx, |thread, cx| thread.ask_in_new_thread(request, cx));
     }
 
     /// The catalog for this project, editor commands first.
