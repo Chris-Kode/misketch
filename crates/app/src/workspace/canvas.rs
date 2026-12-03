@@ -129,6 +129,8 @@ pub struct CanvasView {
     page: NodeId,
     following: bool,
     region: Bounds<Pixels>,
+    /// How much of the region's right side the right panel covers.
+    covered_right: Pixels,
     scale_factor: f32,
     tool_kind: ToolKind,
     tool: Box<dyn Tool>,
@@ -261,6 +263,7 @@ impl CanvasView {
             page,
             following: false,
             region: Bounds::default(),
+            covered_right: Pixels::ZERO,
             scale_factor: 1.,
             tool_kind: ToolKind::Move,
             tool: tools::for_toolbar(ToolKind::Move),
@@ -333,6 +336,13 @@ impl CanvasView {
             self.list_hover = layer;
             cx.notify();
         }
+    }
+
+    /// Tells the canvas how much of its right side a panel covers (the
+    /// right panel over a narrow window), so what floats on the canvas, as
+    /// the comment popover, stays in view. Takes effect at the next draw.
+    pub fn set_covered_right(&mut self, width: Pixels) {
+        self.covered_right = width;
     }
 
     /// Follows `actor`'s viewport (matched by name), or stops following
@@ -1686,6 +1696,7 @@ impl Render for CanvasView {
                     on_open_thread: Rc::new(move |id, _, cx| {
                         let _ = opener.update(cx, |_, cx| cx.emit(CanvasEvent::OpenThread(id)));
                     }),
+                    covered_right: self.covered_right,
                 },
                 cx,
             )

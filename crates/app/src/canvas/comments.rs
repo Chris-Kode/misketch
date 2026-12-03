@@ -109,9 +109,15 @@ pub struct PopoverParts {
     pub claude: Option<ThreadSummary>,
     /// Shows that thread in the Threads region.
     pub on_open_thread: ThreadHandler,
+    /// How much of the canvas region's right side a panel covers (the
+    /// right panel over a narrow window); the popover stays clear of it.
+    pub covered_right: Pixels,
 }
 
-/// The popover of a thread or a draft, beside its pin.
+/// The popover of a thread or a draft, beside its pin and inside the
+/// visible canvas: right of the pin, or left of it when the right side has
+/// no room; level with the pin's top, or with its bottom (growing upward)
+/// for a pin in the lower half of the canvas.
 pub fn popover(
     editor: &Editor,
     projection: &Projection,
@@ -162,14 +168,30 @@ pub fn popover(
         .kind(ButtonKind::Quiet)
         .on_click(move |_, window, cx| on_resolve(id, window, cx))
     });
+    let region = projection.region().size;
+    let width = metrics::RIGHT_PANEL_WIDTH;
+    let right_side = corner.x + metrics::AVATAR + metrics::SPACE_2;
+    let left = if right_side + width + metrics::SPACE_2 <= region.width - parts.covered_right {
+        right_side
+    } else {
+        (corner.x - metrics::SPACE_2 - width).max(metrics::SPACE_2)
+    };
+    let pin_top = corner.y - metrics::AVATAR;
+    let in_lower_half = pin_top > region.height / 2.;
     Some(
         div()
             .id("comment-popover")
             .occlude()
             .absolute()
-            .left(corner.x + metrics::AVATAR + metrics::SPACE_2)
-            .top(corner.y - metrics::AVATAR)
-            .w(metrics::RIGHT_PANEL_WIDTH)
+            .left(left)
+            .map(|this| {
+                if in_lower_half {
+                    this.bottom((region.height - corner.y).max(metrics::SPACE_2))
+                } else {
+                    this.top(pin_top.max(metrics::SPACE_2))
+                }
+            })
+            .w(width)
             .floating(theme)
             .p(metrics::SPACE_3)
             .flex()

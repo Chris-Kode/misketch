@@ -70,7 +70,7 @@ The parity rules in DESIGN.md §2 are implemented here, not in the UI.
 - **One command set.** Every action is a command type with a stable id (`frame.create`, `layer.rename`, `fill.set`), a label, a description, a JSON schema for its arguments and an optional default shortcut. `Editor::run(actor, command)` is the only way anything changes. The toolbar, menus, shortcuts, command bar, inspector fields and the agent's MCP tools all go through it. A control without a command is not allowed to exist.
 - Commands are registered in a registry so the command bar, the keymap and the agent's tool list are generated from the same data. Commands can be invoked typed (`editor.run(actor, FillSet { .. })`) or by id with JSON arguments (`editor.run_json(actor, "fill.set", json)`).
 - Queries are commands too (`node.get`, `node.find`, `canvas.screenshot`): they return data and record nothing.
-- **History** is one list; every entry names its actor and command. Undo is per actor. Consecutive entries of one agent request form a **run** that anyone can revert as one step.
+- **History** is one list; every entry names its actor and command. Undo is per actor. Consecutive entries of one agent request form a **run** that anyone can revert as one step; a run that changed nothing leaves no group behind.
 - Direct manipulation (dragging, scrubbing a field) previews through the same command with a gesture id, and the gesture is coalesced into one history entry when it ends.
 - Things only the host application can do (open a file dialog, toggle a panel, quit) are still commands; the editor queues a `HostAction` that the app drains.
 

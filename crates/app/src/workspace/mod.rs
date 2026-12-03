@@ -144,6 +144,8 @@ pub struct Workspace {
     transition: Option<PanelTransition>,
     left_width: Pixels,
     layers_share: f32,
+    /// The Threads region's share of the right panel's height.
+    threads_share: f32,
     layers: Entity<LayersPanel>,
     assets: Entity<AssetsPanel>,
     libraries: Entity<libraries::Libraries>,
@@ -236,14 +238,18 @@ impl Workspace {
         )
         .detach();
         // The inspector styles the text selected while editing in place.
-        let text_inspector = inspector.clone();
+        // The canvas and the inspector reach each other through weak
+        // handles: each one's listeners live as long as it does, and strong
+        // handles would keep both, and the project, alive after the tab
+        // closes.
+        let text_inspector = inspector.downgrade();
         cx.subscribe_in(
             &canvas,
             window,
             move |_, _, event: &canvas::TextSelectionChanged, window, cx| {
-                text_inspector.update(cx, |panel, cx| {
+                let _ = text_inspector.update(cx, |panel, cx| {
                     panel.set_text_selection(event.0, window, cx)
-                })
+                });
             },
         )
         .detach();
@@ -251,27 +257,28 @@ impl Workspace {
         // handles.
         // A color picker's eyedropper picks from the canvas and hands the
         // color (or `None` on Esc) back to the inspector.
-        let paint_canvas = canvas.clone();
+        let paint_canvas = canvas.downgrade();
         cx.subscribe_in(
             &inspector,
             window,
             move |this, inspector, event: &InspectorEvent, window, cx| match *event {
                 InspectorEvent::EditingPaint(paint) => {
-                    paint_canvas.update(cx, |canvas, cx| canvas.set_edited_paint(paint, cx));
+                    let _ =
+                        paint_canvas.update(cx, |canvas, cx| canvas.set_edited_paint(paint, cx));
                 }
                 InspectorEvent::PickColor => {
-                    let inspector = inspector.clone();
+                    let inspector = inspector.downgrade();
                     let handle = window.window_handle();
-                    paint_canvas.update(cx, |canvas, cx| {
+                    let _ = paint_canvas.update(cx, |canvas, cx| {
                         canvas.pick_color(
                             // The pick arrives while the window handles the
                             // press; the inspector takes it right after.
                             move |color, cx| {
                                 cx.defer(move |cx| {
                                     let _ = handle.update(cx, |_, window, cx| {
-                                        inspector.update(cx, |panel, cx| {
+                                        let _ = inspector.update(cx, |panel, cx| {
                                             panel.set_picked_color(color, window, cx)
-                                        })
+                                        });
                                     });
                                 })
                             },
@@ -287,9 +294,11 @@ impl Workspace {
                     cx,
                 ),
                 // The canvas shows connections in Prototype mode.
-                InspectorEvent::ModeChanged(mode) => paint_canvas.update(cx, |canvas, cx| {
-                    canvas.set_prototype_mode(mode == InspectorMode::Prototype, cx)
-                }),
+                InspectorEvent::ModeChanged(mode) => {
+                    let _ = paint_canvas.update(cx, |canvas, cx| {
+                        canvas.set_prototype_mode(mode == InspectorMode::Prototype, cx)
+                    });
+                }
             },
         )
         .detach();
@@ -343,6 +352,7 @@ impl Workspace {
             transition: None,
             left_width: metrics::LEFT_PANEL_WIDTH,
             layers_share: 0.62,
+            threads_share: 0.42,
             layers,
             assets,
             libraries,
@@ -787,8 +797,13 @@ impl Workspace {
     }
 
     /// On a page with no layers: one line and three ways to start, centered
-    /// on the canvas (DESIGN.md §8, empty states).
-    fn render_empty_page(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+    /// on the part of the canvas the right panel does not cover
+    /// (`covered_right` wide) (DESIGN.md §8, empty states).
+    fn render_empty_page(
+        &self,
+        covered_right: Pixels,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
         let editor = self.session.read(cx).editor();
         let page = editor.actor(editor.you())?.page;
         if !editor.document().children(page).is_empty() {
@@ -800,7 +815,10 @@ impl Workspace {
         Some(
             div()
                 .absolute()
-                .inset_0()
+                .top_0()
+                .bottom_0()
+                .left_0()
+                .right(covered_right)
                 .flex()
                 .items_center()
                 .justify_center()
@@ -1036,17 +1054,27 @@ impl Workspace {
                 div()
                     .relative()
                     .flex_1()
-                    .min_h_0()
+                    .min_h(metrics::ROW_HEIGHT * 3.)
                     .child(self.inspector.clone())
                     .children(self.render_region_ring(Region::Inspector, window, cx)),
+            )
+            .child(
+                Splitter::horizontal("inspector-threads").on_drag(cx.listener(
+                    |this, y: &Pixels, window, cx| {
+                        let top = metrics::TOP_BAR_HEIGHT;
+                        let bottom = window.viewport_size().height;
+                        this.threads_share = ((bottom - *y) / (bottom - top)).clamp(0.15, 0.8);
+                        cx.notify();
+                    },
+                )),
             )
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .h(relative(0.42))
-                    .border_t(metrics::HAIRLINE)
-                    .border_color(colors.rule)
+                    .flex_none()
+                    .h(relative(self.threads_share))
+                    .min_h(metrics::ROW_HEIGHT * 3.)
                     .relative()
                     .child(div().flex_1().min_h_0().child(self.threads.clone()))
                     .children(self.render_region_ring(Region::Thread, window, cx)),
@@ -1089,6 +1117,9 @@ impl Render for Workspace {
         let overlay = window.viewport_size().width < metrics::OVERLAY_BREAKPOINT;
         let left_width = self.left_width * openness;
         let right_width = metrics::RIGHT_PANEL_WIDTH * openness;
+        let covered = if overlay { right_width } else { px(0.) };
+        self.canvas
+            .update(cx, |canvas, _| canvas.set_covered_right(covered));
 
         let left = div()
             .relative()
@@ -1146,7 +1177,7 @@ impl Render for Workspace {
             .h_full()
             .child(self.canvas.clone())
             .children(self.render_region_ring(Region::Canvas, window, cx))
-            .children(self.render_empty_page(cx))
+            .children(self.render_empty_page(covered, cx))
             .children(self.find.as_ref().map(|(find, _)| {
                 div()
                     .absolute()
@@ -1188,7 +1219,16 @@ impl Render for Workspace {
             .child(canvas_region)
             .map(|this| {
                 if overlay {
-                    this.child(div().absolute().top_0().right_0().bottom_0().child(right))
+                    // Presses on the panel must not reach the canvas under it.
+                    this.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .right_0()
+                            .bottom_0()
+                            .occlude()
+                            .child(right),
+                    )
                 } else {
                     this.child(right)
                 }
