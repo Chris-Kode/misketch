@@ -31,6 +31,9 @@ use crate::{
 /// [`crate::HostAction`] events.
 pub struct Editor {
     state: State,
+    /// Actors that left, as they were when they left, so history entries and
+    /// runs still name them.
+    departed: BTreeMap<ActorId, Actor>,
     you: ActorId,
     next_actor: u32,
     humans_joined: u8,
@@ -40,6 +43,8 @@ pub struct Editor {
 pub(crate) struct State {
     pub(crate) document: Document,
     pub(crate) actors: BTreeMap<ActorId, Actor>,
+    /// The role every agent actor has, present or yet to join.
+    pub(crate) agent_role: Role,
     pub(crate) history: History,
     pub(crate) clipboards: HashMap<ActorId, Clipboard>,
     pub(crate) events: Events,
@@ -74,6 +79,7 @@ impl Editor {
             state: State {
                 document,
                 actors: BTreeMap::new(),
+                agent_role: Role::Editor,
                 history: History::default(),
                 clipboards: HashMap::new(),
                 events: Events::default(),
@@ -85,6 +91,7 @@ impl Editor {
                 project_folder: None,
                 assets,
             },
+            departed: BTreeMap::new(),
             you: ActorId(0),
             next_actor: 0,
             humans_joined: 0,
@@ -153,6 +160,34 @@ impl Editor {
         self.state.actors.values()
     }
 
+    /// Anyone who has been in the file: the actor as it is now if it is
+    /// present, or as it was when it left (name, kind, color and role; no
+    /// cursor, selection or status). For naming the authors of history
+    /// entries and runs after agents have come and gone. `None` only for an
+    /// id this editor never gave out.
+    pub fn participant(&self, id: ActorId) -> Option<&Actor> {
+        self.state
+            .actors
+            .get(&id)
+            .or_else(|| self.departed.get(&id))
+    }
+
+    /// The role every agent actor has: those in the file now and those that
+    /// join later. Editor until changed with `agent.set_role` (or
+    /// `actor.set_role` on any agent actor).
+    pub fn agent_role(&self) -> Role {
+        self.state.agent_role
+    }
+
+    /// Every name `@Name` in a comment can mention right now, for a
+    /// completion list: each person in the file once, in join order (the
+    /// local person, `You`, included; leave it out when offering names to
+    /// them), then [`crate::AGENT_NAME`], which is always mentionable
+    /// whether or not an agent is in the file.
+    pub fn mentionable_names(&self) -> Vec<String> {
+        crate::comments::mentionable_names(self.state.actors.values())
+    }
+
     /// The file's history.
     pub fn history(&self) -> &History {
         &self.state.history
@@ -209,9 +244,10 @@ impl Editor {
         self.execute(actor, command.meta, |context| run(context, arguments))
     }
 
-    /// Adds an actor to the file as an editor and returns its id. Agents
-    /// always take the agent color; humans take presence colors in join
-    /// order.
+    /// Adds an actor to the file and returns its id. Humans join as
+    /// editors and take presence colors in join order; agents take the agent
+    /// color and the file's agent role ([`Editor::agent_role`]). Several
+    /// agents may share a name.
     pub fn join(&mut self, kind: ActorKind, name: impl Into<String>) -> ActorId {
         let id = ActorId(self.next_actor);
         self.next_actor += 1;
@@ -228,7 +264,10 @@ impl Editor {
             kind,
             name: name.into(),
             color,
-            role: Role::Editor,
+            role: match kind {
+                ActorKind::Agent => self.state.agent_role,
+                ActorKind::Human => Role::Editor,
+            },
             page: page.unwrap_or(self.state.document.root()),
             selection: Vec::new(),
             cursor: None,
@@ -247,12 +286,23 @@ impl Editor {
     }
 
     /// Removes an actor from the file, stopping its run and gesture. Its
-    /// history entries stay. The local person cannot leave; that is a
-    /// no-op, as is removing an actor that is not in the file.
+    /// history entries and runs stay, still named after it (see
+    /// [`Editor::participant`]), and its runs can still be reverted; anyone
+    /// following it stops. The local person cannot leave; that is a no-op,
+    /// as is removing an actor that is not in the file.
     pub fn leave(&mut self, actor: ActorId) {
-        if actor == self.you || self.state.actors.remove(&actor).is_none() {
+        if actor == self.you {
             return;
         }
+        let Some(mut departed) = self.state.actors.remove(&actor) else {
+            return;
+        };
+        departed.selection.clear();
+        departed.cursor = None;
+        departed.status = Status::Idle;
+        departed.following = None;
+        departed.editing = None;
+        self.departed.insert(actor, departed);
         self.state.history.forget_actor(actor);
         self.state.clipboards.remove(&actor);
         self.state.players.remove(&actor);

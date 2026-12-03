@@ -2,10 +2,12 @@
 
 mod events;
 mod install;
+mod prompt;
 mod session;
 
 pub use events::{
     Event, McpServerStatus, PermissionDenial, SessionInfo, TurnOutcome, TurnSummary, Usage,
 };
 pub use install::{ClaudeCode, FindError};
-pub use session::{Events, Session, SessionEnded, SessionOptions, StartError};
+pub use prompt::{ImageError, Prompt};
+pub use session::{Events, Model, Session, SessionEnded, SessionOptions, StartError, Thinking};

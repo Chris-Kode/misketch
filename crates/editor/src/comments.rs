@@ -6,7 +6,7 @@ use misketch_core::NodeId;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{Actor, ActorKind};
+use crate::{AGENT_NAME, Actor, ActorKind};
 
 /// Identifies a comment or reply within a file. Ids are never reused.
 #[derive(
@@ -103,15 +103,15 @@ impl Comments {
         self.comments.iter_mut().find(|comment| comment.id() == id)
     }
 
-    /// A new message by `author`, with its mentions of `actors` found.
-    pub(crate) fn message(&mut self, author: &Actor, body: String, actors: &[&Actor]) -> Message {
+    /// A new message by `author`, with its mentions of `names` found.
+    pub(crate) fn message(&mut self, author: &Actor, body: String, names: &[String]) -> Message {
         let id = CommentId(self.next_id);
         self.next_id += 1;
         Message {
             id,
             author: author.name.clone(),
             author_kind: author.kind,
-            mentions: mentions(&body, actors),
+            mentions: mentions(&body, names),
             body,
             time: crate::history::now(),
         }
@@ -126,14 +126,33 @@ impl Comments {
     }
 }
 
-/// The names of `actors` that `body` mentions as `@Name` (any case; names
-/// with spaces match too).
-fn mentions(body: &str, actors: &[&Actor]) -> Vec<String> {
+/// Every name `@Name` can mention among `actors`: each person once, in the
+/// order given, then the agent's name, which is mentionable whether or not
+/// an agent is in the file.
+pub(crate) fn mentionable_names<'a>(actors: impl IntoIterator<Item = &'a Actor>) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    let people = actors
+        .into_iter()
+        .filter(|actor| actor.kind == ActorKind::Human);
+    for name in people
+        .map(|actor| actor.name.clone())
+        .chain([AGENT_NAME.to_owned()])
+    {
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
+}
+
+/// The `names` that `body` mentions as `@Name` (any case; names with spaces
+/// match too), each once.
+fn mentions(body: &str, names: &[String]) -> Vec<String> {
     let lower = body.to_lowercase();
-    let mut names: Vec<String> = actors
+    names
         .iter()
-        .filter(|actor| {
-            let mention = format!("@{}", actor.name.to_lowercase());
+        .filter(|name| {
+            let mention = format!("@{}", name.to_lowercase());
             lower.match_indices(&mention).any(|(at, _)| {
                 lower[at + mention.len()..]
                     .chars()
@@ -141,8 +160,6 @@ fn mentions(body: &str, actors: &[&Actor]) -> Vec<String> {
                     .is_none_or(|next| !next.is_alphanumeric())
             })
         })
-        .map(|actor| actor.name.clone())
-        .collect();
-    names.dedup();
-    names
+        .cloned()
+        .collect()
 }

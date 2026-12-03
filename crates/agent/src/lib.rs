@@ -3,20 +3,33 @@
 //!
 //! Two halves, each hiding one protocol:
 //!
-//! - **Serving tools.** Implement [`ToolHost`] on top of the editor, then
-//!   either [`ToolServer::start`] it on a loopback HTTP port (for the
-//!   embedded agent) or [`serve_stdio`] it (for `misketch mcp`).
+//! - **Serving tools.** [`EditorTools`] is the [`ToolHost`] for one
+//!   conversation: it runs the editor's commands as an agent actor that is
+//!   in the file only while it works ([`EditorTools::begin_run`],
+//!   [`EditorTools::end_run`]; it leaves on its own). Either
+//!   [`ToolServer::start`] it on a loopback HTTP port (for the embedded
+//!   agent, one server per working thread) or [`serve_stdio`] it (for
+//!   `misketch mcp`). [`describe_tool_call`] turns a tool call into the
+//!   thread's activity line.
 //! - **Running Claude Code.** [`ClaudeCode::find`] locates the CLI,
-//!   [`ClaudeCode::start`] opens a [`Session`] pointed at the tool server,
-//!   [`Session::send`] starts a turn, [`Session::events`] reports it, and
-//!   [`Session::interrupt`] cuts it short.
+//!   [`ClaudeCode::start`] opens a [`Session`] pointed at the tool server
+//!   (with a [`Model`] and [`Thinking`] level), [`Session::send`] starts a
+//!   turn with a [`Prompt`] (text and reference images),
+//!   [`Session::events`] reports it, and [`Session::interrupt`] cuts it
+//!   short.
 //!
 //! ```ignore
-//! let server = ToolServer::start(host)?;
+//! let tools = Arc::new(EditorTools::new(access));
+//! let server = ToolServer::start(tools.clone())?;
 //! let claude = ClaudeCode::find()?;
-//! let session = claude.start(&SessionOptions::new(project_dir, server.endpoint().clone()))?;
-//! session.send("Make the header 64px tall")?;
-//! while let Some(event) = session.events().recv() { /* show it */ }
+//! let mut options = SessionOptions::new(project_dir, server.endpoint().clone());
+//! options.model = Some(Model::Opus);
+//! options.thinking = Some(Thinking::Medium);
+//! let session = claude.start(&options)?;
+//! let (actor, run) = tools.begin_run("Make the header 64px tall").expect("file open");
+//! session.send(Prompt::new("Make the header 64px tall").with_image_file("ref.png")?)?;
+//! while let Some(event) = session.events().recv() { /* show it; end the run on TurnFinished */ }
+//! tools.end_run(RunEnd::Done);
 //! ```
 //!
 //! [`McpConfigFile`] reads and writes the MCP server lists (the project's
@@ -29,10 +42,11 @@ mod mcp_config;
 mod tools;
 
 pub use claude::{
-    ClaudeCode, Event, Events, FindError, McpServerStatus, PermissionDenial, Session, SessionEnded,
-    SessionInfo, SessionOptions, StartError, TurnOutcome, TurnSummary, Usage,
+    ClaudeCode, Event, Events, FindError, ImageError, McpServerStatus, Model, PermissionDenial,
+    Prompt, Session, SessionEnded, SessionInfo, SessionOptions, StartError, Thinking, TurnOutcome,
+    TurnSummary, Usage,
 };
-pub use editor_tools::{EditorAccess, EditorTools};
+pub use editor_tools::{EditorAccess, EditorTools, RunEnd, describe_tool_call};
 pub use mcp::{HttpEndpoint, ToolServer, proxy_stdio, serve_stdio};
 pub use mcp_config::{McpConfigError, McpConfigFile, McpServerConfig};
 pub use tools::{Content, Tool, ToolHost, ToolOutput};

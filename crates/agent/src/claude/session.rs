@@ -9,11 +9,13 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use thiserror::Error;
 
 use super::events::{Decoder, Event};
 use super::install::ClaudeCode;
+use super::prompt::Prompt;
 use crate::mcp::HttpEndpoint;
 use crate::mcp_config::{McpConfigError, session_mcp_config};
 
@@ -34,6 +36,96 @@ const STOP_POLL: Duration = Duration::from_millis(20);
 /// How much of stderr is kept to explain an exit.
 const STDERR_TAIL_BYTES: usize = 4096;
 
+/// A Claude model family. Sessions pass the CLI's alias (`--model opus`),
+/// never a pinned model id, so Claude Code runs the latest version of the
+/// family; [`crate::SessionInfo::model`] reports which one it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Model {
+    /// Fable.
+    Fable,
+    /// Opus.
+    Opus,
+    /// Sonnet.
+    Sonnet,
+    /// Haiku.
+    Haiku,
+}
+
+impl Model {
+    /// Every model, in the order a select lists them.
+    pub const ALL: [Model; 4] = [Model::Fable, Model::Opus, Model::Sonnet, Model::Haiku];
+
+    /// The name shown in the interface, such as `Opus`.
+    pub fn label(self) -> &'static str {
+        match self {
+            Model::Fable => "Fable",
+            Model::Opus => "Opus",
+            Model::Sonnet => "Sonnet",
+            Model::Haiku => "Haiku",
+        }
+    }
+
+    fn alias(self) -> &'static str {
+        match self {
+            Model::Fable => "fable",
+            Model::Opus => "opus",
+            Model::Sonnet => "sonnet",
+            Model::Haiku => "haiku",
+        }
+    }
+}
+
+/// How hard Claude thinks before it acts: Claude Code's effort level
+/// (`--effort`). Every model accepts every level; Claude Code adapts a level
+/// a model does not distinguish (checked with Claude Code 2.1.335).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Thinking {
+    /// The least thinking, fastest.
+    Low,
+    /// Medium.
+    Medium,
+    /// High.
+    High,
+    /// Extra high.
+    ExtraHigh,
+    /// The most thinking, slowest.
+    Max,
+}
+
+impl Thinking {
+    /// Every level, least thinking first, in the order a select lists them.
+    pub const ALL: [Thinking; 5] = [
+        Thinking::Low,
+        Thinking::Medium,
+        Thinking::High,
+        Thinking::ExtraHigh,
+        Thinking::Max,
+    ];
+
+    /// The name shown in the interface, such as `Extra high`.
+    pub fn label(self) -> &'static str {
+        match self {
+            Thinking::Low => "Low",
+            Thinking::Medium => "Medium",
+            Thinking::High => "High",
+            Thinking::ExtraHigh => "Extra high",
+            Thinking::Max => "Max",
+        }
+    }
+
+    fn effort(self) -> &'static str {
+        match self {
+            Thinking::Low => "low",
+            Thinking::Medium => "medium",
+            Thinking::High => "high",
+            Thinking::ExtraHigh => "xhigh",
+            Thinking::Max => "max",
+        }
+    }
+}
+
 /// What a session needs. Only the project folder and misketch's endpoint are
 /// required; [`SessionOptions::new`] leaves the rest at Claude Code's
 /// defaults.
@@ -44,9 +136,10 @@ pub struct SessionOptions {
     pub project_dir: PathBuf,
     /// misketch's own MCP server, from [`crate::ToolServer::endpoint`].
     pub misketch: HttpEndpoint,
-    /// A model alias (`opus`, `sonnet`) or full name; `None` uses the
-    /// person's Claude Code default.
-    pub model: Option<String>,
+    /// The model; `None` uses the person's Claude Code default.
+    pub model: Option<Model>,
+    /// How hard Claude thinks; `None` uses Claude Code's default.
+    pub thinking: Option<Thinking>,
     /// A session id from [`crate::SessionInfo::session_id`] to continue that
     /// conversation; `None` starts a new one.
     pub resume: Option<String>,
@@ -59,6 +152,7 @@ impl SessionOptions {
             project_dir: project_dir.into(),
             misketch,
             model: None,
+            thinking: None,
             resume: None,
         }
     }
@@ -189,8 +283,11 @@ fn arguments(options: &SessionOptions, mcp_config: &str, server_names: &[String]
     .iter()
     .map(OsString::from)
     .collect();
-    if let Some(model) = &options.model {
-        arguments.extend(["--model".into(), model.into()]);
+    if let Some(model) = options.model {
+        arguments.extend(["--model".into(), model.alias().into()]);
+    }
+    if let Some(thinking) = options.thinking {
+        arguments.extend(["--effort".into(), thinking.effort().into()]);
     }
     if let Some(session_id) = &options.resume {
         arguments.extend(["--resume".into(), session_id.into()]);
@@ -199,19 +296,20 @@ fn arguments(options: &SessionOptions, mcp_config: &str, server_names: &[String]
 }
 
 impl Session {
-    /// Sends a message from the person, which starts a turn. A message sent
-    /// while a turn runs is queued by Claude Code and answered after it.
+    /// Sends a message from the person, which starts a turn: text, or a
+    /// [`Prompt`] with reference images. A message sent while a turn runs
+    /// is queued by Claude Code and answered after it.
     ///
     /// # Errors
     ///
     /// [`SessionEnded`] if the process is gone; [`Event::Exited`] says why.
-    pub fn send(&self, text: &str) -> Result<(), SessionEnded> {
+    pub fn send(&self, prompt: impl Into<Prompt>) -> Result<(), SessionEnded> {
         self.interrupted.store(false, Ordering::SeqCst);
         self.write(&json!({
             "type": "user",
             "session_id": "",
             "parent_tool_use_id": null,
-            "message": { "role": "user", "content": text },
+            "message": { "role": "user", "content": prompt.into().content() },
         }))
     }
 

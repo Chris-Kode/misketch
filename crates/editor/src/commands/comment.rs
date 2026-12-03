@@ -99,8 +99,8 @@ impl Command for CommentCreate {
                 }
             }
         };
-        let message = context.change_comments(|comments, author, actors| {
-            let message = comments.message(author, self.body, actors);
+        let message = context.change_comments(|comments, author, names| {
+            let message = comments.message(author, self.body, names);
             comments.push(Comment {
                 anchor,
                 message: message.clone(),
@@ -138,8 +138,8 @@ impl Command for CommentReply {
         if context.comments().get(self.comment).is_none() {
             return Err(no_comment(self.comment));
         }
-        let message = context.change_comments(|comments, author, actors| {
-            let message = comments.message(author, self.body, actors);
+        let message = context.change_comments(|comments, author, names| {
+            let message = comments.message(author, self.body, names);
             if let Some(comment) = comments.get_mut(self.comment) {
                 comment.replies.push(message.clone());
                 comment.resolved = false;
@@ -220,8 +220,8 @@ impl Command for CommentEdit {
                 "Only the author can edit a message. Reply instead.",
             ));
         }
-        let edited = context.change_comments(|comments, author, actors| {
-            let fresh = comments.message(author, self.body, actors);
+        let edited = context.change_comments(|comments, author, names| {
+            let fresh = comments.message(author, self.body, names);
             let comment = comments.get_mut(self.comment)?;
             let message = std::iter::once(&mut comment.message)
                 .chain(comment.replies.iter_mut())

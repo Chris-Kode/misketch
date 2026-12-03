@@ -1,7 +1,8 @@
 //! The editor's command set as MCP tools for an agent actor, with its cursor
 //! travelling to each change before it happens.
 
-mod client_runs;
+mod activity;
+mod presence;
 mod schema;
 mod travel;
 
@@ -10,11 +11,13 @@ use std::thread;
 use std::time::Duration;
 
 use base64::Engine;
-use misketch_editor::{ActorId, ActorKind, CommandInfo, CommandKind, Editor};
+use misketch_editor::{ActorId, CommandInfo, CommandKind, Editor, RunId};
 use serde_json::{Value, json};
 
 use crate::tools::{Tool, ToolHost, ToolOutput};
-use client_runs::ClientRuns;
+pub use activity::describe_tool_call;
+use presence::Presence;
+pub use presence::RunEnd;
 use travel::Target;
 
 /// Commands offered as tools of their own: what nearly every request uses.
@@ -57,10 +60,8 @@ const FEATURED: &[&str] = &[
 /// whole group instead of to each command's target (DESIGN.md §9).
 const BATCH_TRAVEL_LIMIT: usize = 20;
 
-/// The agent's name in the file (DESIGN.md §10).
-const AGENT_NAME: &str = "Claude";
-
 const RUN_COMMANDS: &str = "run_commands";
+const FILE_CLOSED: &str = "The file was closed. Nothing ran.";
 const DESCRIBE_COMMANDS: &str = "describe_commands";
 
 /// How tool calls reach the editor, which lives on another thread (the
@@ -85,8 +86,10 @@ impl EditorAccess for Arc<Mutex<Editor>> {
     }
 }
 
-/// A [`ToolHost`] that runs the editor's commands as Claude, an agent actor
-/// that joins the file on the first call (or [`EditorTools::join`]).
+/// A [`ToolHost`] that runs the editor's commands as one agent actor named
+/// Claude, and keeps that actor in the file only while it works. One
+/// instance serves one conversation (a thread); several can work on the
+/// same editor at once, each with its own actor, cursor and runs.
 ///
 /// Every command is reachable, under its id with `.` written `_`
 /// (`fill.set` is `fill_set`): the ones nearly every request needs are
@@ -96,43 +99,76 @@ impl EditorAccess for Arc<Mutex<Editor>> {
 /// call waits 120–240 ms so the person sees it arrive; the edit itself runs
 /// as one atomic command, so the person's own work interleaves safely.
 ///
-/// Edits made while Claude has no run open (a client such as Claude Code in a
-/// terminal, through `misketch mcp`) are grouped into a run named after the
-/// client, which ends after a few quiet seconds, so they can be reverted as
-/// one step.
+/// The actor's time in the file:
+///
+/// - [`EditorTools::begin_run`] brings it in where the person is looking
+///   and opens a run for a request; [`EditorTools::end_run`] closes it, and
+///   after the finished tag has shown for 4 s the actor leaves on its own,
+///   unless the run ended with a question.
+/// - A tool call outside a run (an external client such as Claude Code in a
+///   terminal, through `misketch mcp`) brings it in too. Its edits are
+///   grouped into a run named after the client, which ends after 8 quiet
+///   seconds; 4 s after its last call or run, the actor leaves.
+/// - [`EditorTools::leave`], or dropping the tools, takes it out at once.
+///
+/// History entries and runs outlive the actor: they keep its name, and its
+/// runs can still be reverted.
+///
+/// Methods that answer ([`EditorTools::begin_run`] and tool calls) wait for
+/// the editor; call them off the editor's thread. The others only queue
+/// work and return at once.
 pub struct EditorTools<A> {
     access: A,
-    actor: Mutex<Option<ActorId>>,
     catalog: OnceLock<&'static [CommandInfo]>,
-    client_runs: ClientRuns,
+    presence: Presence,
 }
 
 impl<A: EditorAccess> EditorTools<A> {
     /// Tools that act on the editor behind `access`. Nobody joins the file
-    /// until the first tool call or [`EditorTools::join`].
+    /// until a run begins or a tool is called.
     pub fn new(access: A) -> Self {
         Self {
+            presence: Presence::start(access.clone()),
             access,
-            actor: Mutex::new(None),
             catalog: OnceLock::new(),
-            client_runs: ClientRuns::default(),
         }
     }
 
-    /// Claude's actor in the file, joining it first if Claude has not yet.
-    /// Every later call returns the same actor. `None` if the editor is
+    /// Starts work on `request`, which heads the run's group in history:
+    /// joins the file if the actor is not there (or stays, cancelling a
+    /// pending leave), moves to the page and view the person is looking at,
+    /// and opens a run that ends any run the actor had open. Returns the
+    /// actor (to follow it or tell it apart from other threads' actors) and
+    /// the run (for its changes and **Revert run**). `None` if the editor is
     /// gone.
-    pub fn join(&self) -> Option<ActorId> {
-        let mut actor = self
-            .actor
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if actor.is_none() {
-            *actor = self
-                .access
-                .call(|editor| editor.join(ActorKind::Agent, AGENT_NAME));
-        }
-        *actor
+    ///
+    /// Waits for the editor: call it off the editor's thread.
+    pub fn begin_run(&self, request: impl Into<String>) -> Option<(ActorId, RunId)> {
+        self.presence.begin_run(request.into())
+    }
+
+    /// Ends the open run. With [`RunEnd::Done`] or [`RunEnd::Stopped`] the
+    /// tag shows `done · N changes` or `stopped` for 4 s, then the actor
+    /// leaves the file, unless a new run began meanwhile. With
+    /// [`RunEnd::NeedsAnswer`] it shows `needs an answer` and stays until
+    /// the next [`EditorTools::begin_run`] or [`EditorTools::leave`]. A
+    /// no-op when the actor is not in the file. Returns at once.
+    pub fn end_run(&self, end: RunEnd) {
+        self.presence.end_run(end);
+    }
+
+    /// The actor leaves the file now, ending any open run as stopped (a
+    /// question waiting for an answer is dismissed). A no-op when it is not
+    /// in the file. Returns at once; dropping the tools does the same.
+    pub fn leave(&self) {
+        self.presence.leave();
+    }
+
+    /// The agent's actor while it is in the file: during a run, while its
+    /// finished tag lingers, while it waits for an answer, and during an
+    /// external client's calls. Returns at once.
+    pub fn actor(&self) -> Option<ActorId> {
+        self.presence.actor()
     }
 
     fn catalog(&self) -> &'static [CommandInfo] {
@@ -149,42 +185,45 @@ impl<A: EditorAccess> EditorTools<A> {
             .find(|info| info.id == id_or_name || info.id.replace('.', "_") == id_or_name)
     }
 
-    /// Runs one command, travelling to its target first unless `travel` is
-    /// `None`.
+    /// Runs one command as `actor`, travelling to its target first unless
+    /// `travel` is `None`.
     fn run(
         &self,
+        actor: ActorId,
         info: &'static CommandInfo,
         arguments: Value,
         travel: Option<Target>,
     ) -> Result<Value, String> {
         if let Some(target) = travel {
-            self.travel_to(target);
+            self.travel_to(actor, target);
         }
-        let closed = || "The file was closed. Nothing ran.".to_owned();
-        let actor = self.join().ok_or_else(closed)?;
         if info.kind == CommandKind::Edit {
-            self.client_runs.note_edit(&self.access, actor);
+            self.presence.note_edit();
         }
         self.access
             .call(move |editor| editor.run_json(actor, info.id, arguments))
-            .ok_or_else(closed)?
+            .ok_or_else(|| FILE_CLOSED.to_owned())?
             .map_err(|error| error.to_string())
     }
 
-    /// Where an edit will land, if it is an edit and that can be told.
-    fn target(&self, info: &'static CommandInfo, arguments: &Value) -> Option<Target> {
+    /// Where an edit by `actor` will land, if it is an edit and that can be
+    /// told.
+    fn target(
+        &self,
+        actor: ActorId,
+        info: &'static CommandInfo,
+        arguments: &Value,
+    ) -> Option<Target> {
         if info.kind != CommandKind::Edit {
             return None;
         }
-        let actor = self.join()?;
         let arguments = arguments.clone();
         self.access
             .call(move |editor| travel::target(editor, actor, &info.arguments, &arguments))
             .flatten()
     }
 
-    fn travel_to(&self, target: Target) {
-        let Some(actor) = self.join() else { return };
+    fn travel_to(&self, actor: ActorId, target: Target) {
         let wait = self
             .access
             .call(move |editor| travel::move_cursor(editor, actor, target.bounds))
@@ -196,9 +235,14 @@ impl<A: EditorAccess> EditorTools<A> {
         }
     }
 
-    fn call_command(&self, info: &'static CommandInfo, arguments: Value) -> ToolOutput {
-        let travel = self.target(info, &arguments);
-        match self.run(info, arguments, travel) {
+    fn call_command(
+        &self,
+        actor: ActorId,
+        info: &'static CommandInfo,
+        arguments: Value,
+    ) -> ToolOutput {
+        let travel = self.target(actor, info, &arguments);
+        match self.run(actor, info, arguments, travel) {
             Ok(result) => {
                 let mut output = Output::default();
                 output.add(info, result);
@@ -208,7 +252,7 @@ impl<A: EditorAccess> EditorTools<A> {
         }
     }
 
-    fn run_commands(&self, arguments: &Value) -> ToolOutput {
+    fn run_commands(&self, actor: ActorId, arguments: &Value) -> ToolOutput {
         let Some(steps) = arguments.get("commands").and_then(Value::as_array) else {
             return ToolOutput::error(
                 "Give `commands`: a list of {\"command\": id, \"arguments\": {...}}.",
@@ -227,7 +271,7 @@ impl<A: EditorAccess> EditorTools<A> {
                 ));
             };
             let arguments = step.get("arguments").cloned().unwrap_or(Value::Null);
-            let target = self.target(info, &arguments);
+            let target = self.target(actor, info, &arguments);
             planned.push((info, arguments, target));
         }
 
@@ -246,10 +290,13 @@ impl<A: EditorAccess> EditorTools<A> {
                     .filter_map(|(_, _, target)| target.map(|t| t.bounds)),
             );
             if let Some(bounds) = bounds {
-                self.travel_to(Target {
-                    bounds,
-                    layer_count: layers,
-                });
+                self.travel_to(
+                    actor,
+                    Target {
+                        bounds,
+                        layer_count: layers,
+                    },
+                );
             }
         }
 
@@ -257,7 +304,7 @@ impl<A: EditorAccess> EditorTools<A> {
         let total = planned.len();
         for (index, (info, arguments, target)) in planned.into_iter().enumerate() {
             let travel = if travel_once { None } else { target };
-            match self.run(info, arguments, travel) {
+            match self.run(actor, info, arguments, travel) {
                 Ok(result) => output.add(info, result),
                 Err(message) => {
                     return output.fail(format!(
@@ -383,19 +430,31 @@ impl<A: EditorAccess> ToolHost for EditorTools<A> {
     }
 
     fn connected(&self, client: &str) {
-        self.client_runs.set_client(client);
+        self.presence.set_client(client);
     }
 
     fn call(&self, name: &str, arguments: Value) -> ToolOutput {
-        match name {
-            RUN_COMMANDS => self.run_commands(&arguments),
-            DESCRIBE_COMMANDS => self.describe_commands(&arguments),
+        if name == DESCRIBE_COMMANDS {
+            return self.describe_commands(&arguments);
+        }
+        let command = match name {
+            RUN_COMMANDS => None,
             name => match self.command(name) {
-                Some(info) => self.call_command(info, arguments),
-                None => ToolOutput::error(format!(
-                    "There is no tool `{name}`. Run other commands with run_commands; describe_commands lists them."
-                )),
+                Some(info) => Some(info),
+                None => {
+                    return ToolOutput::error(format!(
+                        "There is no tool `{name}`. Run other commands with run_commands; describe_commands lists them."
+                    ));
+                }
             },
+        };
+        // The actor is in the file for the length of the call.
+        let Some(visit) = self.presence.visit() else {
+            return ToolOutput::error(FILE_CLOSED);
+        };
+        match command {
+            Some(info) => self.call_command(visit.actor(), info, arguments),
+            None => self.run_commands(visit.actor(), &arguments),
         }
     }
 }
