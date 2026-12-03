@@ -8,7 +8,7 @@
 //! ([`Agent::start_thread`]), continue one ([`Agent::send`]), and read
 //! [`Agent::threads`] (the list) and [`Agent::thread`] (one open thread).
 //! Everything else is hidden: each thread is kept in a file of its own,
-//! works with its own agent actor and Claude Code process, and at most four
+//! works with its own agent actor and Claude Code process, and at most 100
 //! threads of a project work at once while the others wait their turn.
 //!
 //! ```ignore
@@ -47,8 +47,8 @@ pub use mcp_settings::dialog as mcp_settings_dialog;
 pub use request::{AttachError, Request};
 pub use store::{Author, Origin, SelectionChip, ThreadId};
 pub use view::{
-    AgentActor, Changes, Choice, ImageView, MessageView, Progress, QueuedId, ThreadStatus,
-    ThreadSummary, ThreadView,
+    Changes, Choice, ImageView, MessageView, Progress, QueuedId, ThreadStatus, ThreadSummary,
+    ThreadView,
 };
 
 use request::Attachment;
@@ -59,7 +59,7 @@ use crate::session::{RemoteEditor, Session, SessionEvent};
 use crate::settings::Settings;
 
 /// At most this many threads of a project work at once; the others wait.
-const WORKING_LIMIT: usize = 4;
+const WORKING_LIMIT: usize = 100;
 
 /// Two presses of Escape within this time stop every thread (DESIGN.md
 /// §7.5).
@@ -88,9 +88,9 @@ pub struct Agent {
     /// Threads with a request waiting for a free slot, in the order they
     /// start.
     waiting: VecDeque<ThreadId>,
-    /// The tools `misketch mcp` reaches through the advertised endpoint,
-    /// separate from every thread.
-    advertised: Option<(Arc<EditorTools<RemoteEditor>>, ToolServer)>,
+    /// Serves the tools `misketch mcp` reaches through the advertised
+    /// endpoint, separate from every thread, while the project is open.
+    _client_server: Option<ToolServer>,
     mcp_servers: Vec<McpServerStatus>,
     /// Messages with reference images go here to have their images saved
     /// (off the UI thread), and so does every message sent while one is
@@ -446,39 +446,6 @@ impl Agent {
             .map(|turn| turn.activity.clone())
     }
 
-    /// The agent actors in the file, each with its thread: the threads'
-    /// in the order their runs started, then the one an MCP client works
-    /// through (no thread owns it).
-    pub fn agent_actors(&self) -> Vec<AgentActor> {
-        let mut actors: Vec<(u64, AgentActor)> = self
-            .threads
-            .iter()
-            .filter_map(|thread| {
-                Some((
-                    thread.last_run_started(),
-                    AgentActor {
-                        actor: thread.actor()?,
-                        thread: Some((thread.id(), thread.record.title.clone())),
-                    },
-                ))
-            })
-            .collect();
-        actors.sort_by_key(|(started, _)| *started);
-        let client = self
-            .advertised
-            .as_ref()
-            .and_then(|(tools, _)| tools.actor())
-            .map(|actor| AgentActor {
-                actor,
-                thread: None,
-            });
-        actors
-            .into_iter()
-            .map(|(_, actor)| actor)
-            .chain(client)
-            .collect()
-    }
-
     /// How many threads are working.
     pub fn working_count(&self) -> usize {
         self.threads
@@ -507,13 +474,13 @@ impl Agent {
                 session.state_folder(),
             )
         };
-        let advertised_tools = Arc::new(EditorTools::for_clients(remote.clone()));
-        let advertised = match ToolServer::start(advertised_tools.clone()) {
+        let client_tools = Arc::new(EditorTools::for_clients(remote.clone()));
+        let client_server = match ToolServer::start(client_tools) {
             Ok(mut server) => {
                 if let Err(error) = server.advertise_in(&state_folder) {
                     eprintln!("misketch: could not advertise the MCP endpoint: {error}");
                 }
-                Some((advertised_tools, server))
+                Some(server)
             }
             Err(error) => {
                 eprintln!("misketch: could not start the MCP server: {error}");
@@ -572,7 +539,7 @@ impl Agent {
             remote,
             threads,
             waiting: VecDeque::new(),
-            advertised,
+            _client_server: client_server,
             mcp_servers: Vec::new(),
             storing,
             unsaved: 0,

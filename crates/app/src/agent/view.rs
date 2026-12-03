@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 
 use misketch_agent::{Model, Thinking};
-use misketch_editor::{ActorId, CommentId, RunId};
+use misketch_editor::{CommentId, RunId};
 
 use super::{Author, Origin, SelectionChip, ThreadId};
 
@@ -208,17 +208,6 @@ pub struct ImageView {
     pub name: String,
     /// Its size in pixels, when known, for the tooltip.
     pub size: Option<(u32, u32)>,
-}
-
-/// An agent actor in the file and the thread it works for, for the top
-/// bar's avatars (`Follow Claude: <thread title>`, or `Follow Claude`).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AgentActor {
-    /// The actor.
-    pub actor: ActorId,
-    /// Its thread and the thread's title; `None` for the actor an MCP
-    /// client works through, which no thread owns.
-    pub thread: Option<(ThreadId, String)>,
 }
 
 /// `N changes`, singular for one.

@@ -120,7 +120,7 @@ impl ThreadsPanel {
     ) -> AnyElement {
         let colors = *Theme::of(cx).colors();
         let author = match message.author {
-            Author::You => Actor::human("You", 0),
+            Author::You => Actor::you(),
             Author::Claude => Actor::agent("Claude"),
         };
         let queued = matches!(place, Place::Queued(_));

@@ -12,7 +12,7 @@ use crate::event::Events;
 use crate::registry::{self, Meta};
 use crate::{
     Actor, ActorId, ActorKind, Clipboard, Command, CommandError, CommandInfo, CommandKind, Event,
-    History, PresenceColor, Role, RunId, RunOutcome, Status, Viewport,
+    History, RunId, RunOutcome, Status, Viewport,
 };
 
 /// A design file being worked on: the document, the actors (the person and
@@ -36,15 +36,12 @@ pub struct Editor {
     departed: BTreeMap<ActorId, Actor>,
     you: ActorId,
     next_actor: u32,
-    humans_joined: u8,
 }
 
 /// The data commands work on, behind [`Context`].
 pub(crate) struct State {
     pub(crate) document: Document,
     pub(crate) actors: BTreeMap<ActorId, Actor>,
-    /// The role every agent actor has, present or yet to join.
-    pub(crate) agent_role: Role,
     pub(crate) history: History,
     pub(crate) clipboards: HashMap<ActorId, Clipboard>,
     pub(crate) events: Events,
@@ -79,7 +76,6 @@ impl Editor {
             state: State {
                 document,
                 actors: BTreeMap::new(),
-                agent_role: Role::Editor,
                 history: History::default(),
                 clipboards: HashMap::new(),
                 events: Events::default(),
@@ -94,7 +90,6 @@ impl Editor {
             departed: BTreeMap::new(),
             you: ActorId(0),
             next_actor: 0,
-            humans_joined: 0,
         };
         editor.you = editor.join(ActorKind::Human, "You");
         editor
@@ -103,13 +98,6 @@ impl Editor {
     /// The same editor with the project's stored comments.
     pub fn with_comments(mut self, comments: crate::Comments) -> Self {
         self.state.comments = comments;
-        self
-    }
-
-    /// The same editor with `role` as every agent actor's role
-    /// ([`Editor::agent_role`]), such as the one kept with the project.
-    pub fn with_agent_role(mut self, role: Role) -> Self {
-        self.state.agent_role = role;
         self
     }
 
@@ -168,7 +156,7 @@ impl Editor {
     }
 
     /// Anyone who has been in the file: the actor as it is now if it is
-    /// present, or as it was when it left (name, kind, color and role; no
+    /// present, or as it was when it left (name and kind; no
     /// cursor, selection or status). For naming the authors of history
     /// entries and runs after agents have come and gone. `None` only for an
     /// id this editor never gave out.
@@ -177,13 +165,6 @@ impl Editor {
             .actors
             .get(&id)
             .or_else(|| self.departed.get(&id))
-    }
-
-    /// The role every agent actor has: those in the file now and those that
-    /// join later. Editor until changed with `agent.set_role` (or
-    /// `actor.set_role` on any agent actor).
-    pub fn agent_role(&self) -> Role {
-        self.state.agent_role
     }
 
     /// Every name `@Name` in a comment can mention right now, for a
@@ -207,21 +188,20 @@ impl Editor {
     }
 
     /// Whether the command `id` makes sense for `actor` right now, for
-    /// graying out menu items. False for unknown commands and actors, and
-    /// for file changes by actors who may not edit.
+    /// graying out menu items. False for unknown commands and actors.
     pub fn is_enabled(&self, actor: ActorId, id: &str) -> bool {
         let (Some(actor), Some(command)) = (self.actor(actor), registry::find(id)) else {
             return false;
         };
-        allowed(command.meta.kind, actor.role) && (command.is_enabled)(self, actor)
+        (command.is_enabled)(self, actor)
     }
 
     /// Runs a command as `actor` and returns its typed result.
     ///
     /// # Errors
     ///
-    /// Fails if the actor is not in the file, may not change it, or the
-    /// command cannot do what was asked. A failed command changes nothing.
+    /// Fails if the actor is not in the file or the command cannot do what
+    /// was asked. A failed command changes nothing.
     pub fn run<C: Command>(
         &mut self,
         actor: ActorId,
@@ -251,30 +231,16 @@ impl Editor {
         self.execute(actor, command.meta, |context| run(context, arguments))
     }
 
-    /// Adds an actor to the file and returns its id. Humans join as
-    /// editors and take presence colors in join order; agents take the agent
-    /// color and the file's agent role ([`Editor::agent_role`]). Several
-    /// agents may share a name.
+    /// Adds an actor to the file and returns its id. Several agents may
+    /// share a name.
     pub fn join(&mut self, kind: ActorKind, name: impl Into<String>) -> ActorId {
         let id = ActorId(self.next_actor);
         self.next_actor += 1;
-        let color = match kind {
-            ActorKind::Agent => PresenceColor::Agent,
-            ActorKind::Human => {
-                self.humans_joined = self.humans_joined.wrapping_add(1);
-                PresenceColor::Human((self.humans_joined - 1) % 6 + 1)
-            }
-        };
         let page = self.state.document.canvas_pages().first().copied();
         let mut actor = Actor {
             id,
             kind,
             name: name.into(),
-            color,
-            role: match kind {
-                ActorKind::Agent => self.state.agent_role,
-                ActorKind::Human => Role::Editor,
-            },
             page: page.unwrap_or(self.state.document.root()),
             selection: Vec::new(),
             cursor: None,
@@ -400,14 +366,8 @@ impl Editor {
         meta: Meta,
         run: impl FnOnce(&mut Context) -> Result<T, CommandError>,
     ) -> Result<T, CommandError> {
-        let Some(acting) = self.state.actors.get(&actor) else {
+        if !self.state.actors.contains_key(&actor) {
             return Err(CommandError::UnknownActor(actor));
-        };
-        if !allowed(meta.kind, acting.role) {
-            return Err(CommandError::NotAllowed {
-                name: acting.name.clone(),
-                role: acting.role,
-            });
         }
         let before: Vec<Actor> = self.state.actors.values().cloned().collect();
 
@@ -570,15 +530,6 @@ impl Editor {
             acting.status = status;
             self.state.events.push(Event::Actor(actor));
         }
-    }
-}
-
-/// Whether `role` may run commands of `kind`.
-fn allowed(kind: CommandKind, role: Role) -> bool {
-    match kind {
-        CommandKind::Edit => role.can_edit(),
-        CommandKind::Comment => role.can_comment(),
-        CommandKind::Query | CommandKind::View | CommandKind::Host => true,
     }
 }
 

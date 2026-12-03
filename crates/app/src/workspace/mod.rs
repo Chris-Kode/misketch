@@ -10,7 +10,6 @@
 
 mod assets;
 mod canvas;
-mod comments;
 mod dialogs;
 mod find;
 mod history;
@@ -41,7 +40,6 @@ use gpui::{
 use self::{
     assets::AssetsPanel,
     canvas::{CanvasEvent, CanvasView},
-    comments::{CommentsEvent, CommentsList},
     find::{FindBar, FindEvent},
     history::HistoryPanel,
     inspector::{InspectorEvent, InspectorMode, InspectorPanel},
@@ -163,7 +161,6 @@ pub struct Workspace {
     command_bar: Option<(Entity<CommandBar>, Subscription)>,
     dialog: Option<(Entity<Dialog>, Subscription)>,
     find: Option<(Entity<FindBar>, Subscription)>,
-    comments: Option<(Entity<CommentsList>, Subscription)>,
     /// Your view aids when the menu bar was last built (its Show/Hide labels).
     menu_view: Option<misketch_editor::ViewOptions>,
     page_menu: MenuSlot,
@@ -370,7 +367,6 @@ impl Workspace {
             command_bar: None,
             dialog: None,
             find: None,
-            comments: None,
             menu_view: None,
             page_menu: MenuSlot::default(),
             zoom_menu: MenuSlot::default(),
@@ -413,7 +409,6 @@ impl Workspace {
             "help.report" => cx.open_url(REPORT_URL),
             "view.next_region" => self.cycle_region(1, window, cx),
             "view.previous_region" => self.cycle_region(-1, window, cx),
-            "view.share" => self.open_share_dialog(window, cx),
             "file.import" => self.open_import(cx),
             "version.save_named" => self.open_save_version(window, cx),
             "version.history" => self.open_version_history(window, cx),
@@ -432,7 +427,6 @@ impl Workspace {
                 };
                 crate::presentation::present(&self.session, start, cx)
             }
-            "comments.list" => self.toggle_comments(window, cx),
             // The paint bucket belongs to vector edit mode, which the canvas
             // runs; elsewhere it does nothing.
             "tool.paint_bucket" => {}
@@ -625,7 +619,7 @@ impl Workspace {
             }
             ThreadsEvent::ShowComment(comment) => {
                 let comment = *comment;
-                if comments::reveal_pin(&self.session, comment, window, cx) {
+                if crate::canvas::comments::reveal_pin(&self.session, comment, window, cx) {
                     self.canvas.update(cx, |canvas, cx| {
                         canvas.open_comment_thread(comment, window, cx)
                     });
@@ -867,24 +861,6 @@ impl Workspace {
         )
     }
 
-    /// Opens or closes the list of the page's comments under the top bar.
-    fn toggle_comments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.comments.take().is_none() {
-            let list = cx.new(|cx| CommentsList::new(self.session.clone(), cx));
-            let events = cx.subscribe_in(&list, window, |this, _, event, window, cx| {
-                this.comments = None;
-                if let CommentsEvent::Jumped(thread) = *event {
-                    this.canvas.update(cx, |canvas, cx| {
-                        canvas.open_comment_thread(thread, window, cx)
-                    });
-                }
-                cx.notify();
-            });
-            self.comments = Some((list, events));
-        }
-        cx.notify();
-    }
-
     /// Opens the find bar, or focuses it when it is open.
     fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some((find, _)) = &self.find {
@@ -903,17 +879,6 @@ impl Workspace {
         find.update(cx, |find, cx| find.focus(window, cx));
         self.find = Some((find, events));
         cx.notify();
-    }
-
-    fn open_share_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let people = cx.new(|cx| top_bar::ShareList::new(self.session.clone(), window, cx));
-        let dialog = cx.new(|cx| {
-            Dialog::new(format!("Share {}", self.project), cx)
-                .body("Everyone in this file, the agent included, has a role.")
-                .content(people)
-                .action("Done", ButtonKind::Primary, |_, _| {}, cx)
-        });
-        self.open_dialog(dialog, window, cx);
     }
 
     fn open_tool_variants(&mut self, tool: Tool, window: &mut Window, cx: &mut Context<Self>) {

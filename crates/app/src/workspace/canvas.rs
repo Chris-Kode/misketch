@@ -1703,11 +1703,7 @@ impl Render for CanvasView {
         });
         let following = editor.actor(editor.you()).and_then(|you| {
             let leader = editor.actor(you.following?)?;
-            Some(crate::canvas::presence::shown_actor(
-                leader.kind,
-                &leader.name,
-                leader.color,
-            ))
+            Some(crate::actor::Actor::from_editor(leader))
         });
         let _ = window;
         div()

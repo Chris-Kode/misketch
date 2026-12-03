@@ -27,7 +27,7 @@ impl Command for DocumentSummary {
     type Output = Value;
     const ID: &'static str = "document.summary";
     const LABEL: &'static str = "Describe file";
-    const DESCRIPTION: &'static str = "Returns an overview of the file: pages with layer counts, who is in the file (id, name, kind, role, page, selection, status), your own actor id, and history size. Start here.";
+    const DESCRIPTION: &'static str = "Returns an overview of the file: pages with layer counts, who is in the file (id, name, kind, page, selection, status), your own actor id, and history size. Start here.";
     const CATEGORY: Category = Category::Read;
     const KIND: CommandKind = CommandKind::Query;
 
@@ -53,7 +53,6 @@ impl Command for DocumentSummary {
                     "id": actor.id,
                     "name": actor.name,
                     "kind": actor.kind,
-                    "role": actor.role,
                     "page": actor.page,
                     "selection": actor.selection,
                     "status": actor.status,

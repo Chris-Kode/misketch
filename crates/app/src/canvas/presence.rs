@@ -1,8 +1,8 @@
-//! Other actors on the canvas (DESIGN.md §7): their cursors with name tags
-//! and status lines, gliding between updates, and their selections, solid
-//! while editing and dashed while reading. The status rides on the cursor's
-//! tag; the selection's tag carries the name only (or the status too when
-//! the actor shows no cursor). An agent's tag names what it is doing
+//! Claude on the canvas (DESIGN.md §7): its cursors with name tags and
+//! status lines, gliding between updates, and its selections, solid while
+//! editing and dashed while reading. The status rides on the cursor's tag;
+//! the selection's tag carries the name only (or the status too when the
+//! actor shows no cursor). An agent's tag names what it is doing
 //! (`reading Header`, `creating 12 layers`) while its run works. When a run
 //! finishes, the outline clears after 600ms and the tag returns to the name
 //! after 4s (DESIGN.md §7.3); a stopped run's outline clears at once.
@@ -10,8 +10,7 @@
 //! Agents come and go (DESIGN.md §9): an agent's cursor and tag fade in over
 //! `--duration-2` when it joins, and fade out over `--duration-2` after it
 //! has left the file, so this keeps drawing a departed agent's cursor for
-//! that long. With reduced motion both are instant. Human cursors never
-//! fade this way; they park at 60% when idle.
+//! that long. With reduced motion both are instant.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -19,13 +18,13 @@ use std::time::{Duration, Instant};
 use gpui::{AnyElement, App, IntoElement, Pixels, SharedString, point, px};
 use misketch_core::NodeId;
 use misketch_core::geometry::Point;
-use misketch_editor::{ActorId, ActorKind, Editor, PresenceColor as EditorColor, Status};
+use misketch_editor::{ActorId, ActorKind, Editor, Status};
 
 use super::viewport::Projection;
 use crate::actor::{Actor, ActorCursor, CursorGlide, SelectionMode, SelectionOutline};
-use crate::theme::{PresenceColor, Theme, motion};
+use crate::theme::{Theme, motion};
 
-/// Everyone else on your page, with gliding cursors.
+/// The agents on your page, with gliding cursors.
 #[derive(Default)]
 pub struct Presence {
     /// Cursor positions in page coordinates, gliding toward their targets.
@@ -110,13 +109,8 @@ impl Presence {
             if joined && actor.kind == ActorKind::Agent {
                 self.arriving.insert(actor.id, Fade::new(cx));
             }
-            self.last_seen.insert(
-                actor.id,
-                (
-                    shown_actor(actor.kind, &actor.name, actor.color),
-                    actor.status.clone(),
-                ),
-            );
+            self.last_seen
+                .insert(actor.id, (Actor::from_editor(actor), actor.status.clone()));
         }
         let present: Vec<ActorId> = editor.actors().map(|actor| actor.id).collect();
         let fade = Fade::new(cx);
@@ -247,7 +241,7 @@ impl Presence {
             if actor.id == you || actor.page != projection.page() {
                 continue;
             }
-            let shown = shown_actor(actor.kind, &actor.name, actor.color);
+            let shown = Actor::from_editor(actor);
             let (outlined, mut status) = self.shown_state(actor.id, &actor.status);
             if actor.kind == ActorKind::Agent
                 && matches!(actor.status, Status::Reading { .. } | Status::Editing)
@@ -275,7 +269,6 @@ impl Presence {
                 cursors.push(
                     ActorCursor::new(&shown, position)
                         .status(status)
-                        .idle(actor.status == Status::Idle)
                         .opacity(opacity)
                         .into_any_element(),
                 );
@@ -307,23 +300,6 @@ fn outlined_layers(actor: &misketch_editor::Actor) -> (&[NodeId], SelectionMode)
     }
 }
 
-/// How the shell's Actor component draws an editor actor.
-pub fn shown_actor(kind: ActorKind, name: &str, color: EditorColor) -> Actor {
-    match kind {
-        ActorKind::Agent => Actor::agent(name.to_string()),
-        ActorKind::Human => Actor {
-            name: name.to_string().into(),
-            kind: crate::actor::ActorKind::Human,
-            color: match color {
-                EditorColor::Agent => PresenceColor::Agent,
-                EditorColor::Human(order) => {
-                    PresenceColor::Human(usize::from(order.saturating_sub(1)))
-                }
-            },
-        },
-    }
-}
-
 /// The status line after an actor's name (DESIGN.md §7.3).
 pub fn status_text(status: &Status) -> Option<SharedString> {
     let text = match status {
@@ -334,7 +310,6 @@ pub fn status_text(status: &Status) -> Option<SharedString> {
             if layers.len() == 1 { "layer" } else { "layers" }
         ),
         Status::Editing => "editing".into(),
-        Status::Typing => "typing".into(),
         Status::NeedsAnswer => "needs an answer".into(),
         Status::Done { changes } => format!(
             "done · {changes} {}",

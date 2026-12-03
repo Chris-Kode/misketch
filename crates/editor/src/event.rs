@@ -18,10 +18,8 @@ pub enum Event {
     Document(Change),
     /// An actor's selection changed.
     Selection(ActorId),
-    /// An actor joined, left, or changed page, cursor, viewport, status,
-    /// role or follow target, or their prototype player changed. Changing
-    /// the agents' shared role ([`crate::Editor::agent_role`]) is announced
-    /// as a change of the actor who made it.
+    /// An actor joined, left, or changed page, cursor, viewport, status or
+    /// follow target, or their prototype player changed.
     Actor(ActorId),
     /// The history list changed: an entry was added, extended, undone or
     /// redone, a run started, ended or was reverted, or a version of the

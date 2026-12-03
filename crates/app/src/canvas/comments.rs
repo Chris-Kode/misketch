@@ -22,12 +22,12 @@ use misketch_editor::{ActorKind, CommentAnchor, CommentId, Editor, Message};
 
 use serde_json::json;
 
-use super::presence::shown_actor;
 use super::viewport::Projection;
 use crate::actor::{Actor, Avatar};
 use crate::agent::{ThreadId, ThreadStatus, ThreadSummary};
 use crate::components::{Button, ButtonKind, MentionList};
 use crate::keymap::RunCommand;
+use crate::session::Session;
 use crate::theme::{PresenceColor, Theme, ThemeStyled, TypeStyle, metrics};
 
 /// What the comment popover shows.
@@ -60,6 +60,37 @@ pub fn anchor_point(editor: &Editor, anchor: &CommentAnchor, page: NodeId) -> Op
     }
 }
 
+/// Moves your view to the pin of comment `id` (its page, centered on the
+/// pin) through `page.switch` and `view.set`. Returns whether the comment
+/// exists; the caller opens its popover.
+pub fn reveal_pin(
+    session: &Entity<Session>,
+    id: CommentId,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
+    let editor = session.read(cx).editor();
+    let document = editor.document();
+    let Some((page, at)) = editor
+        .comments()
+        .get(id)
+        .and_then(|comment| match comment.anchor {
+            CommentAnchor::Point { page, x, y } => Some((page, Point::new(x, y))),
+            CommentAnchor::Layer { layer, x, y } => Some((
+                document.page_of(layer)?,
+                document.world_transform(layer) * Point::new(x, y),
+            )),
+        })
+    else {
+        return false;
+    };
+    let switch = RunCommand::with_arguments("page.switch", json!({ "page": page }));
+    let view = RunCommand::with_arguments("view.set", json!({ "x": at.x, "y": at.y }));
+    window.dispatch_action(Box::new(switch), cx);
+    window.dispatch_action(Box::new(view), cx);
+    true
+}
+
 /// The pins of the comments on the page of `projection`, positioned in the
 /// canvas region. `open` is clicked with the comment's id.
 pub fn pins(editor: &Editor, projection: &Projection, open: CommentHandler) -> Vec<AnyElement> {
@@ -87,7 +118,7 @@ pub fn pins(editor: &Editor, projection: &Projection, open: CommentHandler) -> V
                         this.opacity(metrics::IDLE_CURSOR_OPACITY)
                     })
                     .child(
-                        Avatar::new(&author(editor, &comment.message))
+                        Avatar::new(&author(&comment.message))
                             .on_click(move |_, window, cx| open(id, window, cx)),
                     )
                     .into_any_element(),
@@ -141,7 +172,7 @@ pub fn popover(
         .map(|comment| {
             std::iter::once(&comment.message)
                 .chain(&comment.replies)
-                .map(|message| message_row(editor, message))
+                .map(message_row)
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
@@ -297,8 +328,8 @@ fn claude_block(thread: ThreadSummary, open: ThreadHandler, cx: &App) -> AnyElem
 
 /// One message: avatar, name and time, then the text (left-aligned rows,
 /// never bubbles).
-fn message_row(editor: &Editor, message: &Message) -> AnyElement {
-    let actor = author(editor, message);
+fn message_row(message: &Message) -> AnyElement {
+    let actor = author(message);
     div()
         .flex()
         .flex_col()
@@ -328,16 +359,11 @@ fn message_row(editor: &Editor, message: &Message) -> AnyElement {
         .into_any_element()
 }
 
-/// How a message's author is drawn: their presence color if they are in
-/// the file, the agent marker for agents.
-fn author(editor: &Editor, message: &Message) -> Actor {
-    match editor
-        .actors()
-        .find(|actor| actor.name == message.author && actor.kind == message.author_kind)
-    {
-        Some(actor) => shown_actor(actor.kind, &actor.name, actor.color),
-        None if message.author_kind == ActorKind::Agent => Actor::agent(message.author.clone()),
-        None => Actor::human(message.author.clone(), 0),
+/// How a message's author is drawn: you, or an agent.
+fn author(message: &Message) -> Actor {
+    match message.author_kind {
+        ActorKind::Agent => Actor::agent(message.author.clone()),
+        ActorKind::Human => Actor::you(),
     }
 }
 

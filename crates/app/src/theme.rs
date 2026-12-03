@@ -142,22 +142,19 @@ impl Colors {
 /// An actor's presence color (DESIGN.md §3.3), the same in both themes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PresenceColor {
-    /// Every agent. Never given to a human.
+    /// `--presence-agent`, every agent's.
     Agent,
-    /// The n-th other human to join, counting from 0. Colors repeat after six.
-    Human(usize),
+    /// `--presence-you`, yours.
+    You,
 }
 
 impl PresenceColor {
-    /// The fill used for this actor's cursor, tag and selection outline.
+    /// The fill used for this actor's cursor, tag, selection outline and
+    /// markers.
     pub fn fill(self) -> Hsla {
         match self {
             Self::Agent => hex(0xF2662B),
-            Self::Human(order) => {
-                const HUMANS: [u32; 6] =
-                    [0x5FA868, 0xD9A21B, 0xE0709A, 0x2FA9A0, 0x8E86E8, 0xC4835A];
-                hex(HUMANS[order % HUMANS.len()])
-            }
+            Self::You => hex(0x5FA868),
         }
     }
 
