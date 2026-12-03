@@ -82,11 +82,12 @@ pub(crate) fn round_out(rect: Rect) -> Option<IntRect> {
     IntRect::from_ltrb(x0 as i32, y0 as i32, x1 as i32, y1 as i32)
 }
 
-/// The widest reach of a backdrop effect (background blur, glass) that is
-/// still drawn, in device pixels. Such an effect reads what is beneath it
-/// that far around the surface being drawn; zoomed far in that is
-/// thousands of pixels each way, hundreds of megabytes a tile. Beyond this
-/// reach the effect is left out.
+/// The widest reach of a backdrop effect (background blur, glass), in
+/// device pixels, for which the surface being drawn is made large enough
+/// to hold what the effect reads around it. Zoomed far in that reach is
+/// thousands of pixels each way, hundreds of megabytes a tile: past this
+/// the effect reads a reduced drawing of what is beneath its layer instead
+/// ([`Painter::reduced_backdrop`]).
 pub(crate) const WIDEST_REACH: f64 = 896.0;
 
 /// The reach of a node's own effects (shadows, layer blur), in device
@@ -317,9 +318,7 @@ impl Painter<'_> {
         let Some(layer) = layer else {
             return;
         };
-        if self.scene.backdrop_reach(self.document, id) * self.zoom <= WIDEST_REACH {
-            self.draw_backdrop_effects(node, &entry.shape, to_device, &layer, surface, clip);
-        }
+        self.draw_backdrop_effects(id, entry, to_device, &layer, surface, clip);
         composite(
             surface,
             &layer.pixmap,
@@ -1159,18 +1158,18 @@ impl Painter<'_> {
     /// layer itself is composited on top.
     fn draw_backdrop_effects(
         &self,
-        node: &Node,
-        shape: &Shape,
+        id: NodeId,
+        entry: &Entry,
         to_device: Affine,
         layer: &Surface,
         surface: &mut Surface,
         clip: Option<&Mask>,
     ) {
-        let effects: Vec<&Effect> = node
-            .effects
-            .iter()
-            .filter(|effect| effect.is_visible() && effect.reads_backdrop())
-            .collect();
+        let Some(node) = self.document.node(id) else {
+            return;
+        };
+        let shape = &entry.shape;
+        let effects: Vec<&Effect> = backdrop_effects(node).collect();
         if effects.is_empty() {
             return;
         }
@@ -1204,95 +1203,217 @@ impl Painter<'_> {
         let Some(inside) = inside else {
             return;
         };
+        let widest = effects
+            .iter()
+            .map(|effect| backdrop_reach(effect))
+            .fold(0.0, f64::max)
+            * scale;
+        if widest > WIDEST_REACH {
+            let made = self.reduced_backdrop(id, entry, to_device, region, widest);
+            if let (Some(made), Some(local)) = (made, surface.local_area(region)) {
+                replace_beneath(surface, local, &made, inside.data());
+            }
+            return;
+        }
         let surface_to_local = surface.to_surface(to_device).inverse();
         for effect in effects {
-            let reach = match effect {
-                Effect::BackgroundBlur(blur) => blur_extent(blur.largest_radius()),
-                Effect::Glass(glass) => blur_extent(glass.frost) + glass.depth.max(0.0) * 2.0,
-                _ => 0.0,
-            };
-            let pad = (reach * scale).ceil() as i32 + 1;
+            let pad = (backdrop_reach(effect) * scale).ceil() as i32 + 1;
             let Some(sample) = outset(region, pad).intersect(&surface.rect()) else {
                 continue;
             };
             let Some(local) = surface.local_area(sample) else {
                 continue;
             };
-            let Some(mut backdrop) = surface.pixmap.clone_rect(local) else {
+            let Some(backdrop) = surface.pixmap.clone_rect(local) else {
                 continue;
             };
-            let (width, height) = (backdrop.width() as usize, backdrop.height() as usize);
+            let width = backdrop.width() as usize;
             // Backdrop pixels to the layer's local coordinates.
             let to_local =
                 surface_to_local * Affine::translate((f64::from(local.x()), f64::from(local.y())));
             let surface_width = surface.pixmap.width() as usize;
-            let window = |plane: &[u8]| -> Vec<u8> {
-                (0..height)
-                    .flat_map(|row| {
-                        let start = (local.y() as usize + row) * surface_width + local.x() as usize;
-                        plane[start..start + width].iter().copied()
-                    })
-                    .collect()
+            let coverage = || -> Option<Vec<u8>> {
+                let plane = inside.data();
+                Some(
+                    (0..backdrop.height() as usize)
+                        .flat_map(|row| {
+                            let start =
+                                (local.y() as usize + row) * surface_width + local.x() as usize;
+                            plane[start..start + width].iter().copied()
+                        })
+                        .collect(),
+                )
             };
-            match effect {
-                Effect::BackgroundBlur(blur) => match &blur.progressive {
-                    None => gaussian_blur(
-                        backdrop.data_mut(),
-                        width,
-                        height,
-                        4,
-                        blur_sigma(blur.radius) * scale,
-                    ),
-                    Some(_) => progressive_blur(
-                        backdrop.data_mut(),
-                        width,
-                        height,
-                        4,
-                        blur_sigma(blur.largest_radius()) * scale,
-                        |x, y| {
-                            blur_sigma(ramp_radius(blur, node.size, to_local * Point::new(x, y)))
-                                * scale
-                        },
-                    ),
+            let made = backdrop_effect(effect, node, &backdrop, coverage, scale, to_local);
+            replace_beneath(surface, local, &made, inside.data());
+        }
+    }
+
+    /// What the node's backdrop effects make of what is beneath it over
+    /// `region` (device pixels), as premultiplied RGBA, when they reach
+    /// `reach` device pixels: farther than the surface being drawn holds.
+    ///
+    /// Everything on the page beneath the node is drawn again, reduced by a
+    /// power of two, over the region and the reach around it; the effects
+    /// work on that and the result is scaled up. `None` when what is
+    /// beneath cannot be drawn apart: while layers are lifted, or when an
+    /// ancestor of the node is itself drawn on a layer of its own.
+    fn reduced_backdrop(
+        &self,
+        id: NodeId,
+        entry: &Entry,
+        to_device: Affine,
+        region: IntRect,
+        reach: f64,
+    ) -> Option<Vec<u8>> {
+        if self.split.is_some() {
+            return None;
+        }
+        let node = self.document.node(id)?;
+        let page = self.document.page_of(id)?;
+        let path: HashSet<NodeId> = self
+            .document
+            .ancestors(id)
+            .take_while(|ancestor| *ancestor != page)
+            .collect();
+        if !path.iter().all(|ancestor| self.draws_directly(*ancestor)) {
+            return None;
+        }
+        let split = Split {
+            lifted: HashSet::from([id]),
+            path,
+            side: Side::Beneath,
+        };
+        let factor = 2f64.powf((reach / FULL_REACH).log2().ceil());
+        let reduced = Painter {
+            zoom: self.zoom / factor,
+            split: Some(&split),
+            passed: Cell::new(false),
+            ..*self
+        };
+        let to_reduced = Affine::scale(1.0 / factor) * to_device;
+        let page_to_reduced = to_reduced * self.document.world_transform(id).inverse();
+        let reduced_region = round_out(Rect::new(
+            f64::from(region.left()) / factor,
+            f64::from(region.top()) / factor,
+            f64::from(region.right()) / factor,
+            f64::from(region.bottom()) / factor,
+        ))?;
+        let margin = (reach / factor).ceil() as i32 + 2;
+        let mut small = Surface::new(outset(reduced_region, margin))?;
+        reduced.draw_background(page, &mut small);
+        reduced.draw_page(page, page_to_reduced, &mut small);
+
+        let to_small = small.to_surface(to_reduced);
+        let scale = max_scale(to_reduced);
+        for effect in backdrop_effects(node) {
+            let coverage = || {
+                let transform = to_skia_transform(to_small);
+                shape_mask(&small, None, &entry.shape.regions, transform, false)
+                    .map(|mask| mask.data().to_vec())
+            };
+            let made = backdrop_effect(
+                effect,
+                node,
+                &small.pixmap,
+                coverage,
+                scale,
+                to_small.inverse(),
+            );
+            small.pixmap.data_mut().copy_from_slice(&made);
+        }
+        Some(enlarge(
+            small.pixmap.data(),
+            4,
+            small.rect(),
+            region,
+            factor,
+        ))
+    }
+}
+
+/// The node's visible effects that read what is beneath it.
+fn backdrop_effects(node: &Node) -> impl Iterator<Item = &Effect> {
+    node.effects
+        .iter()
+        .filter(|effect| effect.is_visible() && effect.reads_backdrop())
+}
+
+/// How far around a pixel a backdrop effect reads, in the node's pixels.
+fn backdrop_reach(effect: &Effect) -> f64 {
+    match effect {
+        Effect::BackgroundBlur(blur) => blur_extent(blur.largest_radius()),
+        Effect::Glass(glass) => blur_extent(glass.frost) + glass.depth.max(0.0) * 2.0,
+        _ => 0.0,
+    }
+}
+
+/// What a backdrop effect of `node` makes of `backdrop`, as premultiplied
+/// RGBA of the same size. `scale` is device pixels per pixel of the node,
+/// `to_local` maps the backdrop's pixels to the node's coordinates, and
+/// `coverage` gives how much of each pixel the node's shape covers (asked
+/// for by glass only; without it glass leaves the backdrop as it is).
+fn backdrop_effect(
+    effect: &Effect,
+    node: &Node,
+    backdrop: &Pixmap,
+    coverage: impl FnOnce() -> Option<Vec<u8>>,
+    scale: f64,
+    to_local: Affine,
+) -> Vec<u8> {
+    let (width, height) = (backdrop.width() as usize, backdrop.height() as usize);
+    let mut pixels = backdrop.data().to_vec();
+    match effect {
+        Effect::BackgroundBlur(blur) => match &blur.progressive {
+            None => gaussian_blur(
+                &mut pixels,
+                width,
+                height,
+                4,
+                blur_sigma(blur.radius) * scale,
+            ),
+            Some(_) => progressive_blur(
+                &mut pixels,
+                width,
+                height,
+                4,
+                blur_sigma(blur.largest_radius()) * scale,
+                |x, y| {
+                    blur_sigma(ramp_radius(blur, node.size, to_local * Point::new(x, y))) * scale
                 },
-                Effect::Glass(glass) => {
-                    let angle = glass.light_angle.to_radians();
-                    let light = Vec2::new(angle.cos(), -angle.sin());
-                    let coverage = window(inside.data());
-                    let pixels = filters::glass(
-                        backdrop.data(),
-                        &coverage,
-                        width,
-                        height,
-                        glass,
-                        scale,
-                        light,
-                    );
-                    backdrop.data_mut().copy_from_slice(&pixels);
-                }
-                _ => {}
+            ),
+        },
+        Effect::Glass(glass) => {
+            if let Some(coverage) = coverage() {
+                let angle = glass.light_angle.to_radians();
+                let light = Vec2::new(angle.cos(), -angle.sin());
+                pixels = filters::glass(&pixels, &coverage, width, height, glass, scale, light);
             }
-            // Replace what is beneath by the result, in proportion to the
-            // shape's coverage.
-            let coverage = inside.data();
-            let target = surface.pixmap.data_mut();
-            for row in 0..height {
-                for column in 0..width {
-                    let at =
-                        (local.y() as usize + row) * surface_width + local.x() as usize + column;
-                    let amount = coverage[at];
-                    if amount == 0 {
-                        continue;
-                    }
-                    let from = (row * width + column) * 4;
-                    for channel in 0..4 {
-                        let made = backdrop.data()[from + channel];
-                        let current = target[at * 4 + channel];
-                        let mixed = u16::from(mul_u8(made, amount))
-                            + u16::from(mul_u8(current, 255 - amount));
-                        target[at * 4 + channel] = mixed.min(255) as u8;
-                    }
-                }
+        }
+        _ => {}
+    }
+    pixels
+}
+
+/// Replaces what `surface` holds in `area` (in its own pixels) by `made`
+/// (premultiplied RGBA the size of `area`), in proportion to `coverage`, a
+/// plane the size of the surface.
+fn replace_beneath(surface: &mut Surface, area: IntRect, made: &[u8], coverage: &[u8]) {
+    let surface_width = surface.pixmap.width() as usize;
+    let (width, height) = (area.width() as usize, area.height() as usize);
+    let target = surface.pixmap.data_mut();
+    for row in 0..height {
+        for column in 0..width {
+            let at = (area.y() as usize + row) * surface_width + area.x() as usize + column;
+            let amount = coverage[at];
+            if amount == 0 {
+                continue;
+            }
+            let from = (row * width + column) * 4;
+            for channel in 0..4 {
+                let mixed = u16::from(mul_u8(made[from + channel], amount))
+                    + u16::from(mul_u8(target[at * 4 + channel], 255 - amount));
+                target[at * 4 + channel] = mixed.min(255) as u8;
             }
         }
     }
