@@ -60,6 +60,8 @@ icons! {
         r#"<path d="M3 13L3.75 10.25L10.75 3.25L12.75 5.25L5.75 12.25ZM9.25 4.75L11.25 6.75"/>"#;
     Text => "text", "The text tool and text layers.",
         r#"<path d="M3.25 5V3.25H12.75V5M8 3.25V12.75M6 12.75H10"/>"#;
+    Pin => "pin", "A thread pinned to the canvas.",
+        r#"<path d="M5.75 2.75H10.25M6.25 2.75V7.25L4.25 9.75H11.75L9.75 7.25V2.75M8 9.75V13.25"/>"#;
     Comment => "comment", "The comment tool and comments.",
         r#"<path d="M2.75 3.25H13.25V10.75H7.25L4.75 13V10.75H2.75Z"/>"#;
     Hand => "hand", "The hand tool.",

@@ -291,8 +291,10 @@ pub mod metrics {
     pub const LEFT_PANEL_MIN: Pixels = px(200.);
     /// Left panel widest width.
     pub const LEFT_PANEL_MAX: Pixels = px(400.);
-    /// Right panel width (fixed).
+    /// Right panel default and narrowest width.
     pub const RIGHT_PANEL_WIDTH: Pixels = px(264.);
+    /// Right panel widest width.
+    pub const RIGHT_PANEL_MAX: Pixels = px(480.);
     /// Floating toolbar height.
     pub const TOOLBAR_HEIGHT: Pixels = px(40.);
     /// Command bar width.

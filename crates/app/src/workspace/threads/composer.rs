@@ -1,4 +1,4 @@
-//! The composer at the bottom of the Threads region (DESIGN.md §8,
+//! The composer at the bottom of the Agent tab (DESIGN.md §8,
 //! *Composer*, *Selection chip*, *Reference image*): the field with what
 //! goes with the next message, the send button, and the model and thinking
 //! selects under it.
@@ -62,7 +62,7 @@ pub(super) enum ComposerEvent {
     Notice(SharedString),
 }
 
-/// The Threads region's composer. See the module documentation.
+/// The Agent tab's composer. See the module documentation.
 pub(super) struct Composer {
     session: Entity<Session>,
     text: Entity<TextArea>,
@@ -184,6 +184,17 @@ impl Composer {
                 select.set_selected(thinking_index(choice.thinking), cx)
             });
         }
+    }
+
+    /// Names the model id Claude Code reported for the thread's last run in
+    /// the model select's tooltip.
+    pub(super) fn set_reported_model(&mut self, model: Option<String>, cx: &mut Context<Self>) {
+        let tooltip = match model {
+            Some(model) => format!("Model · {model}"),
+            None => "Model".to_owned(),
+        };
+        self.model
+            .update(cx, |select, cx| select.set_tooltip(tooltip, cx));
     }
 
     /// Moves the keyboard into the field.

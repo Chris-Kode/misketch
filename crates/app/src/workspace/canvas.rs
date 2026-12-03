@@ -79,8 +79,8 @@ const ANNOTATION_RESCAN_DELAY: Duration = Duration::from_millis(250);
 pub enum CanvasEvent {
     /// A creation tool finished its shape: the toolbar returns to move.
     ToolFinished,
-    /// *Open thread* in a comment popover: show this thread in the Threads
-    /// region.
+    /// *Open thread* in a comment popover: show this thread in the Agent
+    /// tab.
     OpenThread(ThreadId),
 }
 

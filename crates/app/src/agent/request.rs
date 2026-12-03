@@ -110,7 +110,7 @@ impl Request {
         self
     }
 
-    /// Attaches the image file at `path` (dropped on the Threads region),
+    /// Attaches the image file at `path` (dropped on the Agent tab),
     /// after the images already attached. The file is read now.
     ///
     /// # Errors

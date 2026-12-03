@@ -138,7 +138,7 @@ pub struct PopoverParts {
     /// The thread with Claude the comment started, if any; Claude's block
     /// shows while it works, waits or needs an answer.
     pub claude: Option<ThreadSummary>,
-    /// Shows that thread in the Threads region.
+    /// Shows that thread in the Agent tab.
     pub on_open_thread: ThreadHandler,
     /// How much of the canvas region's right side a panel covers (the
     /// right panel over a narrow window); the popover stays clear of it.

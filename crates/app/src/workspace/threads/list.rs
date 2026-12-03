@@ -13,7 +13,7 @@ use gpui::{
 
 use super::{Shown, ThreadsPanel, can_stop, delete_item, stop_item, thread_items};
 use crate::{
-    agent::{self, ThreadId, ThreadStatus, ThreadSummary},
+    agent::{self, Origin, ThreadId, ThreadStatus, ThreadSummary},
     components::{EmptyState, IconButton, Menu, Row, ScrollArea, row::rename_field},
     icons::Icon,
     keymap::RunCommand,
@@ -32,7 +32,7 @@ actions!(
     ]
 );
 
-/// The key context of the Threads region while it shows the list.
+/// The key context of the Agent tab while it shows the list.
 pub(super) const KEY_CONTEXT: &str = "ThreadList";
 
 /// Shown in the empty list and in a thread with no messages (DESIGN.md
@@ -149,13 +149,23 @@ impl ThreadsPanel {
         if let Some(input) = self.rename_input(id) {
             return row.child(rename_field(input, cx)).into_any_element();
         }
-        let title = div()
+        let pinned = matches!(summary.origin, Origin::Comment { .. });
+        let name = div()
             .flex()
+            .flex_1()
+            .min_w_0()
             .items_center()
-            .gap(metrics::SPACE_2)
+            .gap(metrics::SPACE_1)
+            .when(pinned, |this| {
+                this.child(
+                    Icon::Pin
+                        .element()
+                        .size(metrics::SPACE_3)
+                        .text_color(colors.text_2),
+                )
+            })
             .child(
                 div()
-                    .flex_1()
                     .min_w_0()
                     .truncate()
                     .type_style(if selected {
@@ -165,7 +175,12 @@ impl ThreadsPanel {
                     })
                     .text_color(colors.text)
                     .child(summary.title.clone()),
-            )
+            );
+        let title = div()
+            .flex()
+            .items_center()
+            .gap(metrics::SPACE_2)
+            .child(name)
             .child(
                 div()
                     .flex_none()
@@ -195,8 +210,8 @@ impl ThreadsPanel {
             .into_any_element()
     }
 
-    /// Opens a row's menu: Open, Rename, Show comment, Stop, then Delete
-    /// thread….
+    /// Opens a row's menu: Open, Rename, Show comment, Follow, Stop, then
+    /// Delete thread….
     fn open_row_menu(
         &mut self,
         id: ThreadId,
@@ -359,8 +374,8 @@ fn status_line(summary: &ThreadSummary, cx: &App) -> impl IntoElement + use<> {
         }
         ThreadStatus::NeedsAnswer => line
             .text_color(colors.text)
-            .child(div().min_w_0().truncate().child(summary.status_line())),
-        _ => line.child(div().min_w_0().truncate().child(summary.status_line())),
+            .child(div().min_w_0().truncate().child(summary.status.words())),
+        status => line.child(div().min_w_0().truncate().child(status.words())),
     }
 }
 

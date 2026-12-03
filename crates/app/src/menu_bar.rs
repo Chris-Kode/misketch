@@ -124,6 +124,7 @@ const MENUS: &[(&str, &[Entry])] = &[
             Command("panels.toggle"),
             Command("panels.layers"),
             Command("panels.assets"),
+            Command("panels.agent"),
             Separator,
             Variant("view.set_option", r#"{"option":"rulers"}"#),
             Variant("view.set_option", r#"{"option":"layout_grids"}"#),

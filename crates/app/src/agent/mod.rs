@@ -1,9 +1,9 @@
 //! Claude as actors in a project window: the project's threads with Claude,
-//! kept and many, several working at once (DESIGN.md §6 *Threads region*,
+//! kept and many, several working at once (DESIGN.md §6 *Agent tab*,
 //! §7.3–§7.5).
 //!
 //! One [`Agent`] exists per open project ([`Agent::for_session`]); the
-//! Threads panel, the command bar, comments, the top bar and the canvas
+//! Agent tab, the command bar, comments, the top bar and the canvas
 //! reach the same one. Callers start a thread with a [`Request`]
 //! ([`Agent::start_thread`]), continue one ([`Agent::send`]), and read
 //! [`Agent::threads`] (the list) and [`Agent::thread`] (one open thread).
@@ -235,10 +235,7 @@ impl Agent {
                 model: record.model,
                 thinking: record.thinking,
             },
-            model_name: record
-                .reported_model
-                .clone()
-                .unwrap_or_else(|| record.model.label().to_lowercase()),
+            reported_model: record.reported_model.clone(),
             messages,
             queued,
             can_follow: thread.actor().is_some(),
@@ -457,6 +454,14 @@ impl Agent {
     /// Whether any thread is working (the project tab's marker).
     pub fn is_working(&self) -> bool {
         self.working_count() > 0
+    }
+
+    /// Whether any thread works or waits on your answer (the mark after
+    /// *Agent*).
+    pub fn needs_attention(&self) -> bool {
+        self.threads
+            .iter()
+            .any(|thread| thread.is_working() || thread.open_question().is_some())
     }
 
     /// MCP servers Claude Code reported when a thread's process last
@@ -952,6 +957,7 @@ impl Agent {
             status: self.status(thread, cx),
             last_activity: thread.record.last_activity,
             origin: thread.record.origin,
+            can_follow: thread.actor().is_some(),
         }
     }
 
@@ -1004,7 +1010,6 @@ impl Agent {
             text: message.text.clone(),
             time: message.time,
             problem: message.problem,
-            comment: message.comment.map(|origin| origin.comment),
             selection: message.selection.clone(),
             images: message
                 .images
@@ -1237,7 +1242,7 @@ impl Discovery {
     }
 }
 
-/// Whether Claude Code is missing, with what to do, for the Threads empty
+/// Whether Claude Code is missing, with what to do, for the Agent tab's empty
 /// state. `None` while still looking or when it was found.
 pub fn claude_problem(cx: &App) -> Option<String> {
     match Discovery::result(cx) {

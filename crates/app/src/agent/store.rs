@@ -33,7 +33,7 @@ pub struct ThreadId(pub u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Origin {
-    /// The Threads panel's composer.
+    /// The Agent tab's composer.
     ThreadPanel,
     /// The command bar's "Ask Claude".
     CommandBar,

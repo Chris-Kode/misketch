@@ -30,7 +30,7 @@ Connect frames with interactions in the inspector, then press `⌥⌘↩` (View 
 
 ## The agent
 
-misketch uses the Claude Code you have installed, with your own login and settings. You talk to Claude in threads: start one in the Threads panel, from the command bar (`⌘K`, or `⌘↩` to continue the open thread), from a layer's context menu (*Ask Claude about this*, or a quick action such as renaming layers), or by writing `@Claude` in a comment, where Claude answers in the comment itself. Each thread has its own conversation and its own model and thinking level, and several threads can work at once, up to 100; the others wait their turn.
+misketch uses the Claude Code you have installed, with your own login and settings. You talk to Claude in threads: start one in the right panel's Agent tab, from the command bar (`⌘K`, or `⌘↩` to continue the open thread), from a layer's context menu (*Ask Claude about this*, or a quick action such as renaming layers), or by writing `@Claude` in a comment, where Claude answers in the comment itself. Each thread has its own conversation and its own model and thinking level, and several threads can work at once, up to 100; the others wait their turn.
 
 misketch runs Claude Code in the project folder and gives it misketch's commands as an MCP server. Each tool call runs as Claude, on the canvas, so its cursor, selection and changes appear as it works (one Claude cursor per working thread), and its run lands in the history as one group you can revert. When Claude asks a question, the thread and the comment say `needs an answer` until you reply or dismiss it.
 
@@ -53,7 +53,7 @@ A project is a folder you choose. Nothing about it is stored anywhere else.
   .misketch/           local state: Claude's threads (agent/threads/), saved versions (not for version control)
 ```
 
-Preferences, recent projects, the projects open when you quit (reopened as tabs at the next launch, unless you pass a folder) and window placement, including where you left the line above the Threads panel, live in `~/Library/Application Support/misketch`.
+Preferences, recent projects, the projects open when you quit (reopened as tabs at the next launch, unless you pass a folder) and window placement, including how wide you left the right panel, live in `~/Library/Application Support/misketch`.
 
 ## Updates and releases
 

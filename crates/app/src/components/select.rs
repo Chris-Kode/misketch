@@ -101,6 +101,16 @@ impl Select {
         }
     }
 
+    /// Renames a [`Select::quiet`] select's tooltip, where it also reports
+    /// something about the choice. Nothing happens for other selects.
+    pub fn set_tooltip(&mut self, tooltip: impl Into<SharedString>, cx: &mut Context<Self>) {
+        let tooltip = tooltip.into();
+        if self.quiet.as_ref().is_some_and(|quiet| *quiet != tooltip) {
+            self.quiet = Some(tooltip);
+            cx.notify();
+        }
+    }
+
     /// Replaces the options, for choices that follow the file (the frames
     /// of a page). The chosen index is kept; set it again if it moved.
     pub fn set_options(

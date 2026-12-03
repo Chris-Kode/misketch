@@ -16,7 +16,7 @@ use gpui::{App, Global};
 use misketch_agent::{Model, Thinking};
 use serde_json::{Value, json};
 
-use crate::theme::{AppearancePreference, Theme};
+use crate::theme::{AppearancePreference, Theme, metrics};
 
 /// Every preference. Missing or unreadable values in the file fall back to
 /// the defaults, so a damaged file never stops the app.
@@ -38,10 +38,10 @@ pub struct Settings {
     /// The thinking level a new thread with Claude starts with: the last
     /// one chosen anywhere.
     pub thread_thinking: Thinking,
-    /// The Threads region's share of the right panel's height, where the
-    /// person last dragged the hairline above it (DESIGN.md §6), between
-    /// [`Settings::THREADS_SHARE_MIN`] and [`Settings::THREADS_SHARE_MAX`].
-    pub threads_share: f32,
+    /// The right panel's width in pixels, where the person last dragged its
+    /// hairline (DESIGN.md §6), between `metrics::RIGHT_PANEL_WIDTH` and
+    /// `metrics::RIGHT_PANEL_MAX`.
+    pub right_panel_width: f32,
 }
 
 impl Default for Settings {
@@ -54,19 +54,22 @@ impl Default for Settings {
             snap_to_pixels: true,
             thread_model: Model::Opus,
             thread_thinking: Thinking::Medium,
-            threads_share: 0.42,
+            right_panel_width: f32::from(metrics::RIGHT_PANEL_WIDTH),
         }
     }
 }
 
 impl Global for Settings {}
 
-impl Settings {
-    /// The least share of the right panel's height the Threads region takes.
-    pub const THREADS_SHARE_MIN: f32 = 0.15;
-    /// The most share of the right panel's height the Threads region takes.
-    pub const THREADS_SHARE_MAX: f32 = 0.8;
+/// `width` kept within what the right panel allows.
+fn panel_width(width: f32) -> f32 {
+    width.clamp(
+        f32::from(metrics::RIGHT_PANEL_WIDTH),
+        f32::from(metrics::RIGHT_PANEL_MAX),
+    )
+}
 
+impl Settings {
     /// Loads the saved preferences and applies the appearance. Call once at
     /// startup, after the theme is installed.
     pub fn init(cx: &mut App) {
@@ -88,9 +91,7 @@ impl Settings {
         change(&mut settings);
         settings.nudge = settings.nudge.max(0.);
         settings.big_nudge = settings.big_nudge.max(0.);
-        settings.threads_share = settings
-            .threads_share
-            .clamp(Self::THREADS_SHARE_MIN, Self::THREADS_SHARE_MAX);
+        settings.right_panel_width = panel_width(settings.right_panel_width);
         if settings == *Self::get(cx) {
             return;
         }
@@ -141,8 +142,10 @@ impl Settings {
                 .get("thread_thinking")
                 .and_then(|value| serde_json::from_value(value.clone()).ok())
                 .unwrap_or(defaults.thread_thinking),
-            threads_share: (number("threads_share", f64::from(defaults.threads_share)) as f32)
-                .clamp(Self::THREADS_SHARE_MIN, Self::THREADS_SHARE_MAX),
+            right_panel_width: panel_width(number(
+                "right_panel_width",
+                f64::from(defaults.right_panel_width),
+            ) as f32),
         }
     }
 
@@ -158,7 +161,7 @@ impl Settings {
             "snap_to_pixels": self.snap_to_pixels,
             "thread_model": self.thread_model,
             "thread_thinking": self.thread_thinking,
-            "threads_share": self.threads_share,
+            "right_panel_width": self.right_panel_width,
         });
         // Preferences are a convenience: if the folder is not writable the
         // change still holds until the app quits.

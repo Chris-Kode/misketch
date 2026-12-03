@@ -1,9 +1,9 @@
-//! The Threads region of the right panel (DESIGN.md §6 *Threads region*,
-//! §8 *Thread row* to *Thread commands*): the project's conversations with
+//! The Agent tab of the right panel (DESIGN.md §6 *Right panel*, §8
+//! *Thread row* to *Thread commands*): the project's conversations with
 //! Claude, kept and many.
 //!
-//! Two views share one 28px title row and one composer: the list of
-//! threads and one open thread. The region runs every `thread.*` command
+//! Two views share one 28px header and one composer: the list of threads
+//! and one open thread. The tab runs every `thread.*` command
 //! ([`ThreadsPanel::run_command`]); its own controls run the same code with
 //! the thread as an argument. The workspace starts threads from elsewhere
 //! (the command bar) with [`ThreadsPanel::start_thread`] and
@@ -44,19 +44,18 @@ use crate::{
     theme::{Theme, ThemeStyled, TypeStyle, metrics},
 };
 
-/// Binds the Threads region's keys (the list's, a thumbnail's). Call once
+/// Binds the Agent tab's keys (the list's, a thumbnail's). Call once
 /// at startup.
 pub fn bind_keys(cx: &mut App) {
     list::bind_keys(cx);
     composer::bind_keys(cx);
 }
 
-/// What the Threads region asks its owner to do.
+/// What the Agent tab asks its owner to do.
 pub enum ThreadsEvent {
     /// Show this run in the history panel (`view in history`).
     RevealRun(RunId),
-    /// Move the view to this comment's pin and open it (`Show comment`,
-    /// `· in a comment`).
+    /// Move the view to this comment's pin and open it (`Show comment`).
     ShowComment(CommentId),
     /// Open the MCP servers settings.
     OpenMcpSettings,
@@ -117,7 +116,7 @@ struct Renaming {
     _subscription: Subscription,
 }
 
-/// The Threads region of one project window. See the module documentation.
+/// The Agent tab of one project window. See the module documentation.
 pub struct ThreadsPanel {
     session: Entity<Session>,
     agent: Entity<Agent>,
@@ -157,7 +156,7 @@ impl Focusable for ThreadsPanel {
 }
 
 impl ThreadsPanel {
-    /// The Threads region of `session`'s project, showing the list.
+    /// The Agent tab of `session`'s project, showing the list.
     pub fn new(session: Entity<Session>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let agent = Agent::for_session(&session, cx);
         let choice = agent::new_thread_choice(cx);
@@ -707,16 +706,17 @@ impl ThreadsPanel {
 impl Render for ThreadsPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = *Theme::of(cx).colors();
-        let choice = match self
+        let view = self
             .open_id()
-            .and_then(|id| self.agent.read(cx).thread(id, cx))
-        {
-            Some(view) => view.choice,
-            None => agent::new_thread_choice(cx),
+            .and_then(|id| self.agent.read(cx).thread(id, cx));
+        let (choice, reported_model) = match view {
+            Some(view) => (view.choice, view.reported_model),
+            None => (agent::new_thread_choice(cx), None),
         };
         let placeholder = self.placeholder(cx);
         self.composer.update(cx, |composer, cx| {
-            composer.set_context(placeholder, choice, cx)
+            composer.set_context(placeholder, choice, cx);
+            composer.set_reported_model(reported_model, cx);
         });
         // The list's keys belong to the list alone, not to the composer
         // under it: the list takes the focus handle while it shows.
@@ -776,20 +776,26 @@ impl Render for ThreadsPanel {
     }
 }
 
-/// The items every thread menu starts with: Rename and Show comment (for a
-/// thread started in a comment), each running its command for the thread.
+/// The items every thread menu starts with: Rename, Show comment (for a
+/// pinned thread) and Follow (while its actor is in the file).
 fn thread_items(menu: Menu, summary: &ThreadSummary, panel: &WeakEntity<ThreadsPanel>) -> Menu {
     let id = summary.id;
-    let menu = menu.item("Rename", run_for(panel, "thread.rename", id));
-    match summary.origin {
-        Origin::Comment { comment } => {
-            let show = panel.clone();
-            menu.item("Show comment", move |_, cx| {
-                let _ = show.update(cx, |_, cx| cx.emit(ThreadsEvent::ShowComment(comment)));
-            })
-        }
-        Origin::ThreadPanel | Origin::CommandBar => menu,
+    let mut menu = menu.item("Rename", run_for(panel, "thread.rename", id));
+    if let Origin::Comment { comment } = summary.origin {
+        let show = panel.clone();
+        menu = menu.item("Show comment", move |_, cx| {
+            let _ = show.update(cx, |_, cx| cx.emit(ThreadsEvent::ShowComment(comment)));
+        });
     }
+    if summary.can_follow {
+        let follow = panel.clone();
+        menu = menu.item("Follow", move |_, cx| {
+            let _ = follow.update(cx, |this, cx| {
+                this.agent.update(cx, |agent, cx| agent.follow(id, cx))
+            });
+        });
+    }
+    menu
 }
 
 /// Whether Stop applies to a thread: it works or waits.

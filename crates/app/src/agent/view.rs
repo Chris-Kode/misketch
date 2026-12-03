@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 
 use misketch_agent::{Model, Thinking};
-use misketch_editor::{CommentId, RunId};
+use misketch_editor::RunId;
 
 use super::{Author, Origin, SelectionChip, ThreadId};
 
@@ -97,22 +97,11 @@ pub struct ThreadSummary {
     pub last_activity: u64,
     /// Where it was started.
     pub origin: Origin,
+    /// Whether the thread's actor is in the file, so Follow applies.
+    pub can_follow: bool,
 }
 
-impl ThreadSummary {
-    /// The row's status line: the status words, with `in a comment · `
-    /// before a resting status of a thread started in a comment.
-    pub fn status_line(&self) -> String {
-        let in_comment = matches!(self.origin, Origin::Comment { .. });
-        match &self.status {
-            ThreadStatus::Working(_) | ThreadStatus::Waiting => self.status.words(),
-            status if in_comment => format!("in a comment · {}", status.words()),
-            status => status.words(),
-        }
-    }
-}
-
-/// An open thread, as the Threads panel shows it.
+/// An open thread, as the Agent tab shows it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ThreadView {
     /// The thread.
@@ -125,10 +114,9 @@ pub struct ThreadView {
     pub status: ThreadStatus,
     /// The model and thinking level for its next message.
     pub choice: Choice,
-    /// The model line under the title: the model id Claude Code reported
-    /// for the last run (`claude-opus-4-5`), or the chosen alias (`opus`)
-    /// until it has reported.
-    pub model_name: String,
+    /// The model id Claude Code reported for the last run
+    /// (`claude-opus-4-5`), once it has.
+    pub reported_model: Option<String>,
     /// Messages, oldest first.
     pub messages: Vec<MessageView>,
     /// Messages waiting for the working run to end, in sending order, each
@@ -153,8 +141,6 @@ pub struct MessageView {
     pub time: u64,
     /// Whether it reports a problem (warning icon, `--danger`).
     pub problem: bool,
-    /// The comment it came from (`· in a comment` links to the pin).
-    pub comment: Option<CommentId>,
     /// The selection chip a person's message carried.
     pub selection: Option<SelectionChip>,
     /// The reference images a person's message carried.

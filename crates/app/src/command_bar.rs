@@ -1,8 +1,8 @@
 //! The command bar (DESIGN.md §6, §8): `cmd-K`, floating at the top center,
 //! 560px wide. One 40px field, then up to eight result rows (label, id in
 //! mono, shortcut); the last row always asks Claude: `↩` in a new thread,
-//! `⌘↩` (or the row clicked with ⌘ held) in the thread open in the Threads
-//! region, if one is.
+//! `⌘↩` (or the row clicked with ⌘ held) in the thread open in the Agent
+//! tab, if one is.
 
 use gpui::{
     App, Context, EventEmitter, FocusHandle, Focusable, HighlightStyle, IntoElement, KeyBinding,
@@ -57,7 +57,7 @@ pub enum CommandBarEvent {
     Run(RunCommand),
     /// Start a new thread with this request.
     Ask(SharedString),
-    /// Send this request in the thread open in the Threads region (a new
+    /// Send this request in the thread open in the Agent tab (a new
     /// thread when none is open).
     Continue(SharedString),
     /// Closed without choosing (Esc or a click outside).
@@ -77,7 +77,7 @@ pub struct CommandBar {
     commands: Vec<CommandInfo>,
     results: Vec<Result>,
     highlighted: usize,
-    /// The title of the thread open in the Threads region, which ⌘↩
+    /// The title of the thread open in the Agent tab, which ⌘↩
     /// continues.
     open_thread: Option<SharedString>,
     _subscription: Subscription,
@@ -113,7 +113,7 @@ impl CommandBar {
     }
 
     /// Lets ⌘ turn the Ask Claude row into continuing the thread titled
-    /// `title`, open in the Threads region. Without it (the list is shown)
+    /// `title`, open in the Agent tab. Without it (the list is shown)
     /// ⌘ changes nothing.
     pub fn continuing(mut self, title: impl Into<SharedString>) -> Self {
         self.open_thread = Some(title.into());

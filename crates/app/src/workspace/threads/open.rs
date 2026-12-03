@@ -1,11 +1,12 @@
-//! The open thread (DESIGN.md §6 *Threads region*, §7.4, §8 *Open thread*):
-//! the model line under the title row, then the messages as left-aligned
-//! rows that begin with the avatar and name, each with the controls that
-//! apply to it, kept scrolled to the newest while a reply streams.
+//! The open thread (DESIGN.md §7.4, §8 *Open thread*): your messages as
+//! quiet filled blocks, Claude's replies as plain text, each with the
+//! controls that apply to it, kept scrolled to the newest while a reply
+//! streams.
 
-use chrono::TimeZone;
+use chrono::{Datelike, Local, TimeZone};
 use gpui::{
-    AnyElement, App, Context, ImageSource, IntoElement, SharedString, div, point, prelude::*, px,
+    AnyElement, App, Context, Hsla, ImageSource, IntoElement, SharedString, Stateful, div, point,
+    prelude::*, px,
 };
 use misketch_editor::RunId;
 use serde_json::json;
@@ -16,12 +17,11 @@ use super::{
     list::EMPTY,
 };
 use crate::{
-    actor::{Actor, Avatar},
-    agent::{self, Author, Changes, MessageView, Progress, QueuedId, ThreadView},
-    components::{Button, ButtonKind, EmptyState, ScrollArea},
+    agent::{self, Author, MessageView, Progress, QueuedId, SelectionChip, ThreadView},
+    components::{Button, ButtonKind, EmptyState, ScrollArea, tooltip::Tooltip},
     icons::Icon,
     keymap::RunCommand,
-    theme::{Theme, ThemeStyled, TypeStyle, metrics},
+    theme::{Theme, ThemeStyled, TypeStyle, metrics, motion, radius},
 };
 
 /// Where a message sits in its thread: sent (with its index), or queued
@@ -33,17 +33,12 @@ enum Place {
 }
 
 impl ThreadsPanel {
-    /// The open thread under the title row: the model line, then its
-    /// messages (or the empty state line for a thread with none).
+    /// The open thread's messages, or the empty state line for a thread
+    /// with none.
     pub(super) fn render_open(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let colors = *Theme::of(cx).colors();
         let view = self
             .open_id()
             .and_then(|id| self.agent.read(cx).thread(id, cx));
-        let model = match &view {
-            Some(view) => view.model_name.clone(),
-            None => agent::new_thread_choice(cx).model.label().to_lowercase(),
-        };
         let messages: Vec<AnyElement> =
             view.iter()
                 .flat_map(|view| {
@@ -60,38 +55,22 @@ impl ThreadsPanel {
                         .collect::<Vec<_>>()
                 })
                 .collect();
-        let content = if messages.is_empty() {
+        if messages.is_empty() {
             let text = agent::claude_problem(cx).unwrap_or_else(|| EMPTY.to_owned());
-            EmptyState::new(text).into_any_element()
-        } else {
-            ScrollArea::new("thread-messages")
-                .track_scroll(&self.messages_scroll)
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(metrics::SPACE_4)
-                        .pt(metrics::SPACE_2)
-                        .pb(metrics::SPACE_3)
-                        .children(messages),
-                )
-                .into_any_element()
-        };
-        div()
-            .flex()
-            .flex_col()
-            .size_full()
+            return EmptyState::new(text).into_any_element();
+        }
+        ScrollArea::new("thread-messages")
+            .track_scroll(&self.messages_scroll)
             .child(
                 div()
-                    .flex_none()
-                    .px(metrics::PANEL_PADDING)
-                    .pb(metrics::SPACE_1)
-                    .truncate()
-                    .type_style(TypeStyle::Label)
-                    .text_color(colors.text_2)
-                    .child(model),
+                    .flex()
+                    .flex_col()
+                    .gap(metrics::SPACE_4)
+                    .pt(metrics::SPACE_2)
+                    .pb(metrics::SPACE_3)
+                    .children(messages),
             )
-            .child(div().flex_1().min_h_0().child(content))
+            .into_any_element()
     }
 
     /// Scrolls to the newest message when one arrives or the reply grows.
@@ -111,6 +90,7 @@ impl ThreadsPanel {
         }
     }
 
+    /// One message and what goes under it.
     fn render_message(
         &self,
         view: &ThreadView,
@@ -119,74 +99,120 @@ impl ThreadsPanel {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let colors = *Theme::of(cx).colors();
-        let author = match message.author {
-            Author::You => Actor::you(),
-            Author::Claude => Actor::agent("Claude"),
+        let key: SharedString = match place {
+            Place::Sent(index) => format!("message-{index}").into(),
+            Place::Queued(queued) => format!("queued-{}", queued.0).into(),
         };
-        let queued = matches!(place, Place::Queued(_));
-        let mut time = clock(message.time).to_string();
-        if queued {
-            time.push_str(" · queued");
+        let mut parts: Vec<AnyElement> = Vec::new();
+        match message.author {
+            Author::You => {
+                let color = match place {
+                    Place::Sent(_) => colors.text,
+                    Place::Queued(_) => colors.text_2,
+                };
+                parts.push(self.render_your_block(message, color, cx));
+            }
+            Author::Claude if !message.text.is_empty() => {
+                parts.push(
+                    timed("reply", message.time)
+                        .child(message_text(message, colors.text, cx))
+                        .into_any_element(),
+                );
+            }
+            Author::Claude => {}
         }
-        let header = div()
+        self.push_progress(&mut parts, view, message, cx);
+        let buttons = self.resting_buttons(&mut parts, view, message, cx);
+        if !buttons.is_empty() {
+            parts.push(controls().children(buttons).into_any_element());
+        }
+        if let Place::Queued(queued) = place {
+            parts.push(self.render_queued_line(view, queued, cx));
+        }
+        div()
+            .id(key)
             .flex()
-            .items_center()
-            .gap(metrics::SPACE_2)
-            .h(metrics::AVATAR)
-            .child(
-                div()
-                    .type_style(TypeStyle::UiStrong)
-                    .text_color(colors.text)
-                    .child(author.name.clone()),
-            )
-            .child(
-                div()
-                    .flex()
-                    .gap(metrics::SPACE_1)
-                    .type_style(TypeStyle::Label)
-                    .text_color(colors.text_2)
-                    .child(time)
-                    .when_some(message.comment, |this, comment| {
-                        this.child("·").child(
-                            div()
-                                .id("in-a-comment")
-                                .text_color(colors.accent)
-                                .cursor_pointer()
-                                .hover(|style| style.underline())
-                                .child("in a comment")
-                                .on_click(cx.listener(move |_, _, _, cx| {
-                                    cx.emit(ThreadsEvent::ShowComment(comment))
-                                })),
-                        )
-                    }),
-            );
-        let text = (!message.text.is_empty()).then(|| {
+            .flex_col()
+            .min_w_0()
+            .gap(metrics::SPACE_1)
+            .px(metrics::PANEL_PADDING)
+            .children(parts)
+            .into_any_element()
+    }
+
+    /// Your message: a filled block with the selection it carried, its text
+    /// in `color` and its images.
+    fn render_your_block(
+        &self,
+        message: &MessageView,
+        color: Hsla,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let colors = *Theme::of(cx).colors();
+        let chip = message
+            .selection
+            .as_ref()
+            .map(|chip| div().flex().min_w_0().child(self.sent_chip(chip, cx)));
+        let text = (!message.text.is_empty()).then(|| message_text(message, color, cx));
+        let images = (!message.images.is_empty()).then(|| {
+            let thumbnails = message.images.iter().enumerate().map(|(index, image)| {
+                Thumbnail::new(
+                    ("image", index),
+                    ImageSource::from(image.path.clone()),
+                    image_tooltip(&image.name, image.size),
+                )
+            });
             div()
                 .flex()
+                .flex_wrap()
                 .gap(metrics::SPACE_1)
-                .type_style(TypeStyle::Body)
-                .text_color(if message.problem {
-                    colors.danger
-                } else if queued {
-                    colors.text_2
-                } else {
-                    colors.text
-                })
-                .when(message.problem, |this| {
-                    // Centered on the first line of text.
-                    this.child(
-                        div()
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .h(TypeStyle::Body.font().line_height)
-                            .child(Icon::Warning),
-                    )
-                })
-                .child(div().flex_1().min_w_0().child(message.text.clone()))
+                .children(thumbnails)
         });
+        timed("yours", message.time)
+            .flex()
+            .flex_col()
+            .gap(metrics::SPACE_2)
+            .p(metrics::SPACE_2)
+            .rounded(radius::R2)
+            .bg(colors.surface_raised)
+            .children(chip)
+            .children(text)
+            .children(images)
+            .into_any_element()
+    }
+
+    /// The selection a sent message carried; pressing it selects the layers
+    /// that still exist.
+    fn sent_chip(&self, chip: &SelectionChip, cx: &mut Context<Self>) -> ChipView {
+        let layers = chip.layers();
+        ChipView::new(chip, self.session.read(cx).editor()).on_press(cx.listener(
+            move |this, _, window, cx| {
+                let document = this.session.read(cx).editor().document();
+                let existing: Vec<_> = layers
+                    .iter()
+                    .copied()
+                    .filter(|layer| document.node(*layer).is_some())
+                    .collect();
+                if !existing.is_empty() {
+                    let select =
+                        RunCommand::with_arguments("selection.set", json!({ "layers": existing }));
+                    window.dispatch_action(Box::new(select), cx);
+                }
+            },
+        ))
+    }
+
+    /// What shows while a request runs or waits: its activity line with
+    /// Follow and Stop, or the waiting note with Stop.
+    fn push_progress(
+        &self,
+        parts: &mut Vec<AnyElement>,
+        view: &ThreadView,
+        message: &MessageView,
+        cx: &mut Context<Self>,
+    ) {
+        let colors = *Theme::of(cx).colors();
         let id = view.id;
-        let mut parts: Vec<AnyElement> = Vec::new();
         if let Some(progress) = &message.activity {
             parts.push(activity_line(progress, cx).into_any_element());
             let mut controls = controls();
@@ -211,19 +237,51 @@ impl ThreadsPanel {
             );
             parts.push(controls().child(self.stop_button(cx)).into_any_element());
         }
-        // The quiet buttons of a resting message share one row.
+    }
+
+    /// The quiet buttons of a resting message, which share one row; the
+    /// line saying what its run changed goes into `parts` above them.
+    fn resting_buttons(
+        &self,
+        parts: &mut Vec<AnyElement>,
+        view: &ThreadView,
+        message: &MessageView,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let colors = *Theme::of(cx).colors();
+        let id = view.id;
         let mut buttons: Vec<AnyElement> = Vec::new();
         if let Some(changes) = message.changes {
-            parts.push(changes_line(changes, cx));
-            if let Some(run) = changes.run.filter(|_| !changes.reverted) {
+            let mut words = changes.words();
+            if changes.reverted {
+                words.push_str(" · reverted");
+            }
+            parts.push(
+                div()
+                    .type_style(TypeStyle::Label)
+                    .text_color(colors.text_2)
+                    .child(words)
+                    .into_any_element(),
+            );
+            if let Some(run) = changes.run {
                 buttons.push(
-                    Button::new(("revert-run", run.0), "Revert run")
+                    Button::new(("view-in-history", run.0), "View in history")
                         .kind(ButtonKind::Quiet)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.agent.update(cx, |agent, cx| agent.revert_run(run, cx))
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(ThreadsEvent::RevealRun(RunId(run.0)))
                         }))
                         .into_any_element(),
                 );
+                if !changes.reverted {
+                    buttons.push(
+                        Button::new(("revert-run", run.0), "Revert run")
+                            .kind(ButtonKind::Quiet)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.agent.update(cx, |agent, cx| agent.revert_run(run, cx))
+                            }))
+                            .into_any_element(),
+                    );
+                }
             }
         }
         if message.can_dismiss {
@@ -253,8 +311,29 @@ impl ThreadsPanel {
                     .into_any_element(),
             );
         }
-        if let Place::Queued(queued) = place {
-            buttons.push(
+        buttons
+    }
+
+    /// Under a queued message: `queued` and Cancel.
+    fn render_queued_line(
+        &self,
+        view: &ThreadView,
+        queued: QueuedId,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let colors = *Theme::of(cx).colors();
+        let id = view.id;
+        div()
+            .flex()
+            .items_center()
+            .gap(metrics::SPACE_2)
+            .child(
+                div()
+                    .type_style(TypeStyle::Label)
+                    .text_color(colors.text_2)
+                    .child("queued"),
+            )
+            .child(
                 Button::new(("cancel-queued", queued.0), "Cancel")
                     .kind(ButtonKind::Quiet)
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -263,70 +342,7 @@ impl ThreadsPanel {
                             json!({ "thread": id.0, "message": queued.0 }),
                         );
                         this.run_command(&cancel, window, cx)
-                    }))
-                    .into_any_element(),
-            );
-        }
-        if !buttons.is_empty() {
-            parts.push(controls().children(buttons).into_any_element());
-        }
-        if let Some(chip) = &message.selection {
-            let layers = chip.layers();
-            let chip = ChipView::new(chip, self.session.read(cx).editor()).on_press(cx.listener(
-                move |this, _, window, cx| {
-                    let document = this.session.read(cx).editor().document();
-                    let existing: Vec<_> = layers
-                        .iter()
-                        .copied()
-                        .filter(|layer| document.node(*layer).is_some())
-                        .collect();
-                    if !existing.is_empty() {
-                        let select = RunCommand::with_arguments(
-                            "selection.set",
-                            json!({ "layers": existing }),
-                        );
-                        window.dispatch_action(Box::new(select), cx);
-                    }
-                },
-            ));
-            parts.push(div().flex().child(chip).into_any_element());
-        }
-        if !message.images.is_empty() {
-            let thumbnails = message.images.iter().enumerate().map(|(index, image)| {
-                Thumbnail::new(
-                    ("image", index),
-                    ImageSource::from(image.path.clone()),
-                    image_tooltip(&image.name, image.size),
-                )
-            });
-            parts.push(
-                div()
-                    .flex()
-                    .gap(metrics::SPACE_1)
-                    .children(thumbnails)
-                    .into_any_element(),
-            );
-        }
-        let key: SharedString = match place {
-            Place::Sent(index) => format!("message-{index}").into(),
-            Place::Queued(queued) => format!("queued-{}", queued.0).into(),
-        };
-        div()
-            .id(key)
-            .flex()
-            .gap(metrics::SPACE_2)
-            .px(metrics::PANEL_PADDING)
-            .child(Avatar::new(&author))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(metrics::SPACE_1)
-                    .child(header)
-                    .children(text)
-                    .children(parts),
+                    })),
             )
             .into_any_element()
     }
@@ -341,39 +357,40 @@ impl ThreadsPanel {
     }
 }
 
-/// A finished run's `N changes · view in history`, `· reverted` after a
-/// revert.
-fn changes_line(changes: Changes, cx: &mut Context<ThreadsPanel>) -> AnyElement {
-    let colors = *Theme::of(cx).colors();
-    let line = div()
-        .flex()
-        .items_center()
-        .gap(metrics::SPACE_1)
-        .type_style(TypeStyle::Label)
-        .text_color(colors.text_2)
-        .whitespace_nowrap()
+/// A message's text block, which tells when it was written on hover.
+fn timed(id: &'static str, time: u64) -> Stateful<gpui::Div> {
+    div()
+        .id(id)
         .min_w_0()
-        .child(div().flex_none().child(changes.words()));
-    let Some(run) = changes.run else {
-        return line.into_any_element();
-    };
-    line.child("·")
-        .child(
-            div()
-                .id(("view-in-history", run.0))
-                .flex_none()
-                .text_color(colors.accent)
-                .cursor_pointer()
-                .hover(|style| style.underline())
-                .child("view in history")
-                .on_click(
-                    cx.listener(move |_, _, _, cx| cx.emit(ThreadsEvent::RevealRun(RunId(run.0)))),
-                ),
-        )
-        .when(changes.reverted, |this| {
-            this.child(div().min_w_0().truncate().child("· reverted"))
+        .tooltip(Tooltip::builder(written_at(time), None))
+        .tooltip_show_delay(motion::TOOLTIP_DELAY)
+}
+
+/// A message's text in `color`; a problem in `--danger` after the warning
+/// icon.
+fn message_text(message: &MessageView, color: Hsla, cx: &App) -> impl IntoElement + use<> {
+    let colors = Theme::of(cx).colors();
+    div()
+        .flex()
+        .gap(metrics::SPACE_1)
+        .type_style(TypeStyle::Body)
+        .text_color(if message.problem {
+            colors.danger
+        } else {
+            color
         })
-        .into_any_element()
+        .when(message.problem, |this| {
+            // Centered on the first line of text.
+            this.child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .h(TypeStyle::Body.font().line_height)
+                    .child(Icon::Warning),
+            )
+        })
+        .child(div().flex_1().min_w_0().child(message.text.clone()))
 }
 
 /// The working reply's activity line, `<activity> · N changes · Ns`: the
@@ -399,17 +416,22 @@ fn activity_line(progress: &Progress, cx: &App) -> impl IntoElement + use<> {
 fn controls() -> gpui::Div {
     div()
         .flex()
+        .flex_wrap()
         .items_center()
         .gap(metrics::SPACE_1)
         .ml(-metrics::SPACE_2)
 }
 
-/// Time of day in mono, `12:04`.
-fn clock(time: u64) -> SharedString {
-    chrono::Local
-        .timestamp_millis_opt(time as i64)
-        .single()
-        .map(|time| time.format("%H:%M").to_string())
-        .unwrap_or_default()
-        .into()
+/// When a message was written: `14:05`, with the date before today (`3 Dec
+/// 14:05`).
+fn written_at(time: u64) -> SharedString {
+    let Some(then) = Local.timestamp_millis_opt(time as i64).single() else {
+        return SharedString::default();
+    };
+    let clock = then.format("%H:%M");
+    if then.date_naive() == Local::now().date_naive() {
+        clock.to_string().into()
+    } else {
+        format!("{} {} {clock}", then.day(), then.format("%b")).into()
+    }
 }

@@ -101,6 +101,7 @@ const SHELL: &[(&str, &str, &str, Option<&str>)] = &[
     ),
     ("panels.layers", "Show layers", NO_ARGUMENTS, Some("alt-1")),
     ("panels.assets", "Show assets", NO_ARGUMENTS, Some("alt-2")),
+    ("panels.agent", "Show Agent", NO_ARGUMENTS, None),
     ("thread.new", "New thread", NO_ARGUMENTS, Some("cmd-alt-n")),
     (
         "thread.next",

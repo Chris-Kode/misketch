@@ -4,7 +4,7 @@
 
 use std::rc::Rc;
 
-use gpui::{AnyElement, App, IntoElement, SharedString, Window, div, prelude::*};
+use gpui::{AnyElement, App, Hsla, IntoElement, SharedString, Window, div, prelude::*};
 
 use crate::theme::{Theme, ThemeStyled, TypeStyle, metrics};
 
@@ -52,12 +52,12 @@ impl PanelSection {
         self
     }
 
-    /// Marks mode `index` with a small `--accent` square after its name,
-    /// for something waiting there (DESIGN.md §8, library updates). Only
-    /// with [`PanelSection::modes`].
-    pub fn mark_mode(mut self, index: usize) -> Self {
+    /// Marks mode `index` with a small square of `color` after its name,
+    /// for something happening there (DESIGN.md §6, §8). Only with
+    /// [`PanelSection::modes`].
+    pub fn mark_mode(mut self, index: usize, color: Hsla) -> Self {
         if let Some(modes) = &mut self.modes {
-            modes.marked = Some(index);
+            modes.marked = Some((index, color));
         }
         self
     }
@@ -130,7 +130,7 @@ impl RenderOnce for PanelSection {
 struct Modes {
     names: Vec<&'static str>,
     current: usize,
-    marked: Option<usize>,
+    marked: Option<(usize, Hsla)>,
     on_switch: super::Handler<usize>,
 }
 
@@ -153,9 +153,10 @@ impl Modes {
                     .items_center()
                     .gap(metrics::SPACE_1)
                     .child(name)
-                    .when(self.marked == Some(index), |this| {
-                        this.child(div().size(metrics::AGENT_MARKER).bg(colors.accent))
-                    })
+                    .when_some(
+                        self.marked.filter(|(marked, _)| *marked == index),
+                        |this, (_, color)| this.child(div().size(metrics::AGENT_MARKER).bg(color)),
+                    )
             }),
         )
     }
