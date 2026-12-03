@@ -13,6 +13,7 @@ use misketch_core::NodeId;
 use misketch_editor::CommentId;
 use serde::{Deserialize, Serialize};
 
+use super::steps::RunLog;
 use super::tags::{self, LayerTag};
 
 /// Threads, inside the state folder.
@@ -154,6 +155,9 @@ pub struct Message {
     /// How many history entries the run made.
     #[serde(default)]
     pub changes: usize,
+    /// What a reply's run did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log: Option<RunLog>,
     /// How a reply's run ended; `None` while it is being written, and for a
     /// person's messages.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -175,6 +179,7 @@ impl Message {
             images: Vec::new(),
             run: None,
             changes: 0,
+            log: None,
             outcome: None,
         }
     }
@@ -249,6 +254,10 @@ pub struct Record {
     /// When something last happened in it, in milliseconds since the Unix
     /// epoch.
     pub last_activity: u64,
+    /// What the Claude Code conversation has cost so far, in US dollars, to
+    /// tell each run's share; `None` when unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_cost: Option<f64>,
     /// MCP servers already reported as failing in this thread.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reported_servers: Vec<String>,
@@ -269,6 +278,7 @@ impl Record {
             messages: Vec::new(),
             created: now,
             last_activity: now,
+            claude_cost: None,
             reported_servers: Vec::new(),
         }
     }
@@ -425,12 +435,20 @@ fn image_prefix(thread: ThreadId) -> String {
 /// its run) a stopped reply that says so, and marks a reply cut off while
 /// being written as stopped.
 fn answer_cut_off_requests(messages: &mut Vec<Message>) {
-    messages.retain(|message| !message.text.trim().is_empty() || !message.images.is_empty());
+    messages.retain(|message| {
+        !message.text.trim().is_empty() || !message.images.is_empty() || message.log.is_some()
+    });
     let mut index = 0;
     while index < messages.len() {
         let message = &mut messages[index];
         if message.author == Author::Claude && message.outcome.is_none() {
             message.outcome = Some(Outcome::Stopped);
+            if message.text.trim().is_empty() {
+                message.text = STOPPED_BY_CLOSING.to_owned();
+            }
+            if let Some(log) = &mut message.log {
+                log.end_cut_off();
+            }
         }
         let unanswered = messages[index].author == Author::You
             && !messages[index].noted

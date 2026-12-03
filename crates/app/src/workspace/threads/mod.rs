@@ -14,13 +14,14 @@
 //!
 //! The parts live in their own files: the list ([`list`]), the open thread
 //! ([`open`]), the messages it shares with the comment popover
-//! ([`transcript`]), the composer with what a message carries
+//! ([`transcript`]) with their steps line ([`steps`]), the composer with what a message carries
 //! ([`composer`]) and its layer picker ([`picker`]).
 
 mod composer;
 mod list;
 mod open;
 mod picker;
+mod steps;
 mod transcript;
 
 use std::time::Duration;

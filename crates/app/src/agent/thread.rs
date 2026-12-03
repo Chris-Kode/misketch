@@ -13,11 +13,12 @@ use std::time::{Duration, Instant};
 use gpui::{Context, Task};
 use misketch_agent::{
     ClaudeCode, EditorTools, Event, MISKETCH_SERVER, Model, Prompt, RunEnd,
-    Session as ClaudeSession, SessionInfo, SessionOptions, Thinking, ToolServer, TurnOutcome,
-    TurnSummary,
+    Session as ClaudeSession, SessionInfo, SessionOptions, Thinking, ToolServer, ToolSource,
+    TurnOutcome, TurnSummary,
 };
 use misketch_editor::{ActorId, RunId};
 
+use super::steps::RunLog;
 use super::store::{Author, Message, Outcome, Record};
 use super::{Agent, QueuedId};
 use crate::session::RemoteEditor;
@@ -125,11 +126,20 @@ pub(super) enum TurnEnd {
 
 /// What the agent saw in the file when an event arrived.
 pub(super) struct Observed {
-    /// The tool call, described in activity words, for
-    /// [`Event::ToolStarted`].
-    pub activity: Option<String>,
+    /// The tool call, for [`Event::ToolStarted`].
+    pub call: Option<Call>,
     /// History entries the working run has made so far.
     pub changes: usize,
+}
+
+/// A tool call as the agent describes it.
+pub(super) struct Call {
+    /// The activity words, for the name tag and the thread's status.
+    pub activity: String,
+    /// Where the tool comes from.
+    pub source: ToolSource,
+    /// The call's step label.
+    pub label: String,
 }
 
 /// What became of a person's message given to [`Thread::add_request`].
@@ -340,7 +350,10 @@ impl Thread {
         self.turns_begun += 1;
         let serial = self.turns_begun;
         self.last_run_started = super::store::now_millis();
-        self.push(Message::new(Author::Claude, ""));
+        self.push(Message {
+            log: Some(RunLog::new(super::store::now_millis())),
+            ..Message::new(Author::Claude, "")
+        });
         self.turn = Some(Turn {
             serial,
             run: None,
@@ -519,20 +532,31 @@ impl Thread {
                     }
                 }
             }
-            Event::ToolStarted { .. } => {
+            Event::ToolStarted { id, .. } => {
                 // The reply is Claude's final message: what it says after its
                 // last tool call. Remarks between calls are working notes.
                 if let Some(turn) = self.turn.as_mut() {
                     turn.committed.clear();
-                    if let Some(activity) = observed.activity {
-                        turn.activity = activity;
-                    }
-                    if let Some(reply) = self.record.messages.get_mut(turn.reply) {
+                    let reply = self.record.messages.get_mut(turn.reply);
+                    if let Some(reply) = reply {
                         reply.text.clear();
+                        if let (Some(log), Some(call)) = (&mut reply.log, observed.call) {
+                            turn.activity = call.activity;
+                            log.begin(id, call.source, call.label, super::store::now_millis());
+                        }
                     }
                 }
             }
-            Event::ToolFinished { .. } => {}
+            Event::ToolFinished {
+                id,
+                summary,
+                is_error,
+                ..
+            } => {
+                if let Some(log) = self.reply_log() {
+                    log.finish(&id, is_error.then_some(summary), super::store::now_millis());
+                }
+            }
             Event::TurnFinished(summary) => return self.turn_finished(summary, observed.changes),
             Event::AuthenticationFailed { message } => {
                 match self.turn.as_mut() {
@@ -552,6 +576,31 @@ impl Thread {
             }
         }
         After::Nothing
+    }
+
+    /// The log of the reply being written.
+    fn reply_log(&mut self) -> Option<&mut RunLog> {
+        let turn = self.turn.as_ref()?;
+        self.record.messages.get_mut(turn.reply)?.log.as_mut()
+    }
+
+    /// Notes on the reply being written what its run cost. Claude Code
+    /// reports the conversation's cost so far, so the run's share is what it
+    /// grew by.
+    fn spent(&mut self, summary: &TurnSummary) {
+        let total = summary.cost_usd;
+        let cost = (total > 0.)
+            .then(|| self.record.claude_cost.replace(total))
+            .flatten()
+            .map(|before| (total - before).max(0.));
+        let usage = summary.usage;
+        let tokens = usage.input_tokens
+            + usage.output_tokens
+            + usage.cache_read_input_tokens
+            + usage.cache_creation_input_tokens;
+        if let Some(log) = self.reply_log() {
+            log.spent(cost, tokens);
+        }
     }
 
     /// Arms the idle timer: after a quiet while the process stops, and the
@@ -614,6 +663,9 @@ impl Thread {
         options.model = Some(model);
         options.thinking = Some(thinking);
         options.resume = self.record.claude_session.clone();
+        if options.resume.is_none() {
+            self.record.claude_cost = Some(0.);
+        }
         let session = Arc::new(claude.start(&options).map_err(|error| error.to_string())?);
         let events = session.events();
         let id = self.id();
@@ -690,6 +742,7 @@ impl Thread {
         if summary.outcome == TurnOutcome::ConversationNotFound {
             return self.start_over();
         }
+        self.spent(&summary);
         let Some(turn) = &self.turn else {
             return After::Nothing;
         };
@@ -785,6 +838,9 @@ impl Thread {
         if let Some(reply) = self.record.messages.get_mut(turn.reply) {
             reply.run = turn.run.map(|run| run.0);
             reply.changes = changes;
+            if let Some(log) = &mut reply.log {
+                log.end(super::store::now_millis());
+            }
             asks_question = !stopped && reply.text.trim_end().ends_with('?');
             reply.outcome = Some(match (stopped, asks_question) {
                 (true, _) => Outcome::Stopped,
@@ -804,9 +860,9 @@ impl Thread {
                 _ => self.push(Message::problem(problem)),
             }
         }
-        self.record
-            .messages
-            .retain(|message| !message.text.trim().is_empty() || !message.images.is_empty());
+        self.record.messages.retain(|message| {
+            !message.text.trim().is_empty() || !message.images.is_empty() || message.log.is_some()
+        });
         self.record.last_activity = super::store::now_millis();
         self.save();
         if turn.actor.is_some()

@@ -15,7 +15,7 @@ use misketch_editor::{ActorId, CommandInfo, CommandKind, Editor, RunId};
 use serde_json::{Value, json};
 
 use crate::tools::{Tool, ToolHost, ToolOutput};
-pub use activity::describe_tool_call;
+pub use activity::{ToolSource, describe_step, describe_tool_call};
 pub use presence::RunEnd;
 use presence::{FILE_CLOSED, OutsideRuns, Presence, RUN_OVER};
 use travel::Target;

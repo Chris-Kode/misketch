@@ -14,9 +14,12 @@ use misketch_core::NodeId;
 use misketch_editor::{ActorKind, Message as Said, RunId};
 use serde_json::{Value, json};
 
-use super::composer::{Thumbnail, image_tooltip};
+use super::{
+    composer::{Thumbnail, image_tooltip},
+    steps::Steps,
+};
 use crate::{
-    agent::{self, Agent, Author, MessageView, Progress, QueuedId, ThreadId, ThreadView},
+    agent::{self, Agent, Author, MessageView, QueuedId, ThreadId, ThreadView},
     components::{Button, ButtonKind, RichText, Span, tooltip::Tooltip},
     icons::Icon,
     keymap::RunCommand,
@@ -94,8 +97,11 @@ impl Transcript {
             }
             Author::Claude => {}
         }
+        if let Some(line) = &message.steps {
+            parts.push(Steps::new(("steps", view.id.0), line.clone()).into_any_element());
+        }
         self.push_progress(&mut parts, view, message, cx);
-        let buttons = self.resting_buttons(&mut parts, view, message, cx);
+        let buttons = self.resting_buttons(view, message, cx);
         if !buttons.is_empty() {
             parts.push(controls().children(buttons).into_any_element());
         }
@@ -185,8 +191,8 @@ impl Transcript {
             })
     }
 
-    /// What shows while a request runs or waits: its activity line with
-    /// Follow and Stop, or the waiting note with Stop.
+    /// What shows while a request runs or waits: the working reply's Follow
+    /// and Stop, or the waiting note with Stop.
     fn push_progress(
         &self,
         parts: &mut Vec<AnyElement>,
@@ -196,8 +202,7 @@ impl Transcript {
     ) {
         let colors = *Theme::of(cx).colors();
         let id = view.id;
-        if let Some(progress) = &message.activity {
-            parts.push(activity_line(progress, cx).into_any_element());
+        if message.working {
             let mut controls = controls();
             if view.can_follow {
                 controls = controls.child(
@@ -223,53 +228,37 @@ impl Transcript {
         }
     }
 
-    /// The quiet buttons of a resting message, which share one row; the
-    /// line saying what its run changed goes into `parts` above them.
+    /// The quiet buttons of a resting message, which share one row.
     fn resting_buttons(
         &self,
-        parts: &mut Vec<AnyElement>,
         view: &ThreadView,
         message: &MessageView,
         cx: &App,
     ) -> Vec<AnyElement> {
-        let colors = *Theme::of(cx).colors();
         let id = view.id;
         let mut buttons: Vec<AnyElement> = Vec::new();
-        if let Some(changes) = message.changes {
-            let mut words = changes.words();
-            if changes.reverted {
-                words.push_str(" · reverted");
-            }
-            parts.push(
-                div()
-                    .type_style(TypeStyle::Label)
-                    .text_color(colors.text_2)
-                    .child(words)
+        if let Some(changes) = message.changes
+            && let Some(run) = changes.run
+        {
+            buttons.push(
+                Button::new(("view-in-history", run.0), "View in history")
+                    .kind(ButtonKind::Quiet)
+                    .on_click({
+                        let reveal = self.reveal_run.clone();
+                        move |_, window, cx| reveal(run, window, cx)
+                    })
                     .into_any_element(),
             );
-            if let Some(run) = changes.run {
+            if !changes.reverted {
                 buttons.push(
-                    Button::new(("view-in-history", run.0), "View in history")
+                    Button::new(("revert-run", run.0), "Revert run")
                         .kind(ButtonKind::Quiet)
                         .on_click({
-                            let reveal = self.reveal_run.clone();
-                            move |_, window, cx| reveal(run, window, cx)
+                            let agent = self.agent.clone();
+                            move |_, _, cx| agent.update(cx, |agent, cx| agent.revert_run(run, cx))
                         })
                         .into_any_element(),
                 );
-                if !changes.reverted {
-                    buttons.push(
-                        Button::new(("revert-run", run.0), "Revert run")
-                            .kind(ButtonKind::Quiet)
-                            .on_click({
-                                let agent = self.agent.clone();
-                                move |_, _, cx| {
-                                    agent.update(cx, |agent, cx| agent.revert_run(run, cx))
-                                }
-                            })
-                            .into_any_element(),
-                    );
-                }
             }
         }
         if message.can_dismiss {
@@ -402,24 +391,6 @@ fn message_text(message: &MessageView, color: Hsla, cx: &App) -> impl IntoElemen
             )
         })
         .child(div().flex_1().min_w_0().child(message.text.clone()))
-}
-
-/// The working reply's activity line, `<activity> · N changes · Ns`: the
-/// activity truncates first, the count and time always show.
-fn activity_line(progress: &Progress, cx: &App) -> impl IntoElement + use<> {
-    let colors = Theme::of(cx).colors();
-    let words = progress.words();
-    let rest = words
-        .strip_prefix(progress.activity.as_str())
-        .unwrap_or_default()
-        .to_owned();
-    div()
-        .flex()
-        .min_w_0()
-        .type_style(TypeStyle::Label)
-        .text_color(colors.text_2)
-        .child(div().min_w_0().truncate().child(progress.activity.clone()))
-        .child(div().flex_none().whitespace_nowrap().child(rest))
 }
 
 /// A row of quiet buttons 4px apart, shifted so their labels line up with

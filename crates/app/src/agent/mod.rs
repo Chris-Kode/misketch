@@ -23,6 +23,7 @@ mod mcp_settings;
 mod pins;
 mod remote;
 mod request;
+mod steps;
 mod store;
 pub mod tags;
 mod thread;
@@ -38,7 +39,7 @@ use gpui::{
     Subscription, Task, WeakEntity,
 };
 use misketch_agent::{
-    ClaudeCode, EditorTools, Event, McpServerStatus, Model, Thinking, ToolServer,
+    ClaudeCode, EditorTools, Event, McpServerStatus, Model, Thinking, ToolServer, describe_step,
     describe_tool_call,
 };
 use misketch_editor::{ActorId, CommentId, Editor, RunId};
@@ -47,6 +48,7 @@ use serde_json::json;
 pub use mcp_command::run as serve_mcp;
 pub use mcp_settings::dialog as mcp_settings_dialog;
 pub use request::{AttachError, Request};
+pub use steps::{StepRow, StepState, StepsLine};
 pub use store::{Author, Origin, ThreadId};
 pub use view::{
     Changes, Choice, ImageView, MessageView, Progress, QueuedId, ThreadStatus, ThreadSummary,
@@ -54,8 +56,9 @@ pub use view::{
 };
 
 use request::Attachment;
+use steps::Changed;
 use store::{Message, Record};
-use thread::{Added, After, Launch, Observed, Thread};
+use thread::{Added, After, Call, Launch, Observed, Thread};
 
 use crate::session::{RemoteEditor, Session, SessionEvent};
 use crate::settings::Settings;
@@ -209,11 +212,13 @@ impl Agent {
             .enumerate()
             .map(|(index, message)| {
                 let mut view = self.message_view(message, editor);
-                if let (Some(turn), ThreadStatus::Working(progress)) = (thread.turn(), &status)
-                    && turn.reply == index
-                {
-                    view.activity = Some(progress.clone());
+                if thread.turn().is_some_and(|turn| turn.reply == index) {
+                    view.working = true;
                     view.changes = None;
+                    view.steps = message
+                        .log
+                        .as_ref()
+                        .map(|log| log.working_line(store::now_millis()));
                 }
                 view.waiting = thread.waiting_request() == Some(index);
                 view.can_dismiss = question == Some(index);
@@ -741,9 +746,14 @@ impl Agent {
         let observed = {
             let editor = session.read(cx).editor();
             Observed {
-                activity: match &event {
+                call: match &event {
                     Event::ToolStarted { name, input, .. } => {
-                        Some(describe_tool_call(editor, name, input))
+                        let (source, label) = describe_step(editor, name, input);
+                        Some(Call {
+                            activity: describe_tool_call(editor, name, input),
+                            source,
+                            label,
+                        })
                     }
                     _ => None,
                 },
@@ -869,6 +879,15 @@ impl Agent {
                     .is_some_and(|run| run.reverted),
             }
         });
+        let changed = changes.map_or_else(Changed::default, |changes| Changed {
+            count: changes.count,
+            reverted: changes.reverted,
+        });
+        let steps = match &message.log {
+            Some(log) => log.finished_line(changed),
+            // A reply from before steps were kept still says what changed.
+            None => (changed.count > 0).then(|| steps::changes_line(changed)),
+        };
         MessageView {
             author: message.author,
             text: message.text.clone(),
@@ -884,7 +903,8 @@ impl Agent {
                     size: image.size,
                 })
                 .collect(),
-            activity: None,
+            working: false,
+            steps,
             waiting: false,
             changes,
             can_dismiss: false,
