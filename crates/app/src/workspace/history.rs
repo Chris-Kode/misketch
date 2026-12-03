@@ -255,7 +255,7 @@ fn flatten(editor: &Editor, expanded: &HashSet<RunId>) -> Vec<FlatEntry> {
     let history = editor.history();
     let actor = |id: ActorId| {
         editor
-            .actor(id)
+            .participant(id)
             .map_or_else(|| Actor::human("Someone", 0), Actor::from_editor)
     };
     let run_header = |run: RunId| {

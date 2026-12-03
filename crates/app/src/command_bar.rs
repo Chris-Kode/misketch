@@ -23,7 +23,6 @@ use crate::{
 actions!(command_bar, [SelectNextResult, SelectPreviousResult]);
 
 const KEY_CONTEXT: &str = "CommandBar";
-const AGENT_NAME: &str = "Claude";
 
 /// Binds result navigation. Call once at startup.
 pub fn bind_keys(cx: &mut App) {
@@ -271,9 +270,12 @@ impl Render for CommandBar {
         let query = self.query(cx);
         let ask_index = self.results.len();
         let ask_label = if query.is_empty() {
-            format!("Ask {AGENT_NAME}")
+            format!("Ask {}", misketch_editor::AGENT_NAME)
         } else {
-            format!("Ask {AGENT_NAME}: \u{201C}{query}\u{201D}")
+            format!(
+                "Ask {}: \u{201C}{query}\u{201D}",
+                misketch_editor::AGENT_NAME
+            )
         };
         let rows: Vec<_> = self
             .results

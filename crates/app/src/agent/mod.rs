@@ -23,10 +23,10 @@ use gpui::{
     WeakEntity,
 };
 use misketch_agent::{
-    ClaudeCode, EditorTools, Event, McpServerStatus, Session as ClaudeSession, SessionOptions,
-    ToolServer, TurnOutcome, TurnSummary,
+    ClaudeCode, EditorTools, Event, McpServerStatus, RunEnd, Session as ClaudeSession,
+    SessionOptions, ToolServer, TurnOutcome, TurnSummary,
 };
-use misketch_editor::{ActorId, ActorKind, CommentAnchor, CommentId, RunId, RunOutcome, Status};
+use misketch_editor::{ActorId, ActorKind, CommentAnchor, CommentId, Mention, RunId, Status};
 use serde_json::json;
 
 use conversation::Conversation;
@@ -42,7 +42,6 @@ const DOUBLE_ESCAPE: Duration = Duration::from_millis(500);
 /// Claude in one project window. See the module documentation.
 pub struct Agent {
     session: WeakEntity<Session>,
-    remote: RemoteEditor,
     state_folder: PathBuf,
     project_folder: PathBuf,
     tools: Arc<EditorTools<RemoteEditor>>,
@@ -53,9 +52,6 @@ pub struct Agent {
     /// Messages sent while a turn runs or Claude Code is still being found;
     /// each starts its own turn, in order.
     waiting: VecDeque<Request>,
-    /// Claude's actor, once it has joined the file (right after the
-    /// project opens, so @mentions resolve).
-    actor: Option<ActorId>,
     mcp_servers: Vec<McpServerStatus>,
     _subscriptions: Vec<Subscription>,
 }
@@ -218,7 +214,7 @@ impl Agent {
 
     /// Makes the person's view follow Claude.
     pub fn follow(&mut self, cx: &mut Context<Self>) {
-        if let Some(actor) = self.actor {
+        if let Some(actor) = self.tools.actor() {
             self.run_as_person("view.follow", json!({ "actor": actor }), cx);
         }
     }
@@ -232,7 +228,7 @@ impl Agent {
                 session.state_folder(),
             )
         };
-        let tools = Arc::new(EditorTools::new(remote.clone()));
+        let tools = Arc::new(EditorTools::new(remote));
         let server = match ToolServer::start(tools.clone()) {
             Ok(mut server) => {
                 if let Err(error) = server.advertise_in(&state_folder) {
@@ -259,32 +255,16 @@ impl Agent {
         });
         let mentions = cx.subscribe(session, |agent, session, event: &SessionEvent, cx| {
             if let SessionEvent::Mentioned {
-                actor,
+                mention: Mention::Agent,
                 comment,
                 message,
             } = *event
-                && Some(actor) == agent.actor
             {
                 agent.answer_mention(&session, comment, message, cx);
             }
         });
-        // Claude joins the file when the project opens, so "@Claude" in a
-        // comment names someone who is there.
-        let joining = tools.clone();
-        let join = cx
-            .background_executor()
-            .spawn(async move { joining.join() });
-        cx.spawn(async move |agent, cx| {
-            let actor = join.await;
-            let _ = agent.update(cx, |agent, cx| {
-                agent.actor = actor;
-                cx.notify();
-            });
-        })
-        .detach();
         Self {
             session: session.downgrade(),
-            remote,
             conversation: Conversation::load(&state_folder),
             state_folder,
             project_folder,
@@ -293,7 +273,6 @@ impl Agent {
             live: None,
             turn: None,
             waiting: VecDeque::new(),
-            actor: None,
             mcp_servers: Vec::new(),
             _subscriptions: vec![discovery, session_changes, mentions, quitting],
         }
@@ -349,31 +328,11 @@ impl Agent {
             self.start_claude(&claude, server.endpoint().clone(), cx);
         }
         let tools = self.tools.clone();
-        let remote = self.remote.clone();
         let you_view = view.clone();
         let opening = request.text.clone();
-        let begin = cx.background_executor().spawn(async move {
-            let actor = tools.join()?;
-            let run = remote.call(move |editor| {
-                let you = editor.you();
-                let viewport = editor.actor(you).map(|you| (you.page, you.viewport));
-                // Claude starts where the person is looking, so screenshots
-                // and "this page" mean what the person sees.
-                if let Some((page, viewport)) = viewport {
-                    let _ = editor.run_json(actor, "page.switch", json!({ "page": page }));
-                    let _ = editor.run_json(
-                        actor,
-                        "view.set",
-                        json!({
-                            "x": viewport.center.x, "y": viewport.center.y, "zoom": viewport.zoom,
-                            "screen_width": viewport.size.width, "screen_height": viewport.size.height,
-                        }),
-                    );
-                }
-                editor.begin_run(actor, opening)
-            })?;
-            Some((actor, run))
-        });
+        let begin = cx
+            .background_executor()
+            .spawn(async move { tools.begin_run(opening) });
         cx.spawn(async move |agent, cx| {
             let started = begin.await;
             let _ = agent.update(cx, |agent, cx| {
@@ -382,7 +341,7 @@ impl Agent {
                 };
                 if let Some((actor, run)) = started {
                     turn.actor = Some(actor);
-                    turn.run = run;
+                    turn.run = Some(run);
                 }
                 let message = format!("{you_view}{}{}", request.note, request.text);
                 let sent = agent.live.as_ref().map(|live| live.session.send(&message));
@@ -601,13 +560,8 @@ impl Agent {
                 self.conversation.messages.remove(turn.reply);
             }
             self.waiting.push_front(turn.request);
-            if let Some(actor) = turn.actor {
-                let remote = self.remote.clone();
-                cx.background_executor()
-                    .spawn(async move {
-                        remote.call(move |editor| editor.end_run(actor, RunOutcome::Stopped))
-                    })
-                    .detach();
+            if turn.actor.is_some() {
+                self.tools.end_run(RunEnd::Stopped);
             }
         }
         self.start_next_turn(cx);
@@ -618,8 +572,8 @@ impl Agent {
     fn finish_turn(&mut self, end: TurnEnd, cx: &mut Context<Self>) {
         let Some(turn) = self.turn.take() else { return };
         let (outcome, problem) = match end {
-            TurnEnd::Done => (RunOutcome::Done, None),
-            TurnEnd::Stopped(problem) => (RunOutcome::Stopped, problem),
+            TurnEnd::Done => (RunEnd::Done, None),
+            TurnEnd::Stopped(problem) => (RunEnd::Stopped, problem),
         };
         let reply = self.conversation.messages.get_mut(turn.reply);
         let asks_question = reply
@@ -630,8 +584,8 @@ impl Agent {
             if reply.text.trim().is_empty() {
                 reply.text = match (&problem, outcome) {
                     (Some(_), _) => String::new(),
-                    (None, RunOutcome::Stopped) => "Stopped.".to_owned(),
-                    (None, RunOutcome::Done) => "Done.".to_owned(),
+                    (None, RunEnd::Stopped) => "Stopped.".to_owned(),
+                    (None, _) => "Done.".to_owned(),
                 };
             }
         }
@@ -649,32 +603,21 @@ impl Agent {
             .retain(|message| !message.text.is_empty());
         self.save();
 
-        if let (Some(actor), Some(run)) = (turn.actor, turn.run) {
-            let remote = self.remote.clone();
-            let reply = turn.reply;
-            let changes = cx.background_executor().spawn(async move {
-                remote.call(move |editor| {
-                    editor.end_run(actor, outcome);
-                    if asks_question && outcome == RunOutcome::Done {
-                        let status = json!({ "status": { "state": "needs_answer" } });
-                        let _ = editor.run_json(actor, "presence.set_status", status);
-                    }
-                    editor.history().run_entries(run).count()
-                })
-            });
-            cx.spawn(async move |agent, cx| {
-                let changes = changes.await.unwrap_or(0);
-                let _ = agent.update(cx, |agent, cx| {
-                    if let Some(message) = agent.conversation.messages.get_mut(reply)
-                        && message.run == Some(run.0)
-                    {
-                        message.changes = changes;
-                        agent.save();
-                        cx.notify();
-                    }
-                });
-            })
-            .detach();
+        if turn.actor.is_some() {
+            let end = match outcome {
+                RunEnd::Done if asks_question => RunEnd::NeedsAnswer,
+                outcome => outcome,
+            };
+            self.tools.end_run(end);
+        }
+        if let (Some(run), Some(session)) = (turn.run, self.session.upgrade()) {
+            let changes = session.read(cx).editor().history().run_entries(run).count();
+            if let Some(message) = self.conversation.messages.get_mut(turn.reply)
+                && message.run == Some(run.0)
+            {
+                message.changes = changes;
+                self.save();
+            }
         }
         self.start_next_turn(cx);
         cx.notify();

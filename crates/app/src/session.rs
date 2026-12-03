@@ -48,10 +48,11 @@ pub enum SessionEvent {
     Hovered,
     /// A comment was added, answered, resolved, reopened, edited or deleted.
     Comments,
-    /// An actor was @mentioned in a comment or reply.
+    /// Someone was @mentioned in a comment or reply; see
+    /// [`misketch_editor::Event::Mentioned`].
     Mentioned {
         /// Who was mentioned.
-        actor: ActorId,
+        mention: misketch_editor::Mention,
         /// The comment thread.
         comment: CommentId,
         /// The message that mentions them (the comment or a reply).
@@ -359,11 +360,11 @@ impl Session {
                     cx.emit(SessionEvent::Comments);
                 }
                 Event::Mentioned {
-                    actor,
+                    mention,
                     comment,
                     message,
                 } => cx.emit(SessionEvent::Mentioned {
-                    actor,
+                    mention,
                     comment,
                     message,
                 }),
