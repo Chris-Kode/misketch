@@ -142,22 +142,19 @@ impl Colors {
 /// An actor's presence color (DESIGN.md §3.3), the same in both themes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PresenceColor {
-    /// Every agent. Never given to a human.
+    /// `--presence-agent`, every agent's.
     Agent,
-    /// The n-th other human to join, counting from 0. Colors repeat after six.
-    Human(usize),
+    /// `--presence-you`, yours.
+    You,
 }
 
 impl PresenceColor {
-    /// The fill used for this actor's cursor, tag and selection outline.
+    /// The fill used for this actor's cursor, tag, selection outline and
+    /// markers.
     pub fn fill(self) -> Hsla {
         match self {
             Self::Agent => hex(0xF2662B),
-            Self::Human(order) => {
-                const HUMANS: [u32; 6] =
-                    [0x5FA868, 0xD9A21B, 0xE0709A, 0x2FA9A0, 0x8E86E8, 0xC4835A];
-                hex(HUMANS[order % HUMANS.len()])
-            }
+            Self::You => hex(0x5FA868),
         }
     }
 
@@ -184,6 +181,8 @@ pub enum TypeStyle {
     Tag,
     /// A mono value set in field text size: mono 12/16 (numbers inside fields).
     Value,
+    /// Inline code in a reply of Claude's: mono 13/20.
+    Code,
 }
 
 /// The resolved font settings of one [`TypeStyle`].
@@ -212,6 +211,7 @@ impl TypeStyle {
             Self::Label => (true, 11., 16., FontWeight::NORMAL),
             Self::Tag => (true, 11., 14., FontWeight::NORMAL),
             Self::Value => (true, 12., 16., FontWeight::NORMAL),
+            Self::Code => (true, 13., 20., FontWeight::NORMAL),
         };
         Font {
             family: if mono { FONT_MONO } else { FONT_UI }.into(),
@@ -294,8 +294,14 @@ pub mod metrics {
     pub const LEFT_PANEL_MIN: Pixels = px(200.);
     /// Left panel widest width.
     pub const LEFT_PANEL_MAX: Pixels = px(400.);
-    /// Right panel width (fixed).
+    /// Right panel default and narrowest width.
     pub const RIGHT_PANEL_WIDTH: Pixels = px(264.);
+    /// Right panel widest width.
+    pub const RIGHT_PANEL_MAX: Pixels = px(480.);
+    /// The comment popover.
+    pub const COMMENT_POPOVER_WIDTH: Pixels = px(264.);
+    /// Most height of a comment popover's messages before they scroll.
+    pub const COMMENT_MESSAGES_MAX: Pixels = px(320.);
     /// Floating toolbar height.
     pub const TOOLBAR_HEIGHT: Pixels = px(40.);
     /// Command bar width.
@@ -324,6 +330,9 @@ pub mod metrics {
     /// Below this window width the right panel overlays the canvas.
     pub const OVERLAY_BREAKPOINT: Pixels = px(1200.);
 
+    /// *Jump to Claude*'s width, for keeping it on screen: its padding,
+    /// marker, name and arrow.
+    pub const JUMP_WIDTH: Pixels = px(96.);
     /// Actor cursor arrow size.
     pub const CURSOR: Pixels = px(16.);
     /// Name tag offset right of the cursor tip.
@@ -429,9 +438,19 @@ pub mod metrics {
     pub const THREAD_ROW_HEIGHT: Pixels = px(40.);
     /// A reference image's square thumbnail.
     pub const REFERENCE_THUMBNAIL: Pixels = px(48.);
+    /// Most characters of a layer's name a tag shows.
+    pub const LAYER_TAG_MAX: usize = 32;
+    /// The layer picker's width.
+    pub const LAYER_PICKER_WIDTH: Pixels = px(240.);
+    /// Rows the layer picker shows before it scrolls.
+    pub const LAYER_PICKER_ROWS: usize = 8;
+    /// The fewest lines of the composer's text area.
+    pub const COMPOSER_LINES_MIN: usize = 2;
+    /// The most lines of the composer's text area before it scrolls.
+    pub const COMPOSER_LINES_MAX: usize = 8;
     /// Most reference images one message carries.
     pub const REFERENCE_IMAGES_MAX: usize = 4;
-    /// The drawn square of a thumbnail's or chip's remove control; its hit
+    /// The drawn square of a thumbnail's remove control; its hit
     /// target stays [`HIT_TARGET`].
     pub const REMOVE_BADGE: Pixels = px(16.);
     /// How far inside a thumbnail's top-right corner its remove control
@@ -439,8 +458,6 @@ pub mod metrics {
     pub const REMOVE_BADGE_INSET: Pixels = px(2.);
     /// Most characters in a thread title made from a request.
     pub const THREAD_TITLE_MAX: usize = 60;
-    /// Most rows the comment field's mention list shows.
-    pub const MENTION_LIST_ROWS_MAX: usize = 8;
 }
 
 /// Corner radii (DESIGN.md §5.2). `R0` documents the square default.

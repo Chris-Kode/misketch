@@ -1,6 +1,12 @@
 //! Painting the renderer's tiles: one GPU upload per tile, kept while the
 //! tile is in the frame and dropped as soon as it leaves, so memory stays
 //! flat however far the person pans and zooms.
+//!
+//! Layers can fade in ([`TileLayer::fade_in`]): while they do, their area is
+//! painted with the pixels from before, and the new pixels go over it at a
+//! growing opacity. The window sets opacity per element, so the host paints
+//! them from an element of its own per fade ([`TileLayer::fades`],
+//! [`TileLayer::paint_fade`]).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -16,6 +22,10 @@ use misketch_core::geometry::Rect;
 use misketch_render::{Frame, Tile, TileId};
 
 use super::viewport::Projection;
+use crate::theme::motion;
+
+/// How long a fade waits for its new pixels before giving up.
+const PIXELS_DUE: Duration = Duration::from_secs(1);
 
 /// The GPU side of the canvas pixels. Paint a [`Frame`] with
 /// [`TileLayer::paint`] every time the canvas paints.
@@ -24,6 +34,73 @@ pub struct TileLayer {
     uploads: HashMap<TileId, Arc<RenderImage>>,
     /// The frame painted last, to read pixels back from.
     shown: Frame,
+    /// Areas fading in, oldest first.
+    arrivals: Vec<Arrival>,
+    next_arrival: u64,
+}
+
+/// One image cropped to a part of the screen.
+#[derive(Clone)]
+struct Piece {
+    part: Bounds<Pixels>,
+    whole: Bounds<Pixels>,
+    image: Arc<RenderImage>,
+}
+
+impl Piece {
+    /// The piece cropped to `area`, if they overlap.
+    fn within(&self, area: Bounds<Pixels>) -> Option<Piece> {
+        let part = self.part.intersect(&area);
+        (part.size.width > px(0.) && part.size.height > px(0.)).then(|| Piece {
+            part,
+            ..self.clone()
+        })
+    }
+
+    fn paint(&self, window: &mut Window) {
+        let _ = window.paint_image(
+            self.part,
+            self.whole,
+            Corners::default(),
+            self.image.clone(),
+            0,
+            false,
+        );
+    }
+}
+
+/// An area of the page fading in.
+struct Arrival {
+    id: u64,
+    area: Rect,
+    /// Where the area was on screen when the fade began; the fade ends if the
+    /// view moves.
+    on_screen: Bounds<Pixels>,
+    /// What was painted before, and the tiles it came from.
+    before: Vec<Piece>,
+    tiles: Vec<TileId>,
+    registered: Instant,
+    duration: Duration,
+    /// When the new pixels first showed.
+    since: Option<Instant>,
+    /// The new pixels of the last paint, for [`TileLayer::paint_fade`].
+    after: Vec<Piece>,
+}
+
+impl Arrival {
+    fn is_over(&self, projection: &Projection) -> bool {
+        projection.rect_to_window(self.area) != self.on_screen
+            || match self.since {
+                Some(since) => since.elapsed() >= self.duration,
+                None => self.registered.elapsed() >= PIXELS_DUE,
+            }
+    }
+
+    fn opacity(&self) -> f32 {
+        self.since.map_or(0., |since| {
+            motion::ease(since.elapsed().as_secs_f32() / self.duration.as_secs_f32())
+        })
+    }
 }
 
 impl TileLayer {
@@ -46,41 +123,149 @@ impl TileLayer {
         let scale = projection.scale_factor() as f32;
         let mut shown = HashMap::with_capacity(frame.tiles.len());
         let mut uploading = None;
+        let mut ended = Vec::new();
+        self.arrivals.retain_mut(|arrival| {
+            let over = arrival.is_over(projection);
+            if over {
+                ended.append(&mut arrival.before);
+            }
+            arrival.after.clear();
+            !over
+        });
         for tile in &frame.tiles {
             let kept = self.uploads.remove(&tile.id);
             // GPUI uploads an image the first time it is painted.
             let started = kept.is_none().then(Instant::now);
             let image = kept.unwrap_or_else(|| Arc::new(upload(tile)));
-            let bounds = |area: &Rect| {
-                Bounds::new(
-                    region.origin + point(px(area.x0 as f32 / scale), px(area.y0 as f32 / scale)),
-                    size(
-                        px(area.width() as f32 / scale),
-                        px(area.height() as f32 / scale),
-                    ),
-                )
-            };
+            let bounds = |area: &Rect| device_bounds(area, region.origin, scale);
             let whole = bounds(&tile.destination);
             for part in &tile.parts {
-                let _ = window.paint_image(
-                    bounds(part),
+                let piece = Piece {
+                    part: bounds(part),
                     whole,
-                    Corners::default(),
-                    image.clone(),
-                    0,
-                    false,
-                );
+                    image: image.clone(),
+                };
+                self.paint_piece(tile.id, piece, window);
             }
             if let Some(started) = started {
                 *uploading.get_or_insert(Duration::ZERO) += started.elapsed();
             }
             shown.insert(tile.id, image);
         }
-        for (_, gone) in std::mem::replace(&mut self.uploads, shown) {
+        let mut released: Vec<Arc<RenderImage>> = std::mem::replace(&mut self.uploads, shown)
+            .into_values()
+            .chain(ended.into_iter().map(|piece| piece.image))
+            .collect();
+        // An image a fade still shows stays; the same one is released once.
+        released.retain(|image| !self.holds(image));
+        released.sort_by_key(Arc::as_ptr);
+        released.dedup_by(|a, b| Arc::ptr_eq(a, b));
+        for gone in released {
             let _ = window.drop_image(gone);
         }
         self.shown.clone_from(frame);
         uploading
+    }
+
+    /// Fades in what changes within `area` of the page, over `duration`, as
+    /// its new pixels arrive. Call it before the change is painted.
+    pub fn fade_in(&mut self, area: Rect, projection: &Projection, duration: Duration) {
+        if duration.is_zero() {
+            return;
+        }
+        let on_screen = projection.rect_to_window(area);
+        let region = projection.region();
+        let scale = projection.scale_factor() as f32;
+        let mut before = Vec::new();
+        let mut tiles = Vec::new();
+        for tile in &self.shown.tiles {
+            let Some(image) = self.uploads.get(&tile.id) else {
+                continue;
+            };
+            tiles.push(tile.id);
+            let whole = device_bounds(&tile.destination, region.origin, scale);
+            before.extend(tile.parts.iter().filter_map(|part| {
+                let piece = Piece {
+                    part: device_bounds(part, region.origin, scale),
+                    whole,
+                    image: image.clone(),
+                };
+                piece.within(on_screen)
+            }));
+        }
+        self.next_arrival += 1;
+        self.arrivals.push(Arrival {
+            id: self.next_arrival,
+            area,
+            on_screen,
+            before,
+            tiles,
+            registered: Instant::now(),
+            duration,
+            since: None,
+            after: Vec::new(),
+        });
+    }
+
+    /// The running fades: each one's id and the opacity its new pixels have
+    /// now.
+    pub fn fades(&self) -> Vec<(u64, f32)> {
+        self.arrivals
+            .iter()
+            .map(|arrival| (arrival.id, arrival.opacity()))
+            .collect()
+    }
+
+    /// Paints the new pixels of the fade `id`, at the window's current
+    /// opacity.
+    pub fn paint_fade(&self, id: u64, window: &mut Window) {
+        let arrival = self.arrivals.iter().find(|arrival| arrival.id == id);
+        for piece in arrival.iter().flat_map(|arrival| &arrival.after) {
+            piece.paint(window);
+        }
+    }
+
+    /// Paints a new tile's part: outside the fading areas as it is; inside
+    /// one, the pixels from before, keeping the new ones for its fade. Where
+    /// areas overlap the newest has the say.
+    fn paint_piece(&mut self, tile: TileId, piece: Piece, window: &mut Window) {
+        let mut open = vec![piece.part];
+        for arrival in self.arrivals.iter_mut().rev() {
+            let area = arrival.on_screen;
+            let mut outside = Vec::new();
+            for part in open {
+                let inside = part.intersect(&area);
+                if inside.size.width <= px(0.) || inside.size.height <= px(0.) {
+                    outside.push(part);
+                    continue;
+                }
+                if !arrival.tiles.contains(&tile) {
+                    arrival.since.get_or_insert_with(Instant::now);
+                }
+                for old in arrival.before.iter().filter_map(|old| old.within(inside)) {
+                    old.paint(window);
+                }
+                arrival.after.extend(piece.within(inside));
+                outside.extend(around(part, inside));
+            }
+            open = outside;
+        }
+        for part in open {
+            if let Some(piece) = piece.within(part) {
+                piece.paint(window);
+            }
+        }
+    }
+
+    fn holds(&self, image: &Arc<RenderImage>) -> bool {
+        self.uploads
+            .values()
+            .chain(
+                self.arrivals
+                    .iter()
+                    .flat_map(|arrival| arrival.before.iter().map(|piece| &piece.image)),
+            )
+            .any(|held| Arc::ptr_eq(held, image))
     }
 
     /// The colors the last paint showed in a square of `cells` × `cells`
@@ -133,6 +318,36 @@ impl TileLayer {
     pub fn len(&self) -> usize {
         self.uploads.len()
     }
+}
+
+/// Where `area`, in device pixels from `origin`, lies in the window.
+fn device_bounds(area: &Rect, origin: ScreenPoint<Pixels>, scale: f32) -> Bounds<Pixels> {
+    Bounds::new(
+        origin + point(px(area.x0 as f32 / scale), px(area.y0 as f32 / scale)),
+        size(
+            px(area.width() as f32 / scale),
+            px(area.height() as f32 / scale),
+        ),
+    )
+}
+
+/// What of `part` lies outside `hole`, which is inside it, as up to four
+/// rectangles.
+fn around(part: Bounds<Pixels>, hole: Bounds<Pixels>) -> impl Iterator<Item = Bounds<Pixels>> {
+    let (top, bottom) = (hole.origin.y, hole.origin.y + hole.size.height);
+    let (left, right) = (hole.origin.x, hole.origin.x + hole.size.width);
+    let end = point(
+        part.origin.x + part.size.width,
+        part.origin.y + part.size.height,
+    );
+    [
+        Bounds::from_corners(part.origin, point(end.x, top)),
+        Bounds::from_corners(point(part.origin.x, bottom), end),
+        Bounds::from_corners(point(part.origin.x, top), point(left, bottom)),
+        Bounds::from_corners(point(right, top), point(end.x, bottom)),
+    ]
+    .into_iter()
+    .filter(|rest| rest.size.width > px(0.) && rest.size.height > px(0.))
 }
 
 /// The tile's pixels as a GPU image. This runs for every new tile on the

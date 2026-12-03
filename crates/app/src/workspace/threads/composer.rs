@@ -1,32 +1,32 @@
-//! The composer at the bottom of the Threads region (DESIGN.md §8,
-//! *Composer*, *Selection chip*, *Reference image*): the field with what
-//! goes with the next message, the send button, and the model and thinking
-//! selects under it.
+//! The composer (DESIGN.md §8, *Composer*, *Layer tag*, *Selection tags*,
+//! *Reference image*): one box with what goes with the next message, used at
+//! the bottom of the Agent tab and in the comment popover.
 //!
-//! The composer knows what a message carries: your canvas selection as a
-//! chip that follows it (removable until the selection changes), reference
-//! images dropped on the region or pasted into the field, and the text. It
+//! The composer knows what a message carries: the text with its layer tags
+//! (your selection offered as tags while nothing else is written, layers
+//! named after `@`, layers clicked in pick mode) and reference images. It
 //! hands the finished [`Request`] to its owner and never talks to the agent
-//! itself, so the same composer serves the list (a new thread) and an open
-//! thread.
+//! itself, so the same composer starts a thread, continues one and answers
+//! at a pin.
 
-use std::{path::PathBuf, rc::Rc, sync::Arc};
+use std::{ops::Range, path::PathBuf, rc::Rc, sync::Arc};
 
 use gpui::{
-    App, ClickEvent, Context, ElementId, Entity, EventEmitter, Focusable, ImageFormat, ImageSource,
-    IntoElement, KeyBinding, ObjectFit, SharedString, Subscription, Window, actions, div, img,
-    prelude::*,
+    App, Context, ElementId, Entity, EventEmitter, Focusable, ImageFormat, ImageSource,
+    IntoElement, KeyBinding, ObjectFit, PathPromptOptions, SharedString, Subscription, Window,
+    actions, div, img, prelude::*,
 };
 use misketch_agent::{Model, Thinking};
 use misketch_core::NodeId;
 use misketch_editor::Editor;
 
-use super::super::layers::{icon_for, icon_for_kind};
+use super::picker::LayerPicker;
 use crate::{
-    agent::{Choice, Request, SelectionChip},
+    agent::{Choice, Request, tags},
+    app::FocusNext,
     components::{
-        Handler, IconButton, Select, TextArea, TextAreaEvent, button::focus_handle_for,
-        select::SelectEvent, tooltip::Tooltip,
+        IconButton, Select, TextArea, TextAreaEvent, Token, button::focus_handle_for,
+        select::SelectEvent, text_area, text_input, tooltip::Tooltip,
     },
     icons::Icon,
     session::{Session, SessionEvent},
@@ -36,6 +36,9 @@ use crate::{
 /// Files a drop takes as reference images, by extension; their contents
 /// are checked when they are attached.
 const IMAGE_EXTENSIONS: [&str; 5] = ["png", "jpg", "jpeg", "gif", "webp"];
+
+/// The key context of a composer whose layer picker is open.
+const PICKER_CONTEXT: &str = "LayerPicker";
 
 actions!(thumbnail, [RemoveImage]);
 
@@ -53,17 +56,21 @@ pub(super) fn bind_keys(cx: &mut App) {
 }
 
 /// What the composer tells its owner.
-pub(super) enum ComposerEvent {
+pub(crate) enum ComposerEvent {
     /// The person sent this request (never empty).
     Send(Request),
     /// The person chose a model or thinking level.
     Chose(Choice),
+    /// The person pressed Stop.
+    Stop,
+    /// Escape was pressed with nothing of the composer's own to close.
+    Cancelled,
     /// Something could not be attached; the text says what to do (a toast).
     Notice(SharedString),
 }
 
-/// The Threads region's composer. See the module documentation.
-pub(super) struct Composer {
+/// The composer. See the module documentation.
+pub(crate) struct Composer {
     session: Entity<Session>,
     text: Entity<TextArea>,
     model: Entity<Select>,
@@ -73,14 +80,21 @@ pub(super) struct Composer {
     /// `placeholder`).
     shown_placeholder: &'static str,
     choice: Choice,
+    /// Whether the thread this writes to is working: Send becomes Stop.
+    busy: bool,
     /// The attached images (the request's text stays empty until sending).
     attached: Request,
     /// One thumbnail per attached image, made once so it is decoded once.
     thumbnails: Vec<Arc<gpui::Image>>,
-    /// The selection whose chip the person removed; the chip comes back
-    /// when the selection changes.
-    removed_selection: Option<Vec<NodeId>>,
-    /// Image files that fit are dragged over the region.
+    /// The layers each tag in the field stands for, by the tag's key.
+    tagged: Vec<Vec<NodeId>>,
+    /// The keys of the tags offered from your selection.
+    offered: Range<usize>,
+    /// The selection those were offered for; it is not offered again until
+    /// it changes, so a removed tag stays removed.
+    offered_for: Option<Vec<NodeId>>,
+    picker: Option<LayerPicker>,
+    /// Image files that fit are dragged over the composer or its tab.
     drop_ready: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -89,14 +103,18 @@ impl EventEmitter<ComposerEvent> for Composer {}
 
 impl Composer {
     /// A composer for `session`'s project, choosing `choice` until told
-    /// otherwise.
-    pub(super) fn new(
+    /// otherwise, with your selection offered as tags.
+    pub(crate) fn new(
         session: Entity<Session>,
         choice: Choice,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let text = cx.new(|cx| TextArea::new(window, cx));
+        let text = cx.new(|cx| {
+            let mut text = TextArea::new(window, cx);
+            text.set_lines(metrics::COMPOSER_LINES_MIN, metrics::COMPOSER_LINES_MAX);
+            text
+        });
         let model = cx.new(|cx| {
             Select::new(Model::ALL.map(Model::label), model_index(choice.model), cx)
                 .quiet("Model")
@@ -108,19 +126,10 @@ impl Composer {
                 thinking_index(choice.thinking),
                 cx,
             )
-            .trigger_labels(Thinking::ALL.map(|thinking| format!("{} thinking", thinking.label())))
             .quiet("Thinking")
             .opens_upward()
         });
-        let typing = cx.subscribe_in(&text, window, |this, _, event, _, cx| match event {
-            TextAreaEvent::Submitted => this.send(cx),
-            TextAreaEvent::BackspaceWhenEmpty => this.remove_selection(cx),
-            TextAreaEvent::PastedImage(bytes) => {
-                let result = this.attached.attach_pasted(bytes.clone());
-                this.attached_or_report(result, cx);
-            }
-            TextAreaEvent::Changed | TextAreaEvent::Cancelled => cx.notify(),
-        });
+        let typing = cx.subscribe(&text, Self::on_text_event);
         let chose_model = cx.subscribe(&model, |this, _, event: &SelectEvent, cx| {
             let SelectEvent::Changed(index) = *event;
             if let Some(model) = Model::ALL.get(index) {
@@ -135,18 +144,19 @@ impl Composer {
                 cx.emit(ComposerEvent::Chose(this.choice));
             }
         });
-        let selection = cx.subscribe(&session, |this, session, event, cx| {
-            if let SessionEvent::Selection(actor) = event
-                && *actor == session.read(cx).editor().you()
-            {
-                let selection = your_selection(session.read(cx).editor());
-                if this.removed_selection.as_ref() != Some(&selection) {
-                    this.removed_selection = None;
-                }
-                cx.notify();
+        let layers = cx.subscribe(&session, |this, session, event, cx| match event {
+            SessionEvent::Selection(actor) if *actor == session.read(cx).editor().you() => {
+                this.offer_selection(cx)
             }
+            SessionEvent::Picked(layer) => {
+                if session.read(cx).picking_for() == Some(cx.entity_id()) {
+                    this.insert_tag(None, *layer, cx);
+                }
+            }
+            SessionEvent::PickMode => cx.notify(),
+            _ => {}
         });
-        Self {
+        let mut composer = Self {
             session,
             text,
             model,
@@ -154,25 +164,33 @@ impl Composer {
             placeholder: "",
             shown_placeholder: "",
             choice,
+            busy: false,
             attached: Request::default(),
             thumbnails: Vec::new(),
-            removed_selection: None,
+            tagged: Vec::new(),
+            offered: 0..0,
+            offered_for: None,
+            picker: None,
             drop_ready: false,
-            _subscriptions: vec![typing, chose_model, chose_thinking, selection],
-        }
+            _subscriptions: vec![typing, chose_model, chose_thinking, layers],
+        };
+        composer.offer_selection(cx);
+        composer
     }
 
-    /// Shows `placeholder` while the field is empty and `choice` in the
-    /// selects. Cheap when nothing changed, so the owner calls it whenever it
-    /// draws.
-    pub(super) fn set_context(
+    /// Shows `placeholder` while the field is empty, `choice` in the
+    /// selects and, while `busy`, Stop in place of Send. Cheap when nothing
+    /// changed, so the owner calls it whenever it draws.
+    pub(crate) fn set_context(
         &mut self,
         placeholder: &'static str,
         choice: Choice,
+        busy: bool,
         cx: &mut Context<Self>,
     ) {
-        if self.placeholder != placeholder {
+        if self.placeholder != placeholder || self.busy != busy {
             self.placeholder = placeholder;
+            self.busy = busy;
             cx.notify();
         }
         if self.choice != choice {
@@ -186,28 +204,33 @@ impl Composer {
         }
     }
 
+    /// Names the model id Claude Code reported for the thread's last run in
+    /// the model select's tooltip.
+    pub(crate) fn set_reported_model(&mut self, model: Option<String>, cx: &mut Context<Self>) {
+        let tooltip = match model {
+            Some(model) => format!("Model · {model}"),
+            None => "Model".to_owned(),
+        };
+        self.model
+            .update(cx, |select, cx| select.set_tooltip(tooltip, cx));
+    }
+
     /// Moves the keyboard into the field.
-    pub(super) fn focus(&self, window: &mut Window, cx: &mut App) {
+    pub(crate) fn focus(&self, window: &mut Window, cx: &mut App) {
         let handle = self.text.read(cx).focus_handle(cx);
         window.focus(&handle, cx);
     }
 
-    /// Whether the keyboard is in the field.
-    pub(super) fn is_focused(&self, window: &Window, cx: &App) -> bool {
-        self.text.read(cx).is_focused(window)
+    /// Offers your selection as tags again, even the removed ones, if
+    /// nothing else is written.
+    pub(crate) fn show_selection(&mut self, cx: &mut Context<Self>) {
+        self.offered_for = None;
+        self.offer_selection(cx);
     }
 
-    /// Brings back the selection chip the person removed (asking about the
-    /// selection shows it again).
-    pub(super) fn show_selection(&mut self, cx: &mut Context<Self>) {
-        if self.removed_selection.take().is_some() {
-            cx.notify();
-        }
-    }
-
-    /// Files are dragged at the region: `over` it or not. The drop state
-    /// shows only for image files the message has room for.
-    pub(super) fn drag_moved(&mut self, paths: &[PathBuf], over: bool, cx: &mut Context<Self>) {
+    /// Files are dragged at the composer or its tab: `over` it or not. The
+    /// drop state shows only for image files the message has room for.
+    pub(crate) fn drag_moved(&mut self, paths: &[PathBuf], over: bool, cx: &mut Context<Self>) {
         let ready = over
             && self.attached.images().len() < metrics::REFERENCE_IMAGES_MAX
             && !paths.is_empty()
@@ -218,9 +241,9 @@ impl Composer {
         }
     }
 
-    /// Files were dropped on the region: each image is attached after the
-    /// ones there, and the first problem is reported.
-    pub(super) fn drop_files(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
+    /// Files were dropped or chosen: each image is attached after the ones
+    /// there, and the first problem is reported.
+    pub(crate) fn drop_files(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
         self.drop_ready = false;
         let mut problem = None;
         for path in paths {
@@ -241,21 +264,146 @@ impl Composer {
         cx.notify();
     }
 
-    /// The selection the chip stands for, unless the person removed it.
-    fn chip_layers(&self, cx: &App) -> Vec<NodeId> {
-        let selection = your_selection(self.session.read(cx).editor());
-        if self.removed_selection.as_ref() == Some(&selection) {
-            return Vec::new();
+    fn on_text_event(
+        &mut self,
+        _: Entity<TextArea>,
+        event: &TextAreaEvent,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            TextAreaEvent::Submitted => self.send(cx),
+            TextAreaEvent::PastedImage(bytes) => {
+                let result = self.attached.attach_pasted(bytes.clone());
+                self.attached_or_report(result, cx);
+            }
+            TextAreaEvent::Changed => {
+                self.picker =
+                    LayerPicker::at_caret(self.session.read(cx).editor(), self.text.read(cx));
+                cx.notify();
+            }
+            TextAreaEvent::Cancelled => {
+                if self.is_picking(cx) {
+                    self.session
+                        .update(cx, |session, cx| session.stop_picking(cx));
+                } else {
+                    cx.emit(ComposerEvent::Cancelled);
+                }
+            }
         }
-        selection
     }
 
-    fn remove_selection(&mut self, cx: &mut Context<Self>) {
-        let selection = your_selection(self.session.read(cx).editor());
-        if !selection.is_empty() {
-            self.removed_selection = Some(selection);
+    /// Whether the field holds nothing but tags offered from the selection.
+    fn only_offered(&self, cx: &App) -> bool {
+        let area = self.text.read(cx);
+        let mut at = 0;
+        for token in area.tokens() {
+            if !self.offered.contains(&token.key)
+                || !area.text()[at..token.range.start].trim().is_empty()
+            {
+                return false;
+            }
+            at = token.range.end;
+        }
+        area.text()[at..].trim().is_empty()
+    }
+
+    /// Puts your selection in the field as tags, while nothing else is
+    /// written there and it is not the selection offered already.
+    fn offer_selection(&mut self, cx: &mut Context<Self>) {
+        let editor = self.session.read(cx).editor();
+        let selection = your_selection(editor);
+        if self.offered_for.as_ref() == Some(&selection) || !self.only_offered(cx) {
+            return;
+        }
+        let mut text = String::new();
+        let mut tokens = Vec::new();
+        let first = self.tagged.len();
+        for layers in tags::offered(&selection) {
+            if let Some(words) = tags::words_for(editor, &layers) {
+                tokens.push(Token {
+                    range: text.len()..text.len() + words.len(),
+                    key: self.tagged.len(),
+                });
+                text.push_str(&words);
+                text.push(' ');
+                self.tagged.push(layers);
+            }
+        }
+        self.offered = first..self.tagged.len();
+        self.offered_for = Some(selection);
+        self.text
+            .update(cx, |area, cx| area.set_tokenized_text(text, tokens, cx));
+        self.picker = None;
+        cx.notify();
+    }
+
+    /// Puts a tag naming `layer` over `range` of the text (at the caret for
+    /// `None`).
+    fn insert_tag(&mut self, range: Option<Range<usize>>, layer: NodeId, cx: &mut Context<Self>) {
+        let Some(words) = tags::words_for(self.session.read(cx).editor(), &[layer]) else {
+            return;
+        };
+        let key = self.tagged.len();
+        self.tagged.push(vec![layer]);
+        self.picker = None;
+        self.text
+            .update(cx, |area, cx| area.insert_token(range, &words, key, cx));
+    }
+
+    /// Tags the layer the picker has highlighted, or `layer`.
+    fn choose(&mut self, layer: Option<NodeId>, cx: &mut Context<Self>) {
+        if let Some(picker) = &self.picker {
+            let layer = layer.unwrap_or_else(|| picker.highlighted());
+            self.insert_tag(Some(picker.replaces()), layer, cx);
+        }
+    }
+
+    fn move_highlight(&mut self, step: isize, cx: &mut Context<Self>) {
+        if let Some(picker) = &mut self.picker {
+            picker.move_by(step);
             cx.notify();
         }
+    }
+
+    fn close_picker(&mut self, cx: &mut Context<Self>) {
+        if self.picker.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn is_picking(&self, cx: &mut Context<Self>) -> bool {
+        self.session.read(cx).picking_for() == Some(cx.entity_id())
+    }
+
+    /// Starts pick mode for this composer, or ends it.
+    fn toggle_picking(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picker = cx.entity_id();
+        let picking = self.is_picking(cx);
+        self.session.update(cx, |session, cx| {
+            if picking {
+                session.stop_picking(cx)
+            } else {
+                session.start_picking(picker, cx)
+            }
+        });
+        self.focus(window, cx);
+    }
+
+    /// Asks for image files to attach.
+    fn choose_images(&mut self, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Attach".into()),
+        });
+        cx.spawn(async move |composer, cx| {
+            let Ok(Ok(Some(paths))) = chosen.await else {
+                return;
+            };
+            let _ = composer.update(cx, |this, cx| this.drop_files(&paths, cx));
+        })
+        .detach();
     }
 
     fn remove_image(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -281,19 +429,39 @@ impl Composer {
         cx.notify();
     }
 
+    /// Whether there is nothing to send: tags offered from the selection
+    /// alone say nothing.
     fn is_empty(&self, cx: &App) -> bool {
-        self.text.read(cx).text().trim().is_empty() && self.attached.images().is_empty()
+        self.only_offered(cx) && self.attached.images().is_empty()
     }
 
     fn send(&mut self, cx: &mut Context<Self>) {
         if self.is_empty(cx) {
             return;
         }
-        let selection = self.chip_layers(cx);
-        let mut request = std::mem::take(&mut self.attached).with_selection(selection);
-        request.text = self.text.read(cx).text().trim().to_owned();
+        let area = self.text.read(cx);
+        let mut request = std::mem::take(&mut self.attached);
+        request.text = area.text().to_owned();
+        request.tags = area
+            .tokens()
+            .iter()
+            .map(|token| tags::LayerTag {
+                start: token.range.start,
+                end: token.range.end,
+                layers: self.tagged[token.key].clone(),
+            })
+            .collect();
         self.thumbnails.clear();
+        self.tagged.clear();
+        self.offered = 0..0;
+        self.offered_for = None;
+        self.picker = None;
         self.text.update(cx, |text, cx| text.set_text("", cx));
+        if self.is_picking(cx) {
+            self.session
+                .update(cx, |session, cx| session.stop_picking(cx));
+        }
+        self.offer_selection(cx);
         cx.emit(ComposerEvent::Send(request));
         cx.notify();
     }
@@ -327,15 +495,64 @@ impl Composer {
                     }
                 })
             });
-        Some(div().flex().gap(metrics::SPACE_1).children(thumbnails))
+        Some(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(metrics::SPACE_1)
+                .px(metrics::SPACE_2)
+                .pt(metrics::SPACE_2)
+                .children(thumbnails),
+        )
+    }
+
+    /// The row inside the box: attach, tag and the selects at the left,
+    /// Send (Stop while the thread works) at the right.
+    fn render_bottom_row(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let picking = self.is_picking(cx);
+        let action = if self.busy {
+            IconButton::new("stop", Icon::Stop, "Stop")
+                .primary()
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(ComposerEvent::Stop)))
+        } else {
+            IconButton::new("send", Icon::Send, "Send")
+                .primary()
+                .shortcut("enter")
+                .disabled(self.is_empty(cx))
+                .on_click(cx.listener(|this, _, _, cx| this.send(cx)))
+        };
+        div()
+            .flex()
+            .items_center()
+            .gap(metrics::SPACE_1)
+            .px(metrics::SPACE_1)
+            .pb(metrics::SPACE_1)
+            .child(
+                IconButton::new("attach", Icon::Image, "Attach image")
+                    .on_click(cx.listener(|this, _, _, cx| this.choose_images(cx))),
+            )
+            .child(
+                IconButton::new("tag", Icon::Target, "Tag layers")
+                    .active(picking)
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_picking(window, cx))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(metrics::SPACE_1)
+                    .child(self.model.clone())
+                    .child(self.thinking.clone()),
+            )
+            .child(action)
     }
 }
 
 impl Render for Composer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = *Theme::of(cx).colors();
-        let focused = self.is_focused(window, cx);
-        let empty = self.is_empty(cx);
+        let focused = self.text.read(cx).is_focused(window);
         let dropping = self.drop_ready && cx.has_active_drag();
         let placeholder = if dropping {
             "Drop to add an image"
@@ -349,75 +566,72 @@ impl Render for Composer {
                 cx.notify();
             });
         }
-        let chip = {
-            let editor = self.session.read(cx).editor();
-            SelectionChip::of(editor, &self.chip_layers(cx))
-                .map(|chip| ChipView::new(&chip, editor))
+        // The picker goes when the caret leaves its `@` or focus the field.
+        if self
+            .picker
+            .as_ref()
+            .is_some_and(|picker| !focused || !picker.is_current(self.text.read(cx)))
+        {
+            self.picker = None;
         }
-        .map(|chip| {
-            chip.on_remove(cx.listener(|this, _, window, cx| {
-                this.remove_selection(cx);
-                this.focus(window, cx);
-            }))
+        let picker = self.picker.as_ref().and_then(|picker| {
+            let composer = cx.weak_entity();
+            picker.render(
+                self.text.read(cx),
+                move |layer, _, cx| {
+                    let _ = composer.update(cx, |this, cx| this.choose(Some(layer), cx));
+                },
+                cx,
+            )
         });
         let attachments = self.render_attachments(cx);
-        let field = div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w_0()
-            .gap(metrics::SPACE_1)
-            .py(metrics::SPACE_1 - metrics::HAIRLINE)
-            .pl(metrics::SPACE_1 - metrics::HAIRLINE)
-            // In a row, so the chip is as wide as its name.
-            .children(chip.map(|chip| div().flex().min_w_0().child(chip)))
-            .children(attachments)
-            .child(
-                div()
-                    .pl(metrics::SPACE_1)
-                    .type_style(TypeStyle::Body)
-                    .text_color(colors.text)
-                    .child(self.text.clone()),
-            );
-        let send = div().py(metrics::HAIRLINE).pr(metrics::HAIRLINE).child(
-            IconButton::new("send", Icon::Send, "Send")
-                .shortcut("enter")
-                .disabled(empty)
-                .on_click(cx.listener(|this, _, _, cx| this.send(cx))),
-        );
+        let picking_by_name = self.picker.is_some();
         div()
             .flex()
             .flex_col()
-            .flex_none()
-            .gap(metrics::SPACE_1)
-            .px(metrics::PANEL_PADDING)
-            .pb(metrics::SPACE_3)
+            .rounded(radius::R2)
+            .bg(colors.surface_raised)
+            .border_1()
+            .border_color(colors.rule)
+            .when(focused, |this| this.focus_ring(Theme::of(cx)))
+            .when(dropping, |this| {
+                this.border_color(colors.accent).bg(colors.accent_wash)
+            })
+            // While the picker is open the field's keys move through it;
+            // they are taken on the way down to the field.
+            .when(picking_by_name, |this| {
+                this.key_context(PICKER_CONTEXT)
+                    .capture_action(cx.listener(|this, _: &text_area::Up, _, cx| {
+                        cx.stop_propagation();
+                        this.move_highlight(-1, cx)
+                    }))
+                    .capture_action(cx.listener(|this, _: &text_area::Down, _, cx| {
+                        cx.stop_propagation();
+                        this.move_highlight(1, cx)
+                    }))
+                    .capture_action(cx.listener(|this, _: &text_input::Submit, _, cx| {
+                        cx.stop_propagation();
+                        this.choose(None, cx)
+                    }))
+                    .capture_action(cx.listener(|this, _: &FocusNext, _, cx| {
+                        cx.stop_propagation();
+                        this.choose(None, cx)
+                    }))
+                    .capture_action(cx.listener(|this, _: &text_input::Cancel, _, cx| {
+                        cx.stop_propagation();
+                        this.close_picker(cx)
+                    }))
+            })
+            .children(attachments)
             .child(
                 div()
-                    .flex()
-                    .items_end()
-                    .gap(metrics::SPACE_1)
-                    .min_h(metrics::CONTROL_HEIGHT_DIALOG)
-                    .rounded(radius::R2)
-                    .bg(colors.surface_raised)
-                    .border_1()
-                    .border_color(colors.rule)
-                    .when(focused, |this| this.focus_ring(Theme::of(cx)))
-                    .when(dropping, |this| {
-                        this.border_color(colors.accent).bg(colors.accent_wash)
-                    })
-                    .child(field)
-                    .child(send),
+                    .p(metrics::SPACE_2)
+                    .type_style(TypeStyle::Body)
+                    .text_color(colors.text)
+                    .child(self.text.clone()),
             )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(metrics::SPACE_1)
-                    .h(metrics::CONTROL_HEIGHT)
-                    .child(self.model.clone())
-                    .child(self.thinking.clone()),
-            )
+            .child(self.render_bottom_row(cx))
+            .children(picker)
     }
 }
 
@@ -465,106 +679,6 @@ pub(super) fn image_tooltip(name: &str, size: Option<(u32, u32)>) -> SharedStrin
     match size {
         Some((width, height)) => format!("{name} · {width} × {height}px").into(),
         None => name.to_owned().into(),
-    }
-}
-
-/// A selection chip (DESIGN.md §8): the layer's type icon and name, or `N
-/// layers`, on a 24px `--surface-active` box. In the composer it ends in a
-/// remove button; on a sent message, pressing it selects the layers again.
-#[derive(IntoElement)]
-pub(super) struct ChipView {
-    icon: Option<Icon>,
-    label: SharedString,
-    on_remove: Option<Handler<ClickEvent>>,
-    on_press: Option<Handler<ClickEvent>>,
-}
-
-impl ChipView {
-    /// The chip for `chip`, with the type icon of the layer as it is in
-    /// `editor` (or as it was, if it is gone).
-    pub(super) fn new(chip: &SelectionChip, editor: &Editor) -> Self {
-        let icon = match chip {
-            SelectionChip::Layer {
-                layer, node_kind, ..
-            } => Some(
-                editor
-                    .document()
-                    .node(*layer)
-                    .map_or_else(|| icon_for_kind(*node_kind), icon_for),
-            ),
-            SelectionChip::Layers { .. } => None,
-        };
-        Self {
-            icon,
-            label: chip.label().into(),
-            on_remove: None,
-            on_press: None,
-        }
-    }
-
-    /// Ends the chip in a remove button running `handler`.
-    pub(super) fn on_remove(
-        mut self,
-        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.on_remove = Some(Rc::new(handler));
-        self
-    }
-
-    /// Runs `handler` when the chip is pressed.
-    pub(super) fn on_press(
-        mut self,
-        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.on_press = Some(Rc::new(handler));
-        self
-    }
-}
-
-impl RenderOnce for ChipView {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let colors = *Theme::of(cx).colors();
-        let label = match self.icon {
-            Some(_) => div()
-                .min_w_0()
-                .truncate()
-                .type_style(TypeStyle::Ui)
-                .text_color(colors.text)
-                .child(self.label.clone()),
-            None => div()
-                .min_w_0()
-                .truncate()
-                .type_style(TypeStyle::Label)
-                .text_color(colors.text)
-                .child(self.label.clone()),
-        };
-        div()
-            .id(ElementId::Name(format!("chip-{}", self.label).into()))
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(metrics::SPACE_1)
-            .max_w_full()
-            .min_w_0()
-            .h(metrics::CONTROL_HEIGHT)
-            .pl(metrics::SPACE_1)
-            .when(self.on_remove.is_none(), |this| this.pr(metrics::SPACE_1))
-            .rounded(radius::R2)
-            .bg(colors.surface_active)
-            .when_some(self.icon, |this, icon| {
-                this.child(icon.element().text_color(colors.text_2))
-            })
-            .child(label)
-            .when_some(self.on_press, |this, handler| {
-                this.cursor_pointer()
-                    .on_click(move |event, window, cx| handler(event, window, cx))
-            })
-            .when_some(self.on_remove, |this, handler| {
-                this.child(
-                    IconButton::new("remove-selection", Icon::Close, "Remove selection")
-                        .on_click(move |event, window, cx| handler(event, window, cx)),
-                )
-            })
     }
 }
 

@@ -10,10 +10,12 @@ use gpui::{
     AnyElement, App, ClickEvent, Context, IntoElement, KeyBinding, MouseButton, MouseDownEvent,
     SharedString, Window, actions, div, prelude::*,
 };
+use serde_json::Value;
 
 use super::{Shown, ThreadsPanel, can_stop, delete_item, stop_item, thread_items};
 use crate::{
     agent::{self, ThreadId, ThreadStatus, ThreadSummary},
+    commands,
     components::{EmptyState, IconButton, Menu, Row, ScrollArea, row::rename_field},
     icons::Icon,
     keymap::RunCommand,
@@ -32,7 +34,7 @@ actions!(
     ]
 );
 
-/// The key context of the Threads region while it shows the list.
+/// The key context of the Agent tab while it shows the list.
 pub(super) const KEY_CONTEXT: &str = "ThreadList";
 
 /// Shown in the empty list and in a thread with no messages (DESIGN.md
@@ -84,7 +86,13 @@ impl ThreadsPanel {
             .filter(|_| !rows.is_empty())
             .map(|text| problem_line(text, cx));
         let content = if rows.is_empty() {
-            EmptyState::new(problem.unwrap_or_else(|| EMPTY.to_owned())).into_any_element()
+            let offered = problem.is_none() && !self.selection(cx).is_empty();
+            let line = EmptyState::new(problem.unwrap_or_else(|| EMPTY.to_owned()));
+            if offered {
+                line.rows(quick_action_rows()).into_any_element()
+            } else {
+                line.into_any_element()
+            }
         } else {
             let rows: Vec<AnyElement> = rows.iter().map(|row| self.render_row(row, cx)).collect();
             ScrollArea::new("thread-list")
@@ -149,13 +157,23 @@ impl ThreadsPanel {
         if let Some(input) = self.rename_input(id) {
             return row.child(rename_field(input, cx)).into_any_element();
         }
-        let title = div()
+        let pinned = summary.pin.is_some();
+        let name = div()
             .flex()
+            .flex_1()
+            .min_w_0()
             .items_center()
-            .gap(metrics::SPACE_2)
+            .gap(metrics::SPACE_1)
+            .when(pinned, |this| {
+                this.child(
+                    Icon::Pin
+                        .element()
+                        .size(metrics::SPACE_3)
+                        .text_color(colors.text_2),
+                )
+            })
             .child(
                 div()
-                    .flex_1()
                     .min_w_0()
                     .truncate()
                     .type_style(if selected {
@@ -165,7 +183,12 @@ impl ThreadsPanel {
                     })
                     .text_color(colors.text)
                     .child(summary.title.clone()),
-            )
+            );
+        let title = div()
+            .flex()
+            .items_center()
+            .gap(metrics::SPACE_2)
+            .child(name)
             .child(
                 div()
                     .flex_none()
@@ -195,8 +218,8 @@ impl ThreadsPanel {
             .into_any_element()
     }
 
-    /// Opens a row's menu: Open, Rename, Show comment, Stop, then Delete
-    /// thread….
+    /// Opens a row's menu: Open, Rename, Show comment, Follow, Stop, then
+    /// Delete thread….
     fn open_row_menu(
         &mut self,
         id: ThreadId,
@@ -300,6 +323,19 @@ impl ThreadsPanel {
     }
 }
 
+/// The quick actions about the selection, as rows named as their commands.
+fn quick_action_rows() -> impl Iterator<Item = Row> {
+    commands::quick_actions()
+        .enumerate()
+        .map(|(index, (name, arguments))| {
+            let arguments: Value = serde_json::from_str(arguments).unwrap_or_default();
+            Row::new(("quick-action", index), name).on_click(move |_, window, cx| {
+                let run = RunCommand::with_arguments("thread.quick_action", arguments.clone());
+                window.dispatch_action(Box::new(run), cx);
+            })
+        })
+}
+
 /// Why Claude cannot work, over the rows: the warning icon and the text in
 /// `--danger` (DESIGN.md §8, *Thread row*).
 fn problem_line(text: String, cx: &App) -> impl IntoElement + use<> {
@@ -359,8 +395,8 @@ fn status_line(summary: &ThreadSummary, cx: &App) -> impl IntoElement + use<> {
         }
         ThreadStatus::NeedsAnswer => line
             .text_color(colors.text)
-            .child(div().min_w_0().truncate().child(summary.status_line())),
-        _ => line.child(div().min_w_0().truncate().child(summary.status_line())),
+            .child(div().min_w_0().truncate().child(summary.status.words())),
+        status => line.child(div().min_w_0().truncate().child(status.words())),
     }
 }
 

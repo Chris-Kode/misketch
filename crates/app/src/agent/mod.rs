@@ -1,14 +1,14 @@
 //! Claude as actors in a project window: the project's threads with Claude,
-//! kept and many, several working at once (DESIGN.md §6 *Threads region*,
+//! kept and many, several working at once (DESIGN.md §6 *Agent tab*,
 //! §7.3–§7.5).
 //!
 //! One [`Agent`] exists per open project ([`Agent::for_session`]); the
-//! Threads panel, the command bar, comments, the top bar and the canvas
+//! Agent tab, the command bar, comments, the top bar and the canvas
 //! reach the same one. Callers start a thread with a [`Request`]
 //! ([`Agent::start_thread`]), continue one ([`Agent::send`]), and read
 //! [`Agent::threads`] (the list) and [`Agent::thread`] (one open thread).
 //! Everything else is hidden: each thread is kept in a file of its own,
-//! works with its own agent actor and Claude Code process, and at most four
+//! works with its own agent actor and Claude Code process, and at most 100
 //! threads of a project work at once while the others wait their turn.
 //!
 //! ```ignore
@@ -20,9 +20,12 @@
 mod context;
 mod mcp_command;
 mod mcp_settings;
+mod pins;
 mod remote;
 mod request;
+mod steps;
 mod store;
+pub mod tags;
 mod thread;
 mod view;
 
@@ -36,30 +39,32 @@ use gpui::{
     Subscription, Task, WeakEntity,
 };
 use misketch_agent::{
-    ClaudeCode, EditorTools, Event, McpServerStatus, Model, Thinking, ToolServer,
-    describe_tool_call,
+    ClaudeCode, EditorTools, Event, McpServerStatus, Model, Thinking, ToolServer, ToolSource,
+    describe_step, describe_tool_call,
 };
-use misketch_editor::{ActorId, ActorKind, CommentId, Editor, Mention, RunId};
+use misketch_editor::{ActorId, CommentId, Editor, RunId};
 use serde_json::json;
 
 pub use mcp_command::run as serve_mcp;
 pub use mcp_settings::dialog as mcp_settings_dialog;
 pub use request::{AttachError, Request};
-pub use store::{Author, Origin, SelectionChip, ThreadId};
+pub use steps::{StepRow, StepState, StepsLine};
+pub use store::{Author, Origin, ThreadId};
 pub use view::{
-    AgentActor, Changes, Choice, ImageView, MessageView, Progress, QueuedId, ThreadStatus,
-    ThreadSummary, ThreadView,
+    Changes, Choice, ImageView, MessageView, Progress, QueuedId, ThreadStatus, ThreadSummary,
+    ThreadView,
 };
 
 use request::Attachment;
-use store::{CommentMessage, Message, Record};
-use thread::{Added, After, Launch, Observed, Thread};
+use steps::Changed;
+use store::{Message, Record};
+use thread::{Added, After, Call, Launch, Observed, Thread};
 
 use crate::session::{RemoteEditor, Session, SessionEvent};
 use crate::settings::Settings;
 
 /// At most this many threads of a project work at once; the others wait.
-const WORKING_LIMIT: usize = 4;
+const WORKING_LIMIT: usize = 100;
 
 /// Two presses of Escape within this time stop every thread (DESIGN.md
 /// §7.5).
@@ -88,9 +93,9 @@ pub struct Agent {
     /// Threads with a request waiting for a free slot, in the order they
     /// start.
     waiting: VecDeque<ThreadId>,
-    /// The tools `misketch mcp` reaches through the advertised endpoint,
-    /// separate from every thread.
-    advertised: Option<(Arc<EditorTools<RemoteEditor>>, ToolServer)>,
+    /// Serves the tools `misketch mcp` reaches through the advertised
+    /// endpoint, separate from every thread, while the project is open.
+    _client_server: Option<ToolServer>,
     mcp_servers: Vec<McpServerStatus>,
     /// Messages with reference images go here to have their images saved
     /// (off the UI thread), and so does every message sent while one is
@@ -207,11 +212,13 @@ impl Agent {
             .enumerate()
             .map(|(index, message)| {
                 let mut view = self.message_view(message, editor);
-                if let (Some(turn), ThreadStatus::Working(progress)) = (thread.turn(), &status)
-                    && turn.reply == index
-                {
-                    view.activity = Some(progress.clone());
+                if thread.turn().is_some_and(|turn| turn.reply == index) {
+                    view.working = true;
                     view.changes = None;
+                    view.steps = message
+                        .log
+                        .as_ref()
+                        .map(|log| log.working_line(store::now_millis()));
                 }
                 view.waiting = thread.waiting_request() == Some(index);
                 view.can_dismiss = question == Some(index);
@@ -230,15 +237,11 @@ impl Agent {
         Some(ThreadView {
             id,
             title: record.title.clone(),
-            origin: record.origin,
             choice: Choice {
                 model: record.model,
                 thinking: record.thinking,
             },
-            model_name: record
-                .reported_model
-                .clone()
-                .unwrap_or_else(|| record.model.label().to_lowercase()),
+            reported_model: record.reported_model.clone(),
             messages,
             queued,
             can_follow: thread.actor().is_some(),
@@ -329,8 +332,7 @@ impl Agent {
         };
         let again = Message {
             text: request.text.clone(),
-            comment: request.comment,
-            selection: request.selection.clone(),
+            tags: request.tags.clone(),
             images: request.images.clone(),
             ..Message::new(Author::You, "")
         };
@@ -374,8 +376,9 @@ impl Agent {
         }
     }
 
-    /// Deletes thread `id`, its messages and its images. The changes it made
-    /// stay in the file and in history. Nothing happens while it works.
+    /// Deletes thread `id`, its messages, its images and its pin. The
+    /// changes it made stay in the file and in history. Nothing happens
+    /// while it works.
     pub fn delete(&mut self, id: ThreadId, cx: &mut Context<Self>) {
         let Some(index) = self.threads.iter().position(|thread| thread.id() == id) else {
             return;
@@ -385,6 +388,9 @@ impl Agent {
         }
         let thread = self.threads.remove(index);
         thread.record.delete(thread.state_folder());
+        if let Origin::Comment { comment } = thread.record.origin {
+            self.remove_pin(comment, cx);
+        }
         self.waiting.retain(|waiting| *waiting != id);
         cx.notify();
     }
@@ -429,11 +435,27 @@ impl Agent {
         }
     }
 
-    /// The thread tied to `comment` (started by an @Claude there), with its
-    /// status, for the comment popover.
-    pub fn thread_for_comment(&self, comment: CommentId, cx: &App) -> Option<ThreadSummary> {
-        let thread = self.comment_thread(comment)?;
-        Some(self.summary(thread, cx))
+    /// The title of the thread whose agent actor is `actor`.
+    pub fn title_of(&self, actor: ActorId) -> Option<String> {
+        self.threads
+            .iter()
+            .find(|thread| thread.actor() == Some(actor))
+            .map(|thread| thread.record.title.clone())
+            .filter(|title| !title.is_empty())
+    }
+
+    /// What `actor`'s name tag says of its thread, while more than one
+    /// works: the title, cut to 24 characters (DESIGN.md §7.3).
+    pub fn tag_title(&self, actor: ActorId) -> Option<String> {
+        const TAG_TITLE_CHARS: usize = 24;
+        if self.working_count() < 2 {
+            return None;
+        }
+        let title = self.title_of(actor)?;
+        Some(match title.char_indices().nth(TAG_TITLE_CHARS) {
+            Some((cut, _)) => format!("{}…", title[..cut].trim_end()),
+            None => title,
+        })
     }
 
     /// What agent actor `actor` is doing while its run works, in the
@@ -444,39 +466,6 @@ impl Agent {
             .filter_map(Thread::turn)
             .find(|turn| turn.actor == Some(actor))
             .map(|turn| turn.activity.clone())
-    }
-
-    /// The agent actors in the file, each with its thread: the threads'
-    /// in the order their runs started, then the one an MCP client works
-    /// through (no thread owns it).
-    pub fn agent_actors(&self) -> Vec<AgentActor> {
-        let mut actors: Vec<(u64, AgentActor)> = self
-            .threads
-            .iter()
-            .filter_map(|thread| {
-                Some((
-                    thread.last_run_started(),
-                    AgentActor {
-                        actor: thread.actor()?,
-                        thread: Some((thread.id(), thread.record.title.clone())),
-                    },
-                ))
-            })
-            .collect();
-        actors.sort_by_key(|(started, _)| *started);
-        let client = self
-            .advertised
-            .as_ref()
-            .and_then(|(tools, _)| tools.actor())
-            .map(|actor| AgentActor {
-                actor,
-                thread: None,
-            });
-        actors
-            .into_iter()
-            .map(|(_, actor)| actor)
-            .chain(client)
-            .collect()
     }
 
     /// How many threads are working.
@@ -490,6 +479,14 @@ impl Agent {
     /// Whether any thread is working (the project tab's marker).
     pub fn is_working(&self) -> bool {
         self.working_count() > 0
+    }
+
+    /// Whether any thread works or waits on your answer (the mark after
+    /// *Agent*).
+    pub fn needs_attention(&self) -> bool {
+        self.threads
+            .iter()
+            .any(|thread| thread.is_working() || thread.open_question().is_some())
     }
 
     /// MCP servers Claude Code reported when a thread's process last
@@ -507,13 +504,13 @@ impl Agent {
                 session.state_folder(),
             )
         };
-        let advertised_tools = Arc::new(EditorTools::for_clients(remote.clone()));
-        let advertised = match ToolServer::start(advertised_tools.clone()) {
+        let client_tools = Arc::new(EditorTools::for_clients(remote.clone()));
+        let client_server = match ToolServer::start(client_tools) {
             Ok(mut server) => {
                 if let Err(error) = server.advertise_in(&state_folder) {
                     eprintln!("misketch: could not advertise the MCP endpoint: {error}");
                 }
-                Some((advertised_tools, server))
+                Some(server)
             }
             Err(error) => {
                 eprintln!("misketch: could not start the MCP server: {error}");
@@ -532,15 +529,12 @@ impl Agent {
             agent.stop_processes();
             async {}
         });
-        let comments = cx.subscribe(session, |agent, _, event: &SessionEvent, cx| match *event {
-            SessionEvent::Mentioned {
-                mention: Mention::Agent,
-                comment,
-                message,
-            } => agent.answer_in_comment(CommentMessage { comment, message }, cx),
-            SessionEvent::Comments => agent.answer_questions_in_comments(cx),
-            _ => {}
+        let comments = cx.subscribe(session, |agent, _, event: &SessionEvent, cx| {
+            if let SessionEvent::CommentReply { comment, message } = event {
+                agent.take_reply(*comment, message.clone(), cx);
+            }
         });
+        let mirroring = cx.observe_self(Self::mirror_pins);
         let choice = new_thread_choice(cx);
         let state_folder = Arc::new(state_folder);
         let threads = store::load_all(&state_folder, choice.model, choice.thinking)
@@ -565,20 +559,22 @@ impl Agent {
                 }
             }
         });
-        Self {
+        let mut agent = Self {
             session: session.downgrade(),
             state_folder,
             project_folder,
             remote,
             threads,
             waiting: VecDeque::new(),
-            advertised,
+            _client_server: client_server,
             mcp_servers: Vec::new(),
             storing,
             unsaved: 0,
             _saving: saving,
-            _subscriptions: vec![discovery, session_changes, comments, quitting],
-        }
+            _subscriptions: vec![discovery, session_changes, comments, mirroring, quitting],
+        };
+        agent.adopt_pins(cx);
+        agent
     }
 
     fn find(&self, id: ThreadId) -> Option<&Thread> {
@@ -587,12 +583,6 @@ impl Agent {
 
     fn find_mut(&mut self, id: ThreadId) -> Option<&mut Thread> {
         self.threads.iter_mut().find(|thread| thread.id() == id)
-    }
-
-    fn comment_thread(&self, comment: CommentId) -> Option<&Thread> {
-        self.threads
-            .iter()
-            .find(|thread| thread.record.origin == Origin::Comment { comment })
     }
 
     fn create_thread(&mut self, origin: Origin, request: &str, cx: &mut Context<Self>) -> ThreadId {
@@ -605,19 +595,13 @@ impl Agent {
         id
     }
 
-    /// Sends the person's `request` in thread `id`, with the selection
-    /// chip as it is now. Its images are saved as files off the UI thread
+    /// Sends the person's `request` in thread `id`. Its images are saved as files off the UI thread
     /// first; a message sent meanwhile waits behind it.
     fn submit(&mut self, id: ThreadId, mut request: Request, cx: &mut Context<Self>) {
-        let selection = self
-            .session
-            .upgrade()
-            .and_then(|session| SelectionChip::of(session.read(cx).editor(), &request.selection));
         let images = request.take_images();
-        let message = Message {
-            selection,
-            ..Message::new(Author::You, request.text.trim())
-        };
+        tags::trim(&mut request.text, &mut request.tags);
+        let mut message = Message::new(Author::You, request.text);
+        message.tags = request.tags;
         if images.is_empty() && self.unsaved == 0 {
             self.send_message(id, message, cx);
             return;
@@ -709,20 +693,20 @@ impl Agent {
         let Some(message) = self.find(id).and_then(Thread::pending_message).cloned() else {
             return;
         };
-        let (text, comment_mark) = {
+        let text = {
             let editor = session.read(cx).editor();
             let mut note = context::describe_view(editor);
-            if let Some(selection) = &message.selection {
-                note.push_str(&context::describe_selection(editor, &selection.layers()));
+            note.push_str(&context::describe_tags(editor, &message.tags));
+            if let Some(record) = self.find(id).map(|thread| &thread.record)
+                && let Origin::Comment { comment } = record.origin
+            {
+                note.push_str(&context::describe_pin(
+                    editor,
+                    comment,
+                    &pins::unseen(record),
+                ));
             }
-            if let Some(origin) = message.comment {
-                note.push_str(&context::describe_comment(editor, origin));
-            }
-            let origin = self.find(id).map(|thread| thread.record.origin);
-            (
-                format!("{note}{}", message.text),
-                origin.and_then(|origin| latest_in_comment(editor, origin)),
-            )
+            format!("{note}{}", tags::plain(&message.text))
         };
         let images = message
             .images
@@ -741,8 +725,7 @@ impl Agent {
                 remote,
                 text,
                 images,
-                request: message.text.clone(),
-                comment_mark,
+                request: tags::plain(&message.text),
             },
             cx,
         );
@@ -785,21 +768,37 @@ impl Agent {
         }
         let observed = {
             let editor = session.read(cx).editor();
-            let thread = self.find(id);
-            let origin = thread.map(|thread| thread.record.origin);
             Observed {
-                activity: match &event {
+                call: match &event {
+                    Event::ToolDrafting(draft) => {
+                        let Some(thread) = self.find(id) else {
+                            return;
+                        };
+                        // Pieces arrive many times a second; only new words
+                        // are news.
+                        let words = thread.draft(draft).filter(|words| {
+                            thread.turn().is_some_and(|turn| turn.activity != *words)
+                        });
+                        let Some(words) = words else {
+                            return;
+                        };
+                        Some(Call {
+                            activity: words.clone(),
+                            source: ToolSource::Misketch,
+                            label: words,
+                        })
+                    }
                     Event::ToolStarted { name, input, .. } => {
-                        Some(describe_tool_call(editor, name, input))
+                        let (source, label) = describe_step(editor, name, input);
+                        Some(Call {
+                            activity: describe_tool_call(editor, name, input),
+                            source,
+                            label,
+                        })
                     }
                     _ => None,
                 },
-                changes: run_changes(editor, thread.and_then(Thread::working_run)),
-                asked_in_comment: matches!(event, Event::TurnFinished(_))
-                    && thread.is_some_and(|thread| {
-                        asked_in_comment(editor, thread.record.origin, thread.comment_mark())
-                    }),
-                comment_latest: origin.and_then(|origin| latest_in_comment(editor, origin)),
+                changes: run_changes(editor, self.find(id).and_then(Thread::working_run)),
             }
         };
         let streamed = matches!(event, Event::TextDelta(_));
@@ -856,136 +855,25 @@ impl Agent {
         thread::wait_for_stopping();
     }
 
-    /// A person wrote to Claude in a comment (an @Claude, or an answer to
-    /// its question there): starts the comment's thread, or continues it.
-    /// A message already handled (a mention re-announced by an edit) is
-    /// ignored.
-    fn answer_in_comment(&mut self, origin: CommentMessage, cx: &mut Context<Self>) {
-        self.send_from_comment(&[origin], cx);
-    }
-
-    /// Sends what a person wrote in a comment, one or more messages there
-    /// (several answers to a question go as one message), in the comment's
-    /// thread: started now if it has none. Messages already handled are
-    /// left out.
-    fn send_from_comment(&mut self, messages: &[CommentMessage], cx: &mut Context<Self>) {
-        let messages: Vec<CommentMessage> = messages
-            .iter()
-            .copied()
-            .filter(|message| !self.handled(*message))
-            .collect();
-        let Some(&origin) = messages.last() else {
-            return;
-        };
-        let Some(session) = self.session.upgrade() else {
-            return;
-        };
-        let texts: Vec<String> = messages
-            .iter()
-            .filter_map(|message| context::comment_request(session.read(cx).editor(), *message))
-            .collect();
-        if texts.is_empty() {
-            return;
-        }
-        let text = texts.join("\n\n");
-        let message = Message {
-            comment: Some(origin),
-            ..Message::new(Author::You, text.clone())
-        };
-        let id = match self.comment_thread(origin.comment) {
-            Some(thread) => thread.id(),
-            None => self.create_thread(
-                Origin::Comment {
-                    comment: origin.comment,
-                },
-                &text,
-                cx,
-            ),
-        };
-        self.send_message(id, message, cx);
-    }
-
-    /// While a comment's thread needs an answer, a person's replies in
-    /// that comment written after the question reach Claude without a
-    /// mention, together as one message.
-    fn answer_questions_in_comments(&mut self, cx: &mut Context<Self>) {
-        let Some(session) = self.session.upgrade() else {
-            return;
-        };
-        let mut answers: Vec<Vec<CommentMessage>> = Vec::new();
-        {
-            let editor = session.read(cx).editor();
-            for thread in &self.threads {
-                let Origin::Comment { comment } = thread.record.origin else {
-                    continue;
-                };
-                if thread.open_question().is_none() {
-                    continue;
-                }
-                let Some(pinned) = editor.comments().get(comment) else {
-                    continue;
-                };
-                // Only what was written after the question answers it:
-                // after the comment's latest message when it was asked
-                // (known until a restart), Claude's latest reply there, and
-                // what the thread already has.
-                let last_handled = thread
-                    .record
-                    .messages
-                    .iter()
-                    .filter_map(|message| message.comment)
-                    .map(|origin| origin.message)
-                    .max();
-                let claude_last = pinned
-                    .replies
-                    .iter()
-                    .filter(|reply| reply.author_kind == ActorKind::Agent)
-                    .map(|reply| reply.id)
-                    .max();
-                let after = [thread.question_asked_after(), claude_last, last_handled]
-                    .into_iter()
-                    .flatten()
-                    .max();
-                let replies: Vec<CommentMessage> = pinned
-                    .replies
-                    .iter()
-                    .filter(|reply| reply.author_kind == ActorKind::Human)
-                    .filter(|reply| after.is_none_or(|after| reply.id > after))
-                    .map(|reply| CommentMessage {
-                        comment,
-                        message: reply.id,
-                    })
-                    .collect();
-                if !replies.is_empty() {
-                    answers.push(replies);
-                }
-            }
-        }
-        for replies in answers {
-            self.send_from_comment(&replies, cx);
-        }
-    }
-
-    /// Whether a thread already has this comment message, sent or queued.
-    fn handled(&self, origin: CommentMessage) -> bool {
-        self.threads.iter().any(|thread| {
-            thread
-                .record
-                .messages
-                .iter()
-                .chain(thread.queued().map(|(_, message)| message))
-                .any(|message| message.comment == Some(origin))
-        })
-    }
-
     fn summary(&self, thread: &Thread, cx: &App) -> ThreadSummary {
         ThreadSummary {
             id: thread.id(),
             title: thread.record.title.clone(),
             status: self.status(thread, cx),
             last_activity: thread.record.last_activity,
-            origin: thread.record.origin,
+            pin: self.pin_of(thread, cx),
+            can_follow: thread.actor().is_some(),
         }
+    }
+
+    /// The comment `thread` is pinned to, while the pin is there.
+    fn pin_of(&self, thread: &Thread, cx: &App) -> Option<CommentId> {
+        let Origin::Comment { comment } = thread.record.origin else {
+            return None;
+        };
+        let session = self.session.upgrade()?;
+        session.read(cx).editor().comments().get(comment)?;
+        Some(comment)
     }
 
     fn status(&self, thread: &Thread, cx: &App) -> ThreadStatus {
@@ -1032,13 +920,21 @@ impl Agent {
                     .is_some_and(|run| run.reverted),
             }
         });
+        let changed = changes.map_or_else(Changed::default, |changes| Changed {
+            count: changes.count,
+            reverted: changes.reverted,
+        });
+        let steps = match &message.log {
+            Some(log) => log.finished_line(changed),
+            // A reply from before steps were kept still says what changed.
+            None => (changed.count > 0).then(|| steps::changes_line(changed)),
+        };
         MessageView {
             author: message.author,
             text: message.text.clone(),
             time: message.time,
             problem: message.problem,
-            comment: message.comment.map(|origin| origin.comment),
-            selection: message.selection.clone(),
+            tags: message.tags.clone(),
             images: message
                 .images
                 .iter()
@@ -1048,7 +944,8 @@ impl Agent {
                     size: image.size,
                 })
                 .collect(),
-            activity: None,
+            working: false,
+            steps,
             waiting: false,
             changes,
             can_dismiss: false,
@@ -1074,78 +971,9 @@ impl Agent {
     }
 }
 
-/// Whether this run asked the person a question in the comment a thread
-/// answers: the comment's last message is Claude's, written after `since`
-/// (the comment's latest message when the run began), and ends with a
-/// question mark.
-fn asked_in_comment(editor: &Editor, origin: Origin, since: Option<CommentId>) -> bool {
-    let Origin::Comment { comment } = origin else {
-        return false;
-    };
-    editor
-        .comments()
-        .get(comment)
-        .and_then(|pinned| pinned.replies.last())
-        .is_some_and(|last| {
-            last.author_kind == ActorKind::Agent
-                && since.is_none_or(|since| last.id > since)
-                && last.body.trim_end().ends_with('?')
-        })
-}
-
-/// The id of the latest message in the comment a thread answers: its last
-/// reply, or the comment itself. `None` for a thread not from a comment, or
-/// a comment that is gone.
-fn latest_in_comment(editor: &Editor, origin: Origin) -> Option<CommentId> {
-    let Origin::Comment { comment } = origin else {
-        return None;
-    };
-    let pinned = editor.comments().get(comment)?;
-    Some(
-        pinned
-            .replies
-            .last()
-            .map_or(pinned.message.id, |last| last.id),
-    )
-}
-
 /// History entries `run` has made so far.
 fn run_changes(editor: &Editor, run: Option<RunId>) -> usize {
     run.map_or(0, |run| editor.history().run_entries(run).count())
-}
-
-impl SelectionChip {
-    /// The chip for `layers` as they are now in `editor`: the layer's name
-    /// and type for one, `N layers` for more. `None` for none, or when none
-    /// of them exists.
-    pub fn of(editor: &Editor, layers: &[misketch_core::NodeId]) -> Option<SelectionChip> {
-        let document = editor.document();
-        let existing: Vec<_> = layers
-            .iter()
-            .copied()
-            .filter(|id| document.node(*id).is_some())
-            .collect();
-        match existing.as_slice() {
-            [] => None,
-            [layer] => {
-                let node = document.node(*layer)?;
-                // An unnamed layer reads as its kind, as in the layer list.
-                let name = if node.name.is_empty() {
-                    node.kind.label().to_owned()
-                } else {
-                    node.name.clone()
-                };
-                Some(SelectionChip::Layer {
-                    layer: *layer,
-                    name,
-                    node_kind: node.kind,
-                })
-            }
-            layers => Some(SelectionChip::Layers {
-                layers: layers.to_vec(),
-            }),
-        }
-    }
 }
 
 impl Unsaved {
@@ -1270,7 +1098,7 @@ impl Discovery {
     }
 }
 
-/// Whether Claude Code is missing, with what to do, for the Threads empty
+/// Whether Claude Code is missing, with what to do, for the Agent tab's empty
 /// state. `None` while still looking or when it was found.
 pub fn claude_problem(cx: &App) -> Option<String> {
     match Discovery::result(cx) {

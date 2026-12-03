@@ -6,7 +6,9 @@
 //! glyphs stay crisp at 1x. The SVG documents are generated from the path data
 //! below and served from the binary by [`crate::assets::Assets`].
 
-use gpui::{App, IntoElement, RenderOnce, StyleRefinement, Styled, Svg, Window, svg};
+use gpui::{
+    App, IntoElement, RenderOnce, StyleRefinement, Styled, Svg, Transformation, Window, svg,
+};
 
 use crate::theme::metrics;
 
@@ -50,6 +52,8 @@ icons! {
         r#"<path d="M3.5 12.5L12.5 3.5"/>"#;
     Arrow => "arrow", "Arrow shapes.",
         r#"<path d="M3.5 12.5L12.5 3.5M7.25 3.5H12.5V8.75"/>"#;
+    ArrowRight => "arrow-right", "Toward something out of view (turned to point at it).",
+        r#"<path d="M2.75 8H13.25M9 3.75L13.25 8L9 12.25"/>"#;
     Polygon => "polygon", "Polygon shapes.",
         r#"<path d="M8 2.75L13.25 12.75H2.75Z"/>"#;
     Star => "star", "Star shapes.",
@@ -60,6 +64,10 @@ icons! {
         r#"<path d="M3 13L3.75 10.25L10.75 3.25L12.75 5.25L5.75 12.25ZM9.25 4.75L11.25 6.75"/>"#;
     Text => "text", "The text tool and text layers.",
         r#"<path d="M3.25 5V3.25H12.75V5M8 3.25V12.75M6 12.75H10"/>"#;
+    Pin => "pin", "A thread pinned to the canvas.",
+        r#"<path d="M5.75 2.75H10.25M6.25 2.75V7.25L4.25 9.75H11.75L9.75 7.25V2.75M8 9.75V13.25"/>"#;
+    Target => "target", "Tagging layers by clicking them.",
+        r#"<circle cx="8" cy="8" r="4.25"/><path d="M8 1.75V4.75M8 11.25V14.25M1.75 8H4.75M11.25 8H14.25"/>"#;
     Comment => "comment", "The comment tool and comments.",
         r#"<path d="M2.75 3.25H13.25V10.75H7.25L4.75 13V10.75H2.75Z"/>"#;
     Hand => "hand", "The hand tool.",
@@ -238,6 +246,16 @@ impl IntoElement for Icon {
 #[derive(IntoElement)]
 pub struct IconElement {
     svg: Svg,
+}
+
+impl IconElement {
+    /// Turns the glyph clockwise by `radians` about its center.
+    pub fn rotated(mut self, radians: f32) -> Self {
+        self.svg = self
+            .svg
+            .with_transformation(Transformation::rotate(gpui::radians(radians)));
+        self
+    }
 }
 
 impl Styled for IconElement {

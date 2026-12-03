@@ -30,9 +30,9 @@ Connect frames with interactions in the inspector, then press `⌥⌘↩` (View 
 
 ## The agent
 
-misketch uses the Claude Code you have installed, with your own login and settings. You talk to Claude in threads: start one in the Threads panel, from the command bar (`⌘K`, or `⌘↩` to continue the open thread), from a layer's context menu (*Ask Claude about this*, or a quick action such as renaming layers), or by writing `@Claude` in a comment, where Claude answers in the comment itself. Each thread has its own conversation and its own model and thinking level, and several threads can work at once, up to four; the others wait their turn.
+misketch uses the Claude Code you have installed, with your own login and settings. You talk to Claude in threads: start one in the right panel's Agent tab, from the command bar (`⌘K`, or `⌘↩` to continue the open thread), from a layer's context menu (*Ask Claude about this*, or a quick action such as renaming layers), or by pinning a comment on the canvas, which is a thread with Claude about that spot. Each thread has its own conversation and its own model and thinking level, and several threads can work at once, up to 100; the others wait their turn. Say which layers you mean with tags in the message: your selection is offered as tags, `@` finds a layer by name, and *Tag layers* turns clicks on the canvas into tags. Reference images go with a message too.
 
-misketch runs Claude Code in the project folder and gives it misketch's commands as an MCP server. Each tool call runs as Claude, on the canvas, so its cursor, selection and changes appear as it works (one Claude cursor and one top bar avatar per working thread), and its run lands in the history as one group you can revert. When Claude asks a question, the thread and the comment say `needs an answer` until you reply or dismiss it. Under Share, Claude has a role like anyone in the file: as a viewer or commenter it cannot change the design, and it stays one when the project is opened again.
+misketch runs Claude Code in the project folder and gives it misketch's commands as an MCP server. Each tool call runs as Claude, on the canvas, so its cursor, selection and changes appear as it works (one Claude cursor per working thread), and its run lands in the history as one group you can revert. You watch it build: a new tree of layers appears one layer at a time, its cursor travelling to each, starting while Claude is still writing it. Under each reply, a steps line names what it is doing and opens to every tool call it made. When Claude asks a question, the thread says `needs an answer` until you reply or dismiss it, in the Agent tab or at its pin.
 
 - Install Claude Code and sign in once in a terminal (`claude`). If misketch cannot find it, the thread says what to do.
 - Extra MCP servers go in the project's `.mcp.json` (Claude Code's own format), or under Window › MCP servers….
@@ -50,10 +50,10 @@ A project is a folder you choose. Nothing about it is stored anywhere else.
   fonts/               fonts that travel with the project
   exports/             default export destination
   .mcp.json            MCP servers for this project
-  .misketch/           local state: Claude's threads (agent/threads/) and role, saved versions (not for version control)
+  .misketch/           local state: Claude's threads (agent/threads/), saved versions (not for version control)
 ```
 
-Preferences, recent projects, the projects open when you quit (reopened as tabs at the next launch, unless you pass a folder) and window placement, including where you left the line above the Threads panel, live in `~/Library/Application Support/misketch`.
+Preferences, recent projects, the projects open when you quit (reopened as tabs at the next launch, unless you pass a folder) and window placement, including how wide you left the right panel, live in `~/Library/Application Support/misketch`.
 
 ## Updates and releases
 

@@ -1,10 +1,14 @@
-//! Text positions shared by the editable text components: grapheme and word
-//! boundaries, and the UTF-16 offsets platform input methods use. Offsets
+//! Text positions shared by the text components: grapheme and word
+//! boundaries, the UTF-16 offsets platform input methods use, and the
+//! rectangles behind a stretch of wrapped text. Offsets
 //! are UTF-8 byte offsets into the text unless named otherwise.
 
 use std::ops::Range;
 
+use gpui::{Bounds, Pixels, Point, point};
 use unicode_segmentation::UnicodeSegmentation;
+
+use crate::theme::metrics;
 
 /// The grapheme boundary before `offset`, or 0.
 pub fn previous_boundary(text: &str, offset: usize) -> usize {
@@ -80,4 +84,33 @@ pub fn range_to_utf16(text: &str, range: &Range<usize>) -> Range<usize> {
 /// A UTF-16 range as UTF-8.
 pub fn range_from_utf16(text: &str, range: &Range<usize>) -> Range<usize> {
     offset_from_utf16(text, range.start)..offset_from_utf16(text, range.end)
+}
+
+/// The rectangles covering text from `start` to `end` (the top-left corners
+/// of its first and last places), one per visual row, in a block reaching
+/// from `left` to `right`.
+pub(crate) fn span_rows(
+    start: Point<Pixels>,
+    end: Point<Pixels>,
+    line_height: Pixels,
+    left: Pixels,
+    right: Pixels,
+) -> Vec<Bounds<Pixels>> {
+    let row = |from: Pixels, to: Pixels, top: Pixels| {
+        Bounds::from_corners(
+            point(from, top),
+            point(to.max(from + metrics::CARET), top + line_height),
+        )
+    };
+    if start.y == end.y {
+        return vec![row(start.x, end.x, start.y)];
+    }
+    let mut rows = vec![row(start.x, right, start.y)];
+    let mut top = start.y + line_height;
+    while top < end.y {
+        rows.push(row(left, right, top));
+        top += line_height;
+    }
+    rows.push(row(left, end.x, end.y));
+    rows
 }

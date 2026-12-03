@@ -268,9 +268,10 @@ fn run_controls(
 fn flatten(editor: &Editor, expanded: &HashSet<RunId>) -> Vec<FlatEntry> {
     let history = editor.history();
     let actor = |id: ActorId| {
-        editor
-            .participant(id)
-            .map_or_else(|| Actor::human("Someone", 0), Actor::from_editor)
+        editor.participant(id).map_or_else(
+            || Actor::agent(misketch_editor::AGENT_NAME),
+            Actor::from_editor,
+        )
     };
     let run_header = |run: RunId| {
         let details = history.run(run)?;

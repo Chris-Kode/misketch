@@ -9,9 +9,12 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use misketch_agent::{Model, Thinking};
-use misketch_core::{NodeId, NodeKind};
+use misketch_core::NodeId;
 use misketch_editor::CommentId;
 use serde::{Deserialize, Serialize};
+
+use super::steps::RunLog;
+use super::tags::{self, LayerTag};
 
 /// Threads, inside the state folder.
 const THREADS: &str = "agent/threads";
@@ -33,13 +36,13 @@ pub struct ThreadId(pub u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Origin {
-    /// The Threads panel's composer.
+    /// The Agent tab's composer.
     ThreadPanel,
     /// The command bar's "Ask Claude".
     CommandBar,
-    /// An @Claude mention in this comment; the thread answers there.
+    /// A comment: the thread is pinned there.
     Comment {
-        /// The comment (its first message's id).
+        /// The comment.
         comment: CommentId,
     },
 }
@@ -68,44 +71,13 @@ pub enum Outcome {
     Question,
 }
 
-/// The selection a person's message carried (DESIGN.md §8, *Selection
-/// chip*): enough to draw the chip after a restart and to select the layers
-/// again.
+/// The selection a message of an earlier version carried beside its text.
+/// Read so that it can become a tag in the text.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub enum SelectionChip {
-    /// One layer: the chip shows its type icon and name.
-    Layer {
-        /// The layer.
-        layer: NodeId,
-        /// Its name when the message was sent.
-        name: String,
-        /// Its type, for the icon.
-        node_kind: NodeKind,
-    },
-    /// Several layers: the chip reads `N layers`.
-    Layers {
-        /// The layers, in selection order.
-        layers: Vec<NodeId>,
-    },
-}
-
-impl SelectionChip {
-    /// The layers the chip stands for.
-    pub fn layers(&self) -> Vec<NodeId> {
-        match self {
-            SelectionChip::Layer { layer, .. } => vec![*layer],
-            SelectionChip::Layers { layers } => layers.clone(),
-        }
-    }
-
-    /// The chip's words: the layer's name, or `N layers`.
-    pub fn label(&self) -> String {
-        match self {
-            SelectionChip::Layer { name, .. } => name.clone(),
-            SelectionChip::Layers { layers } => format!("{} layers", layers.len()),
-        }
-    }
+pub(super) enum OldSelection {
+    Layer { layer: NodeId, name: String },
+    Layers { layers: Vec<NodeId> },
 }
 
 /// A reference image a person's message carried, kept as a file so the
@@ -139,13 +111,11 @@ impl StoredImage {
     }
 }
 
-/// A message in a comment: the comment and the message (the comment itself
-/// or a reply) a person wrote there.
+/// The comment message an earlier version made a thread's message from.
+/// Read so that the comment's messages are not taken over twice.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CommentMessage {
-    /// The comment.
-    pub comment: CommentId,
-    /// The message within it.
+pub(super) struct OldCommentMessage {
+    /// The message within its comment.
     pub message: CommentId,
 }
 
@@ -161,13 +131,20 @@ pub struct Message {
     /// Whether the text reports a problem (not signed in, a failed run).
     #[serde(default)]
     pub problem: bool,
-    /// The comment message it came from, when a person wrote it in a
-    /// comment.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub comment: Option<CommentMessage>,
-    /// The selection a person's message carried.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub selection: Option<SelectionChip>,
+    /// Said at the thread's pin without being sent to Claude: what a comment
+    /// held before the thread, or an MCP client's reply there.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub noted: bool,
+    /// The comment message an earlier version made it from.
+    #[serde(default, rename = "comment", skip_serializing_if = "Option::is_none")]
+    pub(super) old_comment: Option<OldCommentMessage>,
+    /// The layer tags in the text, in text order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<LayerTag>,
+    /// The selection kept beside the text by an earlier version, until it
+    /// is made a tag on loading.
+    #[serde(default, rename = "selection", skip_serializing)]
+    pub(super) old_selection: Option<OldSelection>,
     /// The reference images a person's message carried.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<StoredImage>,
@@ -178,6 +155,9 @@ pub struct Message {
     /// How many history entries the run made.
     #[serde(default)]
     pub changes: usize,
+    /// What a reply's run did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log: Option<RunLog>,
     /// How a reply's run ended; `None` while it is being written, and for a
     /// person's messages.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -192,12 +172,48 @@ impl Message {
             text: text.into(),
             time: now_millis(),
             problem: false,
-            comment: None,
-            selection: None,
+            noted: false,
+            old_comment: None,
+            tags: Vec::new(),
+            old_selection: None,
             images: Vec::new(),
             run: None,
             changes: 0,
+            log: None,
             outcome: None,
+        }
+    }
+
+    /// Puts the selection an earlier version kept beside the text at its
+    /// start, as a tag.
+    fn tag_old_selection(&mut self) {
+        let Some(selection) = self.old_selection.take() else {
+            return;
+        };
+        let (words, layers) = match selection {
+            OldSelection::Layer { layer, name } => (tags::tag_words(&name), vec![layer]),
+            OldSelection::Layers { layers } => {
+                (tags::tag_words(&format!("{} layers", layers.len())), layers)
+            }
+        };
+        self.tags.insert(
+            0,
+            LayerTag {
+                start: 0,
+                end: words.len(),
+                layers,
+            },
+        );
+        self.text = format!("{words} {}", self.text);
+    }
+
+    /// Something said at a pin at `time` that was never sent to Claude.
+    pub fn noted(author: Author, text: impl Into<String>, time: u64) -> Self {
+        Self {
+            time,
+            noted: true,
+            outcome: (author == Author::Claude).then_some(Outcome::Done),
+            ..Self::new(author, text)
         }
     }
 
@@ -238,6 +254,10 @@ pub struct Record {
     /// When something last happened in it, in milliseconds since the Unix
     /// epoch.
     pub last_activity: u64,
+    /// What the Claude Code conversation has cost so far, in US dollars, to
+    /// tell each run's share; `None` when unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_cost: Option<f64>,
     /// MCP servers already reported as failing in this thread.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reported_servers: Vec<String>,
@@ -258,6 +278,7 @@ impl Record {
             messages: Vec::new(),
             created: now,
             last_activity: now,
+            claude_cost: None,
             reported_servers: Vec::new(),
         }
     }
@@ -328,6 +349,9 @@ pub fn load_all(state_folder: &Path, model: Model, thinking: Thinking) -> Vec<Re
         .map(|mut record| {
             for message in &mut record.messages {
                 message.images.retain(StoredImage::stays_in_folder);
+                message.tag_old_selection();
+                let text = &message.text;
+                message.tags.retain(|tag| text.get(tag.range()).is_some());
             }
             answer_cut_off_requests(&mut record.messages);
             record
@@ -411,16 +435,26 @@ fn image_prefix(thread: ThreadId) -> String {
 /// its run) a stopped reply that says so, and marks a reply cut off while
 /// being written as stopped.
 fn answer_cut_off_requests(messages: &mut Vec<Message>) {
-    messages.retain(|message| !message.text.trim().is_empty() || !message.images.is_empty());
+    messages.retain(|message| {
+        !message.text.trim().is_empty() || !message.images.is_empty() || message.log.is_some()
+    });
     let mut index = 0;
     while index < messages.len() {
         let message = &mut messages[index];
         if message.author == Author::Claude && message.outcome.is_none() {
             message.outcome = Some(Outcome::Stopped);
+            if message.text.trim().is_empty() {
+                message.text = STOPPED_BY_CLOSING.to_owned();
+            }
+            if let Some(log) = &mut message.log {
+                log.end_cut_off();
+            }
         }
         let unanswered = messages[index].author == Author::You
-            && messages
-                .get(index + 1)
+            && !messages[index].noted
+            && messages[index + 1..]
+                .iter()
+                .find(|next| !next.noted)
                 .is_none_or(|next| next.author == Author::You);
         if unanswered {
             let mut stopped = Message::new(Author::Claude, STOPPED_BY_CLOSING);
@@ -491,8 +525,7 @@ fn migrate_old_conversation(state_folder: &Path, model: Model, thinking: Thinkin
                 problem: old.problem,
                 changes: old.changes,
                 time: old.time,
-                comment: old.comment.map(|comment| CommentMessage {
-                    comment: CommentId(comment),
+                old_comment: old.comment.map(|comment| OldCommentMessage {
                     message: CommentId(comment),
                 }),
                 outcome: (old.author == Author::Claude).then_some(if old.problem {
@@ -519,13 +552,16 @@ const TITLE_CHARS: usize = crate::theme::metrics::THREAD_TITLE_MAX;
 /// at a word to at most 60 characters (a single longer word is cut where
 /// the limit falls).
 pub fn title_from(request: &str) -> String {
+    let request = tags::plain(request);
+    // One space between words: a tag brings its own beside the ones around
+    // it.
     let line = request
         .lines()
-        .map(str::trim)
+        .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
         .find(|line| !line.is_empty())
         .unwrap_or_default();
     if line.chars().count() <= TITLE_CHARS {
-        return line.to_owned();
+        return line;
     }
     let limit = line
         .char_indices()

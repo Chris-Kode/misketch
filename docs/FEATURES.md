@@ -26,7 +26,7 @@ Tier 3 followed and was checked the same way, including a prototype played in th
 | Import | `.fig`, Sketch, images, SVG, PDF | 2 | done for images and SVG (File > Import, drop, paste); `.fig` and Sketch are `out` (closed or large formats) |
 | Export | PNG, JPG, SVG, PDF, WebP; scales; suffixes; slices; export presets per layer | 2 | done |
 | Libraries across files | Publish and consume team libraries | 3 | done — link project folders (File › Libraries…), insert their components from Assets, review and accept updates |
-| Branching, teams, permissions, sharing links | Cloud collaboration | — | out — local single-user client; the share dialog lists the person and the agent with their roles |
+| Branching, teams, permissions, sharing links | Cloud collaboration | — | out — one person with their agent: no roles, sharing or other people |
 
 ## 2. Canvas and navigation
 
@@ -148,13 +148,13 @@ Figma's collaboration features, reinterpreted for one person and one or more age
 
 | Feature | Figma behavior | Tier | Status |
 |---|---|---|---|
-| Presence | Cursors, selections, avatars | 1 | done — the Actor component for the agent: one cursor and one top bar avatar per working thread, its tag saying what it is doing, fading in and out as runs start and end |
-| Comments | Pin comments on the canvas, threads, resolve, @mention | 2 | done — typing `@` lists who can be mentioned, Claude first; @mention Claude in a comment to ask for a change at that spot, and it answers in the comment, where its status, Stop or Dismiss and Open thread show while it works or waits for an answer |
-| Threads | — (Figma has none) | 1 | done — the Threads panel, under the inspector (drag the line between them to resize; where you leave it is kept across restarts): a list of threads, each its own conversation with its own model and thinking level; up to four work at once, each with its own Claude cursor; retry, dismiss a question, cancel a queued message, rename, delete |
+| Presence | Cursors, selections, avatars | 1 | done — the Actor component for the agent: one cursor per working thread, its tag saying what it is doing, fading in and out as runs start and end; layers it creates fade in, and a tree it builds lands layer by layer |
+| Comments | Pin comments on the canvas, threads, resolve, @mention | 2 | done — a comment is a thread with Claude pinned to a point or a layer: sending it starts the thread and Claude's final message is the reply; the popover shows the messages with the same composer as the Agent tab, *Open thread* and *Resolve*. No @mention: there is no one but Claude to name. `comment.*` commands let MCP clients pin, reply, list and resolve |
+| Threads | — (Figma has none) | 1 | done — the Agent tab of the right panel, beside Design and Prototype (drag the panel's edge to widen it; the width is kept across restarts): a list of threads, each its own conversation with its own model and thinking level; up to 100 work at once, each with its own Claude cursor; retry, dismiss a question, cancel a queued message, rename, delete; with a selection, the empty list offers the three quick actions; messages tag layers (your selection, `@` by name, or clicked on the canvas) and carry reference images; each reply has a steps line (the current tool call while it works, `N steps · M changes · 48s` after) that opens to every call with its state and duration, and what the run cost; replies show paragraphs, lists, bold and inline code |
 | Command bar | Quick actions (`cmd-/`, `cmd-K`) | 1 | done — runs any command; the last row asks Claude in a new thread, or with `cmd-enter` in the open one |
 | History per actor | Undo is per user | 1 | done — plus revert a whole agent run |
 | Follow | Observation mode | 2 | done |
-| Agent control | — | 1 | done — stop, revert run, follow, from the thread, the history and the comment; `esc` twice stops all runs; Claude's role (editor, commenter, viewer) is set under Share |
+| Agent control | — | 1 | done — stop, revert run, follow, from the thread, the history and the comment; *Show changes* selects what a run touched; *Jump to Claude* on the canvas edge goes to a working cursor out of view; with several threads at work each cursor tag names its thread; `esc` twice stops all runs |
 | External MCP servers | Plugins and widgets | 2 | done — local and remote MCP servers passed to Claude Code; plugins as such are `out` |
 | Figma AI features | First draft, rename layers, replace content, make image, remove background | 2 | covered by the agent using the command set, with quick actions (rename layers, tidy the layout, make it responsive) in a layer's context menu; image generation needs an MCP server that provides it |
 

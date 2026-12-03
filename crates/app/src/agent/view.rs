@@ -6,9 +6,9 @@
 use std::path::PathBuf;
 
 use misketch_agent::{Model, Thinking};
-use misketch_editor::{ActorId, CommentId, RunId};
+use misketch_editor::{CommentId, RunId};
 
-use super::{Author, Origin, SelectionChip, ThreadId};
+use super::{Author, ThreadId, steps, steps::StepsLine, tags::LayerTag};
 
 /// The model and thinking level a thread runs with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,7 +19,7 @@ pub struct Choice {
     pub thinking: Thinking,
 }
 
-/// What a working thread is doing, for its activity line: `editing · 4
+/// What a working thread is doing, for its status words: `editing · 4
 /// changes · 12s`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Progress {
@@ -33,13 +33,10 @@ pub struct Progress {
 }
 
 impl Progress {
-    /// The activity line, `<activity> · N changes · Ns` (`1m 12s` past a
-    /// minute). The UI truncates the activity first.
+    /// The words, `<activity> · N changes · Ns` (`1m 12s` past a minute).
+    /// The UI truncates the activity first.
     pub fn words(&self) -> String {
-        let time = match self.seconds {
-            seconds if seconds < 60 => format!("{seconds}s"),
-            seconds => format!("{}m {}s", seconds / 60, seconds % 60),
-        };
+        let time = steps::seconds(self.seconds);
         format!("{} · {} · {time}", self.activity, changes(self.changes))
     }
 }
@@ -72,8 +69,7 @@ impl ThreadStatus {
             ThreadStatus::Waiting => "waiting".to_owned(),
             ThreadStatus::NeedsAnswer => "needs an answer".to_owned(),
             ThreadStatus::Stopped => "stopped".to_owned(),
-            ThreadStatus::Resting { changes: 0 } => "no changes".to_owned(),
-            ThreadStatus::Resting { changes: count } => changes(*count),
+            ThreadStatus::Resting { changes: count } => changes_or_none(*count),
         }
     }
 
@@ -95,40 +91,26 @@ pub struct ThreadSummary {
     /// When something last happened in it, in milliseconds since the Unix
     /// epoch.
     pub last_activity: u64,
-    /// Where it was started.
-    pub origin: Origin,
+    /// The comment it is pinned to, while the pin is there.
+    pub pin: Option<CommentId>,
+    /// Whether the thread's actor is in the file, so Follow applies.
+    pub can_follow: bool,
 }
 
-impl ThreadSummary {
-    /// The row's status line: the status words, with `in a comment · `
-    /// before a resting status of a thread started in a comment.
-    pub fn status_line(&self) -> String {
-        let in_comment = matches!(self.origin, Origin::Comment { .. });
-        match &self.status {
-            ThreadStatus::Working(_) | ThreadStatus::Waiting => self.status.words(),
-            status if in_comment => format!("in a comment · {}", status.words()),
-            status => status.words(),
-        }
-    }
-}
-
-/// An open thread, as the Threads panel shows it.
+/// An open thread, as the Agent tab shows it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ThreadView {
     /// The thread.
     pub id: ThreadId,
     /// Its title.
     pub title: String,
-    /// Where it was started.
-    pub origin: Origin,
     /// Where it stands.
     pub status: ThreadStatus,
     /// The model and thinking level for its next message.
     pub choice: Choice,
-    /// The model line under the title: the model id Claude Code reported
-    /// for the last run (`claude-opus-4-5`), or the chosen alias (`opus`)
-    /// until it has reported.
-    pub model_name: String,
+    /// The model id Claude Code reported for the last run
+    /// (`claude-opus-4-5`), once it has.
+    pub reported_model: Option<String>,
     /// Messages, oldest first.
     pub messages: Vec<MessageView>,
     /// Messages waiting for the working run to end, in sending order, each
@@ -142,6 +124,17 @@ pub struct ThreadView {
     pub can_delete: bool,
 }
 
+impl ThreadView {
+    /// How far the thread reaches: its number of messages and the length of
+    /// the newest one. Views scroll to the newest when it changes.
+    pub fn extent(&self) -> (usize, usize) {
+        (
+            self.messages.len() + self.queued.len(),
+            self.messages.last().map_or(0, |message| message.text.len()),
+        )
+    }
+}
+
 /// One message of an open thread, with the controls that apply to it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MessageView {
@@ -153,18 +146,18 @@ pub struct MessageView {
     pub time: u64,
     /// Whether it reports a problem (warning icon, `--danger`).
     pub problem: bool,
-    /// The comment it came from (`· in a comment` links to the pin).
-    pub comment: Option<CommentId>,
-    /// The selection chip a person's message carried.
-    pub selection: Option<SelectionChip>,
+    /// The layer tags in the text.
+    pub tags: Vec<LayerTag>,
     /// The reference images a person's message carried.
     pub images: Vec<ImageView>,
-    /// The working reply's activity line; Follow and Stop go with it.
-    pub activity: Option<Progress>,
+    /// Whether it is the reply being written: Follow and Stop go with it.
+    pub working: bool,
+    /// A reply's steps line.
+    pub steps: Option<StepsLine>,
     /// A person's request waiting for a slot: the waiting note
     /// ([`super::WAITING_NOTE`]) and Stop go under it.
     pub waiting: bool,
-    /// A finished run's changes line.
+    /// What a finished run changed.
     pub changes: Option<Changes>,
     /// The reply asks a question: Dismiss applies.
     pub can_dismiss: bool,
@@ -180,7 +173,7 @@ pub struct MessageView {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct QueuedId(pub u64);
 
-/// A finished run's changes, for `N changes · view in history`.
+/// A finished run's changes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Changes {
     /// History entries the run made.
@@ -190,13 +183,6 @@ pub struct Changes {
     pub run: Option<RunId>,
     /// Whether the run is reverted.
     pub reverted: bool,
-}
-
-impl Changes {
-    /// `N changes`, singular for one.
-    pub fn words(&self) -> String {
-        changes(self.count)
-    }
 }
 
 /// A reference image on a sent message.
@@ -210,19 +196,16 @@ pub struct ImageView {
     pub size: Option<(u32, u32)>,
 }
 
-/// An agent actor in the file and the thread it works for, for the top
-/// bar's avatars (`Follow Claude: <thread title>`, or `Follow Claude`).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AgentActor {
-    /// The actor.
-    pub actor: ActorId,
-    /// Its thread and the thread's title; `None` for the actor an MCP
-    /// client works through, which no thread owns.
-    pub thread: Option<(ThreadId, String)>,
+/// `N changes`, or `no changes`.
+pub(super) fn changes_or_none(count: usize) -> String {
+    match count {
+        0 => "no changes".to_owned(),
+        count => changes(count),
+    }
 }
 
 /// `N changes`, singular for one.
-pub(super) fn changes(count: usize) -> String {
+fn changes(count: usize) -> String {
     match count {
         1 => "1 change".to_owned(),
         count => format!("{count} changes"),

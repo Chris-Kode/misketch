@@ -182,6 +182,7 @@ pub struct IconButton {
     in_toolbar: bool,
     disabled: bool,
     menu_open: bool,
+    primary: bool,
     on_click: Option<ClickHandler>,
 }
 
@@ -197,8 +198,16 @@ impl IconButton {
             in_toolbar: false,
             disabled: false,
             menu_open: false,
+            primary: false,
             on_click: None,
         }
+    }
+
+    /// The primary kind, filled with `--accent`, for the one action a box
+    /// is for (the composer's Send).
+    pub fn primary(mut self) -> Self {
+        self.primary = true;
+        self
     }
 
     /// Shows `keys` (neutral notation) in the tooltip.
@@ -257,6 +266,7 @@ impl RenderOnce for IconButton {
             (false, true) => colors.text,
             (false, false) => colors.text_2,
         };
+        let primary = self.primary;
         div()
             .id(self.id)
             .track_focus(&focus)
@@ -270,8 +280,15 @@ impl RenderOnce for IconButton {
             .border_color(gpui::transparent_black())
             .text_color(icon_color)
             .when(self.active, |this| this.bg(colors.surface_active))
+            .when(primary, |this| {
+                if self.disabled {
+                    this.bg(colors.surface_active)
+                } else {
+                    this.bg(colors.accent).text_color(colors.on_accent)
+                }
+            })
             .when(!self.disabled, |this| {
-                this.when(!self.active, |this| {
+                this.when(!self.active && !primary, |this| {
                     this.hover(|style| style.bg(colors.surface_hover).text_color(colors.text))
                 })
                 .active(|style| style.bg(colors.surface_active).text_color(colors.text))

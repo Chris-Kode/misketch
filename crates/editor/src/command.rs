@@ -2,7 +2,6 @@
 //! [`Context`] a command runs in.
 
 use std::borrow::Cow;
-use std::fmt;
 
 use misketch_core::{Change, Document, Edit, NodeId, NodeKind};
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
@@ -11,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::editor::State;
-use crate::{Actor, ActorId, Clipboard, Editor, History, HostAction, Role, RunId};
+use crate::{Actor, ActorId, Clipboard, Editor, History, HostAction, RunId};
 
 /// One action in the shared command set. The person (through menus,
 /// shortcuts, tools and the command bar) and the agent (through MCP tools)
@@ -103,7 +102,7 @@ pub enum Category {
     History,
     /// Zoom and viewport.
     View,
-    /// Cursors, status and roles.
+    /// Cursors and status.
     Presence,
     /// Reading the file without changing it.
     Read,
@@ -118,12 +117,11 @@ pub enum CommandKind {
     /// Reads the file and returns data; changes nothing.
     Query,
     /// Changes only the acting actor's own state: selection, page,
-    /// viewport, cursor, clipboard. Allowed for every role.
+    /// viewport, cursor, clipboard.
     View,
-    /// Changes the file and is recorded in history. Needs the editor role.
+    /// Changes the file and is recorded in history.
     Edit,
-    /// Adds or changes comments. Needs the commenter or editor role; not
-    /// recorded in history.
+    /// Adds or changes comments; not recorded in history.
     Comment,
     /// Asks the host application to do something.
     Host,
@@ -198,16 +196,6 @@ pub enum CommandError {
         /// What is wrong, from the parser.
         reason: String,
     },
-    /// The actor's role does not allow changing the file.
-    #[error(
-        "{name} is a {role} in this file and cannot change it. Ask an editor to make {name} an editor."
-    )]
-    NotAllowed {
-        /// The actor's name.
-        name: String,
-        /// The actor's role.
-        role: Role,
-    },
     /// The command could not do what was asked.
     #[error("{0}")]
     Failed(String),
@@ -217,16 +205,6 @@ impl CommandError {
     /// A failure with a message that says what happened and what to do.
     pub fn failed(message: impl Into<String>) -> Self {
         CommandError::Failed(message.into())
-    }
-}
-
-impl fmt::Display for Role {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Role::Viewer => "viewer",
-            Role::Commenter => "commenter",
-            Role::Editor => "editor",
-        })
     }
 }
 
@@ -325,23 +303,6 @@ impl<'a> Context<'a> {
 
     pub(crate) fn actors(&self) -> impl Iterator<Item = &Actor> {
         self.state.actors.values()
-    }
-
-    pub(crate) fn actors_mut(&mut self) -> impl Iterator<Item = &mut Actor> {
-        self.state.actors.values_mut()
-    }
-
-    /// Sets the role of every agent actor, present and future, and
-    /// announces it as a change of the acting actor, so views that show the
-    /// agents' role refresh even when no agent is in the file.
-    pub(crate) fn set_agent_role(&mut self, role: Role) {
-        self.state.agent_role = role;
-        self.state.events.push(crate::Event::Actor(self.actor));
-        for actor in self.state.actors.values_mut() {
-            if actor.kind == crate::ActorKind::Agent {
-                actor.role = role;
-            }
-        }
     }
 
     pub(crate) fn history(&self) -> &History {
@@ -495,13 +456,13 @@ impl<'a> Context<'a> {
             .insert(self.actor, (originals, copies));
     }
 
-    /// The file's comments.
     /// The project folder linked libraries' relative paths resolve
     /// against, if the editor knows it.
     pub(crate) fn project_folder(&self) -> Option<&std::path::Path> {
         self.state.project_folder.as_deref()
     }
 
+    /// The file's comments.
     pub(crate) fn comments(&self) -> &crate::Comments {
         &self.state.comments
     }
@@ -517,50 +478,24 @@ impl<'a> Context<'a> {
     }
 
     /// Changes the comments with `change` and announces it. `change`
-    /// receives the comments, the acting actor (the author of any new
-    /// message) and the names a message can mention.
+    /// receives the comments and the acting actor, the author of any new
+    /// message.
     pub(crate) fn change_comments<R>(
         &mut self,
-        change: impl FnOnce(&mut crate::Comments, &Actor, &[String]) -> R,
+        change: impl FnOnce(&mut crate::Comments, &Actor) -> R,
     ) -> R {
         let author = self.actor().clone();
-        let names = crate::comments::mentionable_names(self.actors());
-        let result = change(&mut self.state.comments, &author, &names);
+        let result = change(&mut self.state.comments, &author);
         self.state.events.push(crate::Event::Comments);
         result
     }
 
-    /// Announces the mentions in `message` of `comment`: a
-    /// [`crate::Mention::Person`] for each person in the file it names, and
-    /// one [`crate::Mention::Agent`] when a person names the agent, whether
-    /// or not an agent is in the file. An agent naming the agent mentions
-    /// no one.
-    pub(crate) fn announce_mentions(
-        &mut self,
-        comment: crate::CommentId,
-        message: &crate::Message,
-    ) {
-        let mut mentioned: Vec<crate::Mention> = self
-            .actors()
-            .filter(|actor| {
-                actor.kind == crate::ActorKind::Human && message.mentions.contains(&actor.name)
-            })
-            .map(|actor| crate::Mention::Person(actor.id))
-            .collect();
-        let names_agent = message
-            .mentions
-            .iter()
-            .any(|name| name == crate::AGENT_NAME);
-        if names_agent && message.author_kind == crate::ActorKind::Human {
-            mentioned.push(crate::Mention::Agent);
-        }
-        for mention in mentioned {
-            self.state.events.push(crate::Event::Mentioned {
-                mention,
-                comment,
-                message: message.id,
-            });
-        }
+    /// Tells the host about `message`, a reply to the pin `comment` that one
+    /// of its threads keeps.
+    pub(crate) fn hand_to_host(&mut self, comment: crate::CommentId, message: crate::Message) {
+        self.state
+            .events
+            .push(crate::Event::CommentReply { comment, message });
     }
 
     pub(crate) fn clipboard(&self) -> Option<&Clipboard> {

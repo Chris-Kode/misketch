@@ -1,9 +1,11 @@
-//! What a tool call does, in the activity words of DESIGN.md §7.3, for the
-//! agent's name tag and its thread: `reading Header`, `creating 12 layers`,
-//! `styling Card`, `editing`, `working`.
+//! What a tool call does, in words: the activity words of DESIGN.md §7.3
+//! for the agent's name tag and its thread (`reading Header`, `creating 12
+//! layers`, `working`), and the label of each step of a run (§8, *Steps
+//! line*), which names the tools those words leave out.
 
 use misketch_core::NodeId;
 use misketch_editor::{CommandInfo, CommandKind, Editor};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::{DESCRIBE_COMMANDS, RUN_COMMANDS};
@@ -146,6 +148,94 @@ pub fn describe_tool_call(editor: &Editor, name: &str, input: &Value) -> String 
 }
 
 const WORKING: &str = "working";
+
+/// The words while Claude writes a new tree of `layers` layers.
+pub(super) fn describe_draft(layers: usize) -> String {
+    match layers {
+        1 => "drafting 1 layer".to_owned(),
+        layers => format!("drafting {layers} layers"),
+    }
+}
+
+/// Most characters of a step label's argument.
+const ARGUMENT_CHARS: usize = 60;
+
+/// Where a tool comes from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolSource {
+    /// misketch's own commands.
+    Misketch,
+    /// Another MCP server, by name.
+    Server(String),
+    /// A tool of Claude Code's own: files, the web, the shell.
+    ClaudeCode,
+}
+
+/// Where a tool call's tool comes from, and the call's label as a step of a
+/// run: the activity words for misketch's tools ([`describe_tool_call`]),
+/// `<server> · <tool>` for another MCP server's, and for Claude Code's own
+/// the tool's name and main argument (`WebSearch "grid systems"`, `Read
+/// tokens.json`). `name` and `input` are as [`crate::Event::ToolStarted`]
+/// reports them.
+pub fn describe_step(editor: &Editor, name: &str, input: &Value) -> (ToolSource, String) {
+    match name
+        .strip_prefix("mcp__")
+        .and_then(|rest| rest.split_once("__"))
+    {
+        Some((MISKETCH_SERVER, _)) => (
+            ToolSource::Misketch,
+            describe_tool_call(editor, name, input),
+        ),
+        Some((server, tool)) => (
+            ToolSource::Server(server.to_owned()),
+            format!("{server} · {tool}"),
+        ),
+        None => {
+            let label = match main_argument(name, input) {
+                Some(argument) => format!("{name} {argument}"),
+                None => name.to_owned(),
+            };
+            (ToolSource::ClaudeCode, label)
+        }
+    }
+}
+
+/// The argument that says what a call of Claude Code's tool `name` is about,
+/// as its label shows it.
+fn main_argument(name: &str, input: &Value) -> Option<String> {
+    let text = |field: &str| {
+        input
+            .get(field)
+            .and_then(Value::as_str)
+            .and_then(|value| value.lines().next())
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    };
+    let quoted = |value: &str| format!("\"{}\"", cut(value));
+    let file = |value: &str| {
+        let name = std::path::Path::new(value).file_name();
+        cut(&name.map_or_else(|| value.into(), |name| name.to_string_lossy()))
+    };
+    match name {
+        "WebSearch" => text("query").map(quoted),
+        "Grep" | "Glob" => text("pattern").map(quoted),
+        "Read" | "Write" | "Edit" => text("file_path").map(file),
+        "NotebookEdit" => text("notebook_path").map(file),
+        "WebFetch" => text("url").map(cut),
+        "Bash" => text("command").map(cut),
+        "Task" | "Agent" => text("description").map(cut),
+        "Skill" => text("skill").map(cut),
+        _ => None,
+    }
+}
+
+fn cut(argument: &str) -> String {
+    match argument.char_indices().nth(ARGUMENT_CHARS) {
+        Some((end, _)) => format!("{}…", &argument[..end]),
+        None => argument.to_owned(),
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Verb {

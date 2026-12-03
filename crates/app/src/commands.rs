@@ -88,7 +88,6 @@ const SHELL: &[(&str, &str, &str, Option<&str>)] = &[
         NO_ARGUMENTS,
         Some("shift-f6"),
     ),
-    ("view.share", "Share…", NO_ARGUMENTS, None),
     ("file.import", "Import…", NO_ARGUMENTS, None),
     ("library.manage", "Libraries…", NO_ARGUMENTS, None),
     ("version.save_named", "Save version…", NO_ARGUMENTS, None),
@@ -100,9 +99,9 @@ const SHELL: &[(&str, &str, &str, Option<&str>)] = &[
         NO_ARGUMENTS,
         Some("cmd-alt-enter"),
     ),
-    ("comments.list", "Show comments", NO_ARGUMENTS, None),
     ("panels.layers", "Show layers", NO_ARGUMENTS, Some("alt-1")),
     ("panels.assets", "Show assets", NO_ARGUMENTS, Some("alt-2")),
+    ("panels.agent", "Show Agent", NO_ARGUMENTS, None),
     ("thread.new", "New thread", NO_ARGUMENTS, Some("cmd-alt-n")),
     (
         "thread.next",
@@ -181,6 +180,15 @@ const SHELL: &[(&str, &str, &str, Option<&str>)] = &[
 /// `agent.stop`'s shortcut: shown beside the command, but not bound,
 /// because the agent watches for it.
 const DOUBLE_ESCAPE: &str = "escape escape";
+
+/// The quick actions about a selection (*Ask Claude to …*): each one's name
+/// and its arguments for `thread.quick_action`, as JSON.
+pub fn quick_actions() -> impl Iterator<Item = (&'static str, &'static str)> {
+    SHELL
+        .iter()
+        .filter(|(id, ..)| *id == "thread.quick_action")
+        .map(|(_, label, arguments, _)| (*label, *arguments))
+}
 
 /// Shell commands that act on the selection, disabled without one.
 const NEED_SELECTION: &[&str] = &["thread.ask_about_selection", "thread.quick_action"];

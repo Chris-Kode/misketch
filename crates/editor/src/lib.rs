@@ -36,10 +36,7 @@ mod registry;
 pub mod snap;
 pub mod text_index;
 
-pub use actor::{
-    AGENT_NAME, Actor, ActorId, ActorKind, Editing, PresenceColor, Role, Status, ViewOptions,
-    Viewport,
-};
+pub use actor::{AGENT_NAME, Actor, ActorId, ActorKind, Editing, Status, ViewOptions, Viewport};
 pub use build::{Created, LayerKind, LayerSpec};
 pub use clipboard::{Clipboard, CopiedLayer};
 pub use command::{
@@ -47,7 +44,7 @@ pub use command::{
 };
 pub use comments::{Comment, CommentAnchor, CommentId, Comments, Message};
 pub use editor::Editor;
-pub use event::{Event, ExportFile, HostAction, Mention, Theme};
+pub use event::{Event, ExportFile, HostAction, Theme};
 pub use history::{Entry, EntryId, History, Run, RunId, RunOutcome};
 pub use player::{OpenOverlay, Player, PlayerError, RunningTransition};
 pub use properties::{

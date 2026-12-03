@@ -1,12 +1,15 @@
-//! Comments pinned to the canvas: threads of messages from people and agents,
-//! with @mentions. Comments are not part of the document's history; the
-//! project keeps them in `comments.json`.
+//! Comments pinned to the canvas. A comment is a pin on a point or a layer.
+//! What is said there is kept on the pin until a host hands it to a
+//! conversation of its own (a thread with Claude); from then on the host
+//! keeps the messages and gives the editor a copy to show and list.
+//! Comments are not part of the document's history; the project keeps them
+//! in `comments.json`.
 
 use misketch_core::NodeId;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{AGENT_NAME, Actor, ActorKind};
+use crate::{Actor, ActorKind};
 
 /// Identifies a comment or reply within a file. Ids are never reused.
 #[derive(
@@ -39,49 +42,82 @@ pub enum CommentAnchor {
     },
 }
 
-/// One message: a comment's first message or a reply.
+/// One thing said at a pin.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Message {
-    /// The message's id.
-    pub id: CommentId,
+    /// Its id; `None` for a copy of a message the host keeps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<CommentId>,
     /// The author's name when they wrote it.
     pub author: String,
     /// Whether the author is a person or an agent.
     pub author_kind: ActorKind,
     /// The text.
     pub body: String,
-    /// The names of actors mentioned with `@Name`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub mentions: Vec<String>,
     /// When it was written, in milliseconds since the Unix epoch.
     pub time: u64,
 }
 
-/// A comment thread pinned to the canvas.
+/// A comment pinned to the canvas.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(from = "StoredComment")]
 pub struct Comment {
+    /// The comment's id.
+    pub id: CommentId,
     /// Where it is pinned.
     pub anchor: CommentAnchor,
-    /// The first message; its id is the comment's id.
-    pub message: Message,
-    /// Replies, oldest first.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub replies: Vec<Message>,
-    /// Whether the thread is resolved (hidden by default).
-    #[serde(default)]
+    /// The host's thread that keeps what is said here, if one does.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thread: Option<u64>,
+    /// Whether it is resolved (hidden by default).
     pub resolved: bool,
+    /// What was said, oldest first. With a [`Comment::thread`] this is the
+    /// host's copy, which is not stored.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub messages: Vec<Message>,
 }
 
-impl Comment {
-    /// The comment's id.
-    pub fn id(&self) -> CommentId {
-        self.message.id
+/// A comment as `comments.json` holds it, including the shape of earlier
+/// versions: a first `message` and its `replies`.
+#[derive(Deserialize)]
+struct StoredComment {
+    id: Option<CommentId>,
+    anchor: CommentAnchor,
+    thread: Option<u64>,
+    #[serde(default)]
+    resolved: bool,
+    #[serde(default)]
+    messages: Vec<Message>,
+    message: Option<Message>,
+    #[serde(default)]
+    replies: Vec<Message>,
+}
+
+impl From<StoredComment> for Comment {
+    fn from(stored: StoredComment) -> Self {
+        let id = stored
+            .id
+            .or(stored.message.as_ref().and_then(|message| message.id))
+            .unwrap_or(CommentId(0));
+        let messages = stored
+            .message
+            .into_iter()
+            .chain(stored.replies)
+            .chain(stored.messages)
+            .collect();
+        Self {
+            id,
+            anchor: stored.anchor,
+            thread: stored.thread,
+            resolved: stored.resolved,
+            messages,
+        }
     }
 }
 
-/// Every comment of a file. Serialize it to store it with the project
-/// (`misketch_core::Project::save_comments`) and give it back to
-/// [`crate::Editor::with_comments`] when the project opens.
+/// Every comment of a file. Store it with the project
+/// (`misketch_core::Project::save_comments`, from [`Comments::stored`]) and
+/// give it back to [`crate::Editor::with_comments`] when the project opens.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Comments {
     comments: Vec<Comment>,
@@ -96,70 +132,56 @@ impl Comments {
 
     /// The comment with this id.
     pub fn get(&self, id: CommentId) -> Option<&Comment> {
-        self.comments.iter().find(|comment| comment.id() == id)
+        self.comments.iter().find(|comment| comment.id == id)
+    }
+
+    /// The comments as they are to be stored: without the copies of what a
+    /// thread keeps.
+    pub fn stored(&self) -> Self {
+        let mut stored = self.clone();
+        for comment in &mut stored.comments {
+            if comment.thread.is_some() {
+                comment.messages.clear();
+            }
+        }
+        stored
     }
 
     pub(crate) fn get_mut(&mut self, id: CommentId) -> Option<&mut Comment> {
-        self.comments.iter_mut().find(|comment| comment.id() == id)
+        self.comments.iter_mut().find(|comment| comment.id == id)
     }
 
-    /// A new message by `author`, with its mentions of `names` found.
-    pub(crate) fn message(&mut self, author: &Actor, body: String, names: &[String]) -> Message {
-        let id = CommentId(self.next_id);
-        self.next_id += 1;
+    /// A new message by `author`.
+    pub(crate) fn message(&mut self, author: &Actor, body: String) -> Message {
         Message {
-            id,
+            id: Some(self.take_id()),
             author: author.name.clone(),
             author_kind: author.kind,
-            mentions: mentions(&body, names),
             body,
             time: crate::history::now(),
         }
     }
 
-    pub(crate) fn push(&mut self, comment: Comment) {
-        self.comments.push(comment);
+    /// Pins a comment saying `message` and returns its id.
+    pub(crate) fn pin(&mut self, anchor: CommentAnchor, message: Message) -> CommentId {
+        let id = message.id.unwrap_or_else(|| self.take_id());
+        self.comments.push(Comment {
+            id,
+            anchor,
+            thread: None,
+            resolved: false,
+            messages: vec![message],
+        });
+        id
     }
 
     pub(crate) fn remove(&mut self, id: CommentId) {
-        self.comments.retain(|comment| comment.id() != id);
+        self.comments.retain(|comment| comment.id != id);
     }
-}
 
-/// Every name `@Name` can mention among `actors`: each person once, in the
-/// order given, then the agent's name, which is mentionable whether or not
-/// an agent is in the file.
-pub(crate) fn mentionable_names<'a>(actors: impl IntoIterator<Item = &'a Actor>) -> Vec<String> {
-    let mut names: Vec<String> = Vec::new();
-    let people = actors
-        .into_iter()
-        .filter(|actor| actor.kind == ActorKind::Human);
-    for name in people
-        .map(|actor| actor.name.clone())
-        .chain([AGENT_NAME.to_owned()])
-    {
-        if !names.contains(&name) {
-            names.push(name);
-        }
+    fn take_id(&mut self) -> CommentId {
+        let id = CommentId(self.next_id);
+        self.next_id += 1;
+        id
     }
-    names
-}
-
-/// The `names` that `body` mentions as `@Name` (any case; names with spaces
-/// match too), each once.
-fn mentions(body: &str, names: &[String]) -> Vec<String> {
-    let lower = body.to_lowercase();
-    names
-        .iter()
-        .filter(|name| {
-            let mention = format!("@{}", name.to_lowercase());
-            lower.match_indices(&mention).any(|(at, _)| {
-                lower[at + mention.len()..]
-                    .chars()
-                    .next()
-                    .is_none_or(|next| !next.is_alphanumeric())
-            })
-        })
-        .cloned()
-        .collect()
 }

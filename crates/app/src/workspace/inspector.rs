@@ -1,7 +1,7 @@
-//! The Inspector panel (DESIGN.md §6): the properties of your selection as a
-//! column of sections, or the page's properties when nothing is selected.
-//! Its title row switches between two modes: *Design* (how layers look) and
-//! *Prototype* (what they do when the prototype is played).
+//! The Inspector (DESIGN.md §6): the properties of your selection as a
+//! column of sections, or the page's properties when nothing is selected, in
+//! two modes: *Design* (how layers look) and *Prototype* (what they do when
+//! the prototype is played). The right panel names them in its title row.
 //!
 //! The panel only orders sections and keeps them current: on any change to
 //! the file, your selection or another actor's activity it takes one
@@ -19,7 +19,7 @@ use misketch_editor::commands::SelectionSet;
 
 use super::canvas::TextSelection;
 use crate::{
-    components::{EmptyState, PanelSection, ScrollArea},
+    components::{EmptyState, ScrollArea},
     inspector::{
         Edits, Holders, Inspection, LinkedAssets, SectionSlot, Selection, TextRange, sections,
         variables_dialog::{CloseVariables, VariablesDialog},
@@ -155,6 +155,11 @@ impl InspectorPanel {
         cx: &mut Context<Self>,
     ) {
         self.edits.finish_color_pick(color, cx);
+    }
+
+    /// The mode whose sections show.
+    pub fn mode(&self) -> InspectorMode {
+        self.mode
     }
 
     /// Shows `mode`'s sections and tells the owner.
@@ -314,29 +319,12 @@ impl Render for InspectorPanel {
             InspectorMode::Prototype => &self.prototype,
         };
         let views = sections.iter().filter_map(SectionSlot::view);
-        let panel = cx.entity();
-        let modes = PanelSection::new("Design")
-            .modes(
-                &["Design", "Prototype"],
-                usize::from(self.mode == InspectorMode::Prototype),
-                move |index, window, cx| {
-                    let mode = if index == 1 {
-                        InspectorMode::Prototype
-                    } else {
-                        InspectorMode::Design
-                    };
-                    panel.update(cx, |panel, cx| panel.set_mode(mode, window, cx));
-                },
-            )
-            .first()
-            .flush();
         div()
             .id("inspector")
             .track_focus(&self.focus_handle)
             .size_full()
             .flex()
             .flex_col()
-            .child(modes)
             .child(
                 div()
                     .flex_1()

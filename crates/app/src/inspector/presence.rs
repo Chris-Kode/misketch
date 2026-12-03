@@ -4,10 +4,10 @@
 //! release them. The editor reports what each actor is in the middle of
 //! changing (`Actor::editing`: layers and node field names).
 
-use misketch_editor::{ActorKind, Editor, PresenceColor};
+use misketch_editor::Editor;
 
 use super::selection::Selection;
-use crate::{actor::Actor, theme};
+use crate::actor::Actor;
 
 /// Who holds which node fields of the selection.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -30,7 +30,7 @@ impl Holders {
             {
                 continue;
             }
-            let shown = interface_actor(actor);
+            let shown = Actor::from_editor(actor);
             for property in &editing.properties {
                 if !held.iter().any(|(field, _)| field == property) {
                     held.push((property.clone(), shown.clone()));
@@ -46,18 +46,5 @@ impl Holders {
             .iter()
             .find(|(field, _)| fields.contains(&field.as_str()))
             .map(|(_, actor)| actor.clone())
-    }
-}
-
-/// The interface's drawing of an editor actor.
-pub fn interface_actor(actor: &misketch_editor::Actor) -> Actor {
-    match (actor.kind, actor.color) {
-        (ActorKind::Agent, _) | (_, PresenceColor::Agent) => Actor::agent(actor.name.clone()),
-        (ActorKind::Human, PresenceColor::Human(slot)) => Actor {
-            name: actor.name.clone().into(),
-            kind: crate::actor::ActorKind::Human,
-            // The editor counts presence slots from 1, the theme from 0.
-            color: theme::PresenceColor::Human(usize::from(slot.saturating_sub(1))),
-        },
     }
 }

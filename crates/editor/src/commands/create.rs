@@ -4,11 +4,12 @@
 use misketch_core::NodeId;
 use schemars::JsonSchema;
 use serde::Deserialize;
+use serde_json::Value;
 
 use super::shared::{CreatedLayer, create_layers};
 use crate::build::{Created, LayerKind, LayerSpec};
 use crate::properties::{CornerRadius, PaintInput, Properties};
-use crate::registry::Registry;
+use crate::registry::{self, Registry};
 use crate::{Category, Command, CommandError, CommandKind, Context};
 use misketch_core::Color;
 
@@ -91,20 +92,52 @@ pub struct LayerCreate {
     pub index: Option<usize>,
 }
 
-impl Command for LayerCreate {
-    type Output = Created;
-    const ID: &'static str = "layer.create";
-    const LABEL: &'static str = "Create layers";
-    const DESCRIPTION: &'static str = "Creates a whole tree of layers (for example a full screen) in one call: each layer has a kind, any properties and nested children. Returns the top-level ids and a map from each layer's key (or unique name) to its id. Prefer this over many single create calls.";
-    const CATEGORY: Category = Category::Create;
-    const KIND: CommandKind = CommandKind::Edit;
+impl LayerCreate {
+    /// `arguments` as the command reads them, once the whole tree is known to
+    /// build: it fails as running them would for arguments or a spec that
+    /// cannot be built, without touching a document. For a host that builds
+    /// the tree a layer at a time and must refuse it as a whole.
+    ///
+    /// # Errors
+    ///
+    /// As running the command, except for what depends on the document (a
+    /// parent that is not there).
+    pub fn checked(arguments: Value) -> Result<Value, CommandError> {
+        let invalid = |reason: String| CommandError::InvalidArguments {
+            command: Self::ID,
+            reason,
+        };
+        let command = registry::find(Self::ID)
+            .ok_or_else(|| CommandError::UnknownCommand(Self::ID.to_owned()))?;
+        let arguments = registry::check_arguments(command, arguments)?;
+        let tree = Self::deserialize(&arguments).map_err(|error| invalid(error.to_string()))?;
+        tree.check()?;
+        Ok(arguments)
+    }
 
-    fn run(self, context: &mut Context) -> Result<Created, CommandError> {
+    fn check(&self) -> Result<(), CommandError> {
         if self.layers.is_empty() {
             return Err(CommandError::failed(
                 "`layers` is empty. Describe at least one layer to create.",
             ));
         }
+        for (index, spec) in self.layers.iter().enumerate() {
+            spec.validate(&format!("layers[{index}]"))?;
+        }
+        Ok(())
+    }
+}
+
+impl Command for LayerCreate {
+    type Output = Created;
+    const ID: &'static str = "layer.create";
+    const LABEL: &'static str = "Create layers";
+    const DESCRIPTION: &'static str = "Creates a whole tree of layers (for example a section of a screen) in one call: each layer has a kind, any properties and nested children. Returns the top-level ids and a map from each layer's key (or unique name) to its id. Prefer this over many single create calls.";
+    const CATEGORY: Category = Category::Create;
+    const KIND: CommandKind = CommandKind::Edit;
+
+    fn run(self, context: &mut Context) -> Result<Created, CommandError> {
+        self.check()?;
         create_layers(context, self.parent, self.index, &self.layers)
     }
 }

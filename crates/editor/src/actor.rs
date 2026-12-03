@@ -7,9 +7,8 @@ use misketch_core::NodeId;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// The name every agent actor joins the file with, and the name `@Name`
-/// mentions of the agent use (DESIGN.md §10). Several agent actors may be in
-/// the file at once, all under this name.
+/// The name every agent actor joins the file with (DESIGN.md §10). Several
+/// agent actors may be in the file at once, all under this name.
 pub const AGENT_NAME: &str = "Claude";
 
 /// Identifies an actor within one [`crate::Editor`]. Ids are never reused.
@@ -34,40 +33,6 @@ pub enum ActorKind {
     Human,
     /// An agent such as Claude.
     Agent,
-}
-
-/// What an actor may do in the file, as in the share dialog.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum Role {
-    /// Can look, select and navigate, but not change the file.
-    Viewer,
-    /// Can comment, but not change the file.
-    Commenter,
-    /// Can change the file.
-    Editor,
-}
-
-impl Role {
-    /// Whether this role may run commands that change the file.
-    pub fn can_edit(self) -> bool {
-        self == Role::Editor
-    }
-
-    /// Whether this role may add and change comments.
-    pub fn can_comment(self) -> bool {
-        self != Role::Viewer
-    }
-}
-
-/// The presence color an actor is drawn with (DESIGN.md §3.3).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "type", content = "slot", rename_all = "snake_case")]
-pub enum PresenceColor {
-    /// `--presence-agent`, shared by every agent.
-    Agent,
-    /// `--presence-N` for N from 1 to 6, given to humans in join order.
-    Human(u8),
 }
 
 /// The visible part of a page for one actor.
@@ -157,8 +122,6 @@ pub enum Status {
     },
     /// Changing the file: `editing`.
     Editing,
-    /// Typing text: `typing`.
-    Typing,
     /// Waiting on a person: `needs an answer`.
     NeedsAnswer,
     /// A run finished: `done · N changes`.
@@ -180,10 +143,6 @@ pub struct Actor {
     pub kind: ActorKind,
     /// The name on the actor's tag, such as `You` or `Claude`.
     pub name: String,
-    /// The color of the actor's cursor, tag and selection.
-    pub color: PresenceColor,
-    /// What the actor may do.
-    pub role: Role,
     /// The page the actor is looking at.
     pub page: NodeId,
     /// The selected layers, all on `page`, in the order they were selected.

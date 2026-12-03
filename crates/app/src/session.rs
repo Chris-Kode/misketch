@@ -11,9 +11,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::Duration;
 
-use gpui::{App, AppContext, Context, Entity, EventEmitter, Subscription, Task};
+use gpui::{App, AppContext, Context, Entity, EntityId, EventEmitter, Subscription, Task};
 use misketch_core::{Document, NodeId, Project, ProjectError, text};
-use misketch_editor::{ActorId, Command, CommandError, CommentId, Editor, Event, HostAction, Role};
+use misketch_editor::{ActorId, Command, CommandError, CommentId, Editor, Event, HostAction};
 use misketch_render::{Canvas, Frame, Renderer, Viewport};
 use serde_json::Value;
 
@@ -27,6 +27,8 @@ const SAVE_DELAY: Duration = Duration::from_millis(400);
 pub enum SessionEvent {
     /// Layers changed: the layer list, the inspector and overlays are stale.
     Document,
+    /// Layers an agent just created: the canvas fades them in.
+    Arrived(Vec<NodeId>),
     /// An actor's selection changed.
     Selection(ActorId),
     /// An actor joined, left, moved its cursor or viewport, changed page, or
@@ -43,20 +45,25 @@ pub enum SessionEvent {
     /// The person's gesture (a drag or a scrub) ended or was cancelled;
     /// views that did less work during it catch up.
     GestureEnded,
-    /// The layer under the pointer in the layer list or on the canvas
-    /// changed; see [`Session::hovered_layer`].
+    /// The layer under the pointer in the layer list or on the canvas (or
+    /// the layers a hovered tag names) changed; see
+    /// [`Session::hovered_layers`].
     Hovered,
-    /// A comment was added, answered, resolved, reopened, edited or deleted.
+    /// Pick mode began or ended; see [`Session::picking_for`].
+    PickMode,
+    /// In pick mode, this layer was clicked on the canvas or in the layer
+    /// list.
+    Picked(NodeId),
+    /// A comment was added, answered, resolved, reopened, edited, deleted
+    /// or handed to a thread.
     Comments,
-    /// Someone was @mentioned in a comment or reply; see
-    /// [`misketch_editor::Event::Mentioned`].
-    Mentioned {
-        /// Who was mentioned.
-        mention: misketch_editor::Mention,
-        /// The comment thread.
+    /// A reply was made to a comment a thread keeps; see
+    /// [`misketch_editor::Event::CommentReply`].
+    CommentReply {
+        /// The comment.
         comment: CommentId,
-        /// The message that mentions them (the comment or a reply).
-        message: CommentId,
+        /// What was said.
+        message: misketch_editor::Message,
     },
 }
 
@@ -73,9 +80,9 @@ pub struct Session {
     pending_save: Option<Task<()>>,
     comments_unsaved: bool,
     save_error: Option<String>,
-    hovered: Option<NodeId>,
-    /// Claude's role as last kept in the state folder.
-    agent_role: AgentRole,
+    hovered: Vec<NodeId>,
+    /// Who pick mode is on for.
+    picking: Option<EntityId>,
     /// Whether the person at this computer has a gesture open.
     in_gesture: bool,
     _background: Vec<Task<()>>,
@@ -106,10 +113,8 @@ impl Session {
             .ok()
             .and_then(|stored| serde_json::from_value(stored).ok())
             .unwrap_or_default();
-        let agent_role = AgentRole::load(&project.state_folder());
         let editor = Editor::new(project.document().clone(), project.assets().clone())
             .with_comments(comments)
-            .with_agent_role(agent_role.0)
             .with_versions(project.versions())
             .with_project_folder(project.folder());
         let renderer = Renderer::new(project.assets().clone());
@@ -164,8 +169,8 @@ impl Session {
             in_gesture: false,
             comments_unsaved: false,
             save_error: None,
-            hovered: None,
-            agent_role,
+            hovered: Vec::new(),
+            picking: None,
             _background: vec![repaint, remote_calls],
             _on_quit: on_quit,
         }
@@ -212,19 +217,78 @@ impl Session {
         project.assets().insert_file(path)
     }
 
-    /// The layer the person is pointing at, in the layer list or on the
-    /// canvas: both views highlight it.
+    /// The layer under the pointer in the layer list or on the canvas.
     pub fn hovered_layer(&self) -> Option<NodeId> {
-        self.hovered
+        self.hovered.first().copied()
     }
 
-    /// Sets the layer the person is pointing at (`None` when none). Views
-    /// hear [`SessionEvent::Hovered`] only when it changes.
+    /// Every layer to outline as hovered: the one under the pointer, or
+    /// those a hovered tag names.
+    pub fn hovered_layers(&self) -> &[NodeId] {
+        &self.hovered
+    }
+
+    /// Notes the layer under the pointer, or none.
     pub fn set_hovered_layer(&mut self, layer: Option<NodeId>, cx: &mut Context<Self>) {
-        if self.hovered != layer {
-            self.hovered = layer;
+        self.set_hovered_layers(layer.into_iter().collect(), cx);
+    }
+
+    /// Notes the layers to outline as hovered, or none.
+    pub fn set_hovered_layers(&mut self, layers: Vec<NodeId>, cx: &mut Context<Self>) {
+        if self.hovered != layers {
+            self.hovered = layers;
             cx.emit(SessionEvent::Hovered);
+            cx.notify();
         }
+    }
+
+    /// Who pick mode (DESIGN.md §8, *Pick mode*) is on for: while it is on,
+    /// a click on a layer picks it instead of selecting it.
+    pub fn picking_for(&self) -> Option<EntityId> {
+        self.picking
+    }
+
+    /// Turns pick mode on for `picker`, ending it for any other.
+    pub fn start_picking(&mut self, picker: EntityId, cx: &mut Context<Self>) {
+        if self.picking != Some(picker) {
+            self.picking = Some(picker);
+            cx.emit(SessionEvent::PickMode);
+            cx.notify();
+        }
+    }
+
+    /// Ends pick mode; nothing happens when it is off.
+    pub fn stop_picking(&mut self, cx: &mut Context<Self>) {
+        if self.picking.take().is_some() {
+            cx.emit(SessionEvent::PickMode);
+            cx.notify();
+        }
+    }
+
+    /// Hands `layer`, clicked in pick mode, to whoever it is on for.
+    pub fn pick(&mut self, layer: NodeId, cx: &mut Context<Self>) {
+        if self.picking.is_some() {
+            cx.emit(SessionEvent::Picked(layer));
+        }
+    }
+
+    /// Hands the comment pin `comment` to the thread `thread` and returns
+    /// what the pin kept until now. See [`Editor::link_comment`].
+    pub fn link_comment(
+        &mut self,
+        comment: CommentId,
+        thread: u64,
+        cx: &mut Context<Self>,
+    ) -> Vec<misketch_editor::Message> {
+        let kept = self.editor.link_comment(comment, thread);
+        self.publish(cx);
+        kept
+    }
+
+    /// Gives the editor the thread's copy of what was said at `comment`.
+    /// See [`Editor::mirror_comment`].
+    pub fn mirror_comment(&mut self, comment: CommentId, messages: Vec<misketch_editor::Message>) {
+        self.editor.mirror_comment(comment, messages);
     }
 
     /// Why the last save failed, if it did, as a message for the person.
@@ -342,7 +406,7 @@ impl Session {
     /// save was started.
     fn unsaved_comments(&mut self) -> Option<Value> {
         std::mem::take(&mut self.comments_unsaved)
-            .then(|| serde_json::to_value(self.editor.comments()).ok())
+            .then(|| serde_json::to_value(self.editor.comments().stored()).ok())
             .flatten()
     }
 
@@ -356,26 +420,18 @@ impl Session {
                     self.save_soon(cx);
                     cx.emit(SessionEvent::Document);
                 }
+                Event::Arrived(layers) => cx.emit(SessionEvent::Arrived(layers)),
                 Event::Selection(actor) => cx.emit(SessionEvent::Selection(actor)),
-                Event::Actor(actor) => {
-                    self.keep_agent_role();
-                    cx.emit(SessionEvent::Actor(actor));
-                }
+                Event::Actor(actor) => cx.emit(SessionEvent::Actor(actor)),
                 Event::History => cx.emit(SessionEvent::History),
                 Event::Comments => {
                     self.comments_unsaved = true;
                     self.save_soon(cx);
                     cx.emit(SessionEvent::Comments);
                 }
-                Event::Mentioned {
-                    mention,
-                    comment,
-                    message,
-                } => cx.emit(SessionEvent::Mentioned {
-                    mention,
-                    comment,
-                    message,
-                }),
+                Event::CommentReply { comment, message } => {
+                    cx.emit(SessionEvent::CommentReply { comment, message })
+                }
                 Event::Host(action) => cx.emit(SessionEvent::Host(action)),
                 Event::Lagged => {
                     // Changes were dropped, so nothing incremental can be
@@ -432,61 +488,6 @@ impl Session {
                 cx.emit(SessionEvent::Saved);
             });
         }));
-    }
-}
-
-/// The role every agent actor has in this project, kept in the project's
-/// state folder so a Claude made a Viewer or Commenter stays one after the
-/// project is opened again. It is this computer's sharing setting, not part
-/// of the file, so it is not versioned with it.
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct AgentRole(Role);
-
-/// Claude's role, inside the state folder.
-const AGENT_ROLE_FILE: &str = "agent/role.json";
-
-impl AgentRole {
-    /// The kept role; Editor when none is kept or it cannot be read.
-    fn load(state_folder: &Path) -> Self {
-        let role = std::fs::read_to_string(state_folder.join(AGENT_ROLE_FILE))
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or(Role::Editor);
-        Self(role)
-    }
-
-    /// Keeps the role, atomically. A failure is reported and otherwise
-    /// ignored: the role holds for this session, it only will not survive
-    /// a restart.
-    fn save(self, state_folder: &Path) {
-        let path = state_folder.join(AGENT_ROLE_FILE);
-        let result = (|| {
-            if let Some(folder) = path.parent() {
-                std::fs::create_dir_all(folder)?;
-            }
-            let text = serde_json::to_string(&self.0).map_err(std::io::Error::other)?;
-            let temporary = path.with_extension("json.tmp");
-            std::fs::write(&temporary, text)?;
-            std::fs::rename(&temporary, &path)
-        })();
-        if let Err(error) = result {
-            eprintln!(
-                "misketch: could not keep Claude's role in {}: {error}",
-                path.display()
-            );
-        }
-    }
-}
-
-impl Session {
-    /// Keeps Claude's role when it changed (roles change rarely, and the
-    /// file is tiny, so this writes at once).
-    fn keep_agent_role(&mut self) {
-        let role = AgentRole(self.editor.agent_role());
-        if role != self.agent_role {
-            role.save(&self.state_folder());
-            self.agent_role = role;
-        }
     }
 }
 

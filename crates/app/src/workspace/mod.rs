@@ -1,6 +1,6 @@
 //! The project window (DESIGN.md §6): top bar, left panel (Layers above,
-//! History below), canvas, right panel (Inspector above, Threads below), the
-//! floating toolbar and the command bar.
+//! History below), canvas, right panel (the Inspector's Design and Prototype
+//! modes, and Agent), the floating toolbar and the command bar.
 //!
 //! The workspace owns layout state (panel sizes, collapse, focus regions)
 //! and turns every control into a command id: host commands (panels, zoom,
@@ -10,7 +10,6 @@
 
 mod assets;
 mod canvas;
-mod comments;
 mod dialogs;
 mod find;
 mod history;
@@ -41,7 +40,6 @@ use gpui::{
 use self::{
     assets::AssetsPanel,
     canvas::{CanvasEvent, CanvasView},
-    comments::{CommentsEvent, CommentsList},
     find::{FindBar, FindEvent},
     history::HistoryPanel,
     inspector::{InspectorEvent, InspectorMode, InspectorPanel},
@@ -49,6 +47,7 @@ use self::{
     threads::{ThreadsEvent, ThreadsPanel},
 };
 use crate::{
+    agent::Agent,
     app::{FocusNext, FocusPrevious},
     command_bar::{CommandBar, CommandBarEvent},
     commands,
@@ -58,7 +57,7 @@ use crate::{
     menu_bar,
     seams::CommandInfo,
     session::{Session, SessionEvent},
-    theme::{Theme, ThemeStyled, metrics, motion},
+    theme::{PresenceColor, Theme, ThemeStyled, metrics, motion},
     toolbar::{Tool, Toolbar},
     window_state,
 };
@@ -150,8 +149,11 @@ pub struct Workspace {
     transition: Option<PanelTransition>,
     left_width: Pixels,
     layers_share: f32,
-    /// The Threads region's share of the right panel's height.
-    threads_share: f32,
+    /// The right panel's width.
+    right_width: Pixels,
+    /// Whether the right panel shows Agent rather than the Inspector.
+    showing_agent: bool,
+    agent: Entity<Agent>,
     layers: Entity<LayersPanel>,
     assets: Entity<AssetsPanel>,
     libraries: Entity<libraries::Libraries>,
@@ -163,7 +165,6 @@ pub struct Workspace {
     command_bar: Option<(Entity<CommandBar>, Subscription)>,
     dialog: Option<(Entity<Dialog>, Subscription)>,
     find: Option<(Entity<FindBar>, Subscription)>,
-    comments: Option<(Entity<CommentsList>, Subscription)>,
     /// Your view aids when the menu bar was last built (its Show/Hide labels).
     menu_view: Option<misketch_editor::ViewOptions>,
     page_menu: MenuSlot,
@@ -224,6 +225,9 @@ impl Workspace {
                     .collect()
             })
         });
+        let agent = Agent::for_session(&session, cx);
+        // The Agent mode's mark follows the threads.
+        cx.observe(&agent, |_, _, cx| cx.notify()).detach();
         let threads = cx.new(|cx| ThreadsPanel::new(session.clone(), window, cx));
         cx.subscribe_in(&threads, window, Self::on_threads_event)
             .detach();
@@ -231,15 +235,14 @@ impl Workspace {
         cx.subscribe_in(
             &canvas,
             window,
-            |this, _, event: &CanvasEvent, window, cx| match *event {
+            |this, _, event: &CanvasEvent, window, cx| match event {
                 CanvasEvent::ToolFinished => this.select_tool(Tool::Move, cx),
-                CanvasEvent::OpenThread(thread) => {
-                    if !this.panels_visible {
-                        this.toggle_panels(window, cx);
-                    }
-                    this.threads
+                &CanvasEvent::OpenThread(thread) => {
+                    this.show_agent(window, cx)
                         .update(cx, |threads, cx| threads.show(thread, window, cx));
                 }
+                &CanvasEvent::RevealRun(run) => this.reveal_run(run, window, cx),
+                CanvasEvent::Notice(text) => this.show_toast(ToastKind::Error, text.clone(), cx),
             },
         )
         .detach();
@@ -321,11 +324,11 @@ impl Workspace {
                     } else {
                         InspectorMode::Design
                     };
-                    this.inspector
-                        .update(cx, |inspector, cx| inspector.set_mode(mode, window, cx));
+                    this.show_inspector(mode, window, cx);
                 }
                 // The inspector selects the source and opens that interaction.
                 canvas::PrototypeEvent::ConnectionSelected(Some(connection)) => {
+                    this.showing_agent = false;
                     this.inspector.update(cx, |inspector, cx| {
                         inspector.show_interaction(connection.source, connection.index, window, cx)
                     });
@@ -358,7 +361,9 @@ impl Workspace {
             transition: None,
             left_width: metrics::LEFT_PANEL_WIDTH,
             layers_share: 0.62,
-            threads_share: crate::settings::Settings::get(cx).threads_share,
+            right_width: px(crate::settings::Settings::get(cx).right_panel_width),
+            showing_agent: false,
+            agent,
             layers,
             assets,
             libraries,
@@ -370,7 +375,6 @@ impl Workspace {
             command_bar: None,
             dialog: None,
             find: None,
-            comments: None,
             menu_view: None,
             page_menu: MenuSlot::default(),
             zoom_menu: MenuSlot::default(),
@@ -413,7 +417,6 @@ impl Workspace {
             "help.report" => cx.open_url(REPORT_URL),
             "view.next_region" => self.cycle_region(1, window, cx),
             "view.previous_region" => self.cycle_region(-1, window, cx),
-            "view.share" => self.open_share_dialog(window, cx),
             "file.import" => self.open_import(cx),
             "version.save_named" => self.open_save_version(window, cx),
             "version.history" => self.open_version_history(window, cx),
@@ -432,7 +435,6 @@ impl Workspace {
                 };
                 crate::presentation::present(&self.session, start, cx)
             }
-            "comments.list" => self.toggle_comments(window, cx),
             // The paint bucket belongs to vector edit mode, which the canvas
             // runs; elsewhere it does nothing.
             "tool.paint_bucket" => {}
@@ -458,13 +460,24 @@ impl Workspace {
                     }),
                 None => crate::agent::stop_all(cx),
             },
-            // The Threads region runs its own commands, in view.
+            "panels.agent" => {
+                self.show_agent(window, cx);
+                self.focus_region(Region::Thread, window, cx);
+            }
+            // The Agent tab runs the thread commands. Those that show
+            // something bring it forward; the rest act where you are (a
+            // comment's Stop stays on the canvas).
             id if id.starts_with("thread.") => {
-                if !self.panels_visible {
-                    self.toggle_panels(window, cx);
-                }
-                self.threads
-                    .update(cx, |threads, cx| threads.run_command(command, window, cx));
+                let threads = match id {
+                    "thread.new"
+                    | "thread.next"
+                    | "thread.list"
+                    | "thread.rename"
+                    | "thread.ask_about_selection"
+                    | "thread.quick_action" => self.show_agent(window, cx),
+                    _ => self.threads.clone(),
+                };
+                threads.update(cx, |threads, cx| threads.run_command(command, window, cx));
             }
             "mcp.settings" => {
                 let dialog = crate::agent::mcp_settings_dialog(&self.session, window, cx);
@@ -571,42 +584,52 @@ impl Workspace {
             SessionEvent::Saved => cx.notify(),
             SessionEvent::Document
             | SessionEvent::Pixels
+            | SessionEvent::Arrived(_)
             | SessionEvent::Hovered
             | SessionEvent::Comments
             | SessionEvent::GestureEnded
-            | SessionEvent::Mentioned { .. } => {}
+            | SessionEvent::PickMode
+            | SessionEvent::Picked(_)
+            | SessionEvent::CommentReply { .. } => {}
         }
     }
 
     /// Asking Claude from the command bar (`↩`): the request starts a new
-    /// thread, which the Threads region shows.
+    /// thread, which the Agent tab shows.
     fn ask_in_new_thread(&mut self, request: &str, window: &mut Window, cx: &mut Context<Self>) {
         let request = crate::agent::Request::new(request);
-        self.show_threads(window, cx).update(cx, |threads, cx| {
+        self.show_agent(window, cx).update(cx, |threads, cx| {
             threads.start_thread(crate::agent::Origin::CommandBar, request, window, cx)
         });
     }
 
     /// Asking Claude from the command bar with `⌘↩`: the request goes to
-    /// the thread open in the Threads region (a new one with none open),
-    /// which the region shows.
+    /// the thread open in the Agent tab (a new one with none open), which
+    /// the tab shows.
     fn ask_in_open_thread(&mut self, request: &str, window: &mut Window, cx: &mut Context<Self>) {
         let request = crate::agent::Request::new(request);
-        self.show_threads(window, cx).update(cx, |threads, cx| {
+        self.show_agent(window, cx).update(cx, |threads, cx| {
             threads.continue_open_thread(crate::agent::Origin::CommandBar, request, window, cx)
         });
     }
 
-    /// Shows the panels if they are hidden, and returns the Threads region.
-    fn show_threads(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Entity<ThreadsPanel> {
+    /// Switches the right panel to Agent, showing the panels if they are
+    /// hidden, and returns the threads.
+    fn show_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<ThreadsPanel> {
         if !self.panels_visible {
             self.toggle_panels(window, cx);
         }
+        self.showing_agent = true;
+        cx.notify();
         self.threads.clone()
+    }
+
+    /// Switches the right panel to the Inspector in `mode`.
+    fn show_inspector(&mut self, mode: InspectorMode, window: &mut Window, cx: &mut Context<Self>) {
+        self.showing_agent = false;
+        self.inspector
+            .update(cx, |inspector, cx| inspector.set_mode(mode, window, cx));
+        cx.notify();
     }
 
     fn on_threads_event(
@@ -617,15 +640,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match event {
-            ThreadsEvent::RevealRun(run) => {
-                let run = *run;
-                self.history
-                    .update(cx, |history, cx| history.reveal_run(run, cx));
-                self.focus_region(Region::History, window, cx);
-            }
+            &ThreadsEvent::RevealRun(run) => self.reveal_run(run, window, cx),
             ThreadsEvent::ShowComment(comment) => {
                 let comment = *comment;
-                if comments::reveal_pin(&self.session, comment, window, cx) {
+                if crate::canvas::comments::reveal_pin(&self.session, comment, window, cx) {
                     self.canvas.update(cx, |canvas, cx| {
                         canvas.open_comment_thread(comment, window, cx)
                     });
@@ -638,6 +656,18 @@ impl Workspace {
             ThreadsEvent::OpenDialog(dialog) => self.open_dialog(dialog.clone(), window, cx),
             ThreadsEvent::Notice(text) => self.show_toast(ToastKind::Error, text.clone(), cx),
         }
+    }
+
+    /// Shows `run` in the history panel (*View in history*).
+    fn reveal_run(
+        &mut self,
+        run: misketch_editor::RunId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.history
+            .update(cx, |history, cx| history.reveal_run(run, cx));
+        self.focus_region(Region::History, window, cx);
     }
 
     /// The catalog for this project, editor commands first.
@@ -734,6 +764,12 @@ impl Workspace {
         let available: Vec<Region> = Region::ALL
             .into_iter()
             .filter(|region| self.panels_visible || !region.in_panel())
+            // The right panel shows one of the two at a time.
+            .filter(|region| match region {
+                Region::Inspector => !self.showing_agent,
+                Region::Thread => self.showing_agent,
+                _ => true,
+            })
             .collect();
         let current = self
             .focused_region(window, cx)
@@ -867,24 +903,6 @@ impl Workspace {
         )
     }
 
-    /// Opens or closes the list of the page's comments under the top bar.
-    fn toggle_comments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.comments.take().is_none() {
-            let list = cx.new(|cx| CommentsList::new(self.session.clone(), cx));
-            let events = cx.subscribe_in(&list, window, |this, _, event, window, cx| {
-                this.comments = None;
-                if let CommentsEvent::Jumped(thread) = *event {
-                    this.canvas.update(cx, |canvas, cx| {
-                        canvas.open_comment_thread(thread, window, cx)
-                    });
-                }
-                cx.notify();
-            });
-            self.comments = Some((list, events));
-        }
-        cx.notify();
-    }
-
     /// Opens the find bar, or focuses it when it is open.
     fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some((find, _)) = &self.find {
@@ -903,17 +921,6 @@ impl Workspace {
         find.update(cx, |find, cx| find.focus(window, cx));
         self.find = Some((find, events));
         cx.notify();
-    }
-
-    fn open_share_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let people = cx.new(|cx| top_bar::ShareList::new(self.session.clone(), window, cx));
-        let dialog = cx.new(|cx| {
-            Dialog::new(format!("Share {}", self.project), cx)
-                .body("Everyone in this file, the agent included, has a role.")
-                .content(people)
-                .action("Done", ButtonKind::Primary, |_, _| {}, cx)
-        });
-        self.open_dialog(dialog, window, cx);
     }
 
     fn open_tool_variants(&mut self, tool: Tool, window: &mut Window, cx: &mut Context<Self>) {
@@ -986,7 +993,7 @@ impl Workspace {
                                 }
                             })
                             .when(self.libraries.read(cx).update_count() > 0, |this| {
-                                this.mark_mode(1)
+                                this.mark_mode(1, colors.accent)
                             })
                             .first()
                             .flush(),
@@ -1054,58 +1061,63 @@ impl Workspace {
             .bg(colors.surface)
     }
 
+    /// The right panel: its title row of modes, then the Inspector or the
+    /// Agent tab at full height.
     fn render_right_panel(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = *Theme::of(cx).colors();
+        let agent_shown = self.showing_agent;
+        let current = match self.inspector.read(cx).mode() {
+            _ if agent_shown => 2,
+            InspectorMode::Design => 0,
+            InspectorMode::Prototype => 1,
+        };
+        let workspace = cx.entity();
+        let mut modes = PanelSection::new("Design")
+            .modes(
+                &["Design", "Prototype", "Agent"],
+                current,
+                move |mode, window, cx| {
+                    workspace.update(cx, |this, cx| match mode {
+                        0 => this.show_inspector(InspectorMode::Design, window, cx),
+                        1 => this.show_inspector(InspectorMode::Prototype, window, cx),
+                        _ => this.run_command("panels.agent", window, cx),
+                    })
+                },
+            )
+            .last_mode_apart()
+            .first()
+            .flush();
+        if self.agent.read(cx).needs_attention() {
+            modes = modes.mark_mode(2, PresenceColor::Agent.fill());
+        }
+        let region = if agent_shown {
+            Region::Thread
+        } else {
+            Region::Inspector
+        };
         div()
             .flex()
             .flex_col()
-            .w(metrics::RIGHT_PANEL_WIDTH)
+            .w(self.right_width)
             .h_full()
             .key_context(keymap::PANEL_CONTEXT)
             .bg(colors.surface)
+            .child(modes)
             .child(
                 div()
                     .relative()
                     .flex_1()
-                    .min_h(metrics::ROW_HEIGHT * 3.)
-                    .child(self.inspector.clone())
-                    .children(self.render_region_ring(Region::Inspector, window, cx)),
-            )
-            .child(
-                Splitter::horizontal("inspector-threads")
-                    .on_drag(cx.listener(|this, y: &Pixels, window, cx| {
-                        let top = metrics::TOP_BAR_HEIGHT;
-                        let bottom = window.viewport_size().height;
-                        this.threads_share = ((bottom - *y) / (bottom - top)).clamp(
-                            crate::settings::Settings::THREADS_SHARE_MIN,
-                            crate::settings::Settings::THREADS_SHARE_MAX,
-                        );
-                        cx.notify();
-                    }))
-                    // Kept app-wide, as the window's place is: it suits this
-                    // machine's screen, not one project.
-                    .on_release({
-                        let workspace = cx.weak_entity();
-                        move |_, cx| {
-                            if let Some(workspace) = workspace.upgrade() {
-                                let share = workspace.read(cx).threads_share;
-                                crate::settings::Settings::change(cx, |settings| {
-                                    settings.threads_share = share
-                                });
-                            }
-                        }
-                    }),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_none()
-                    .h(relative(self.threads_share))
-                    .min_h(metrics::ROW_HEIGHT * 3.)
-                    .relative()
-                    .child(div().flex_1().min_h_0().child(self.threads.clone()))
-                    .children(self.render_region_ring(Region::Thread, window, cx)),
+                    .min_h_0()
+                    // Hidden, not dropped: the inspector still closes its
+                    // popovers and the canvas handles that go with them.
+                    .child(
+                        div()
+                            .size_full()
+                            .when(agent_shown, |this| this.hidden())
+                            .child(self.inspector.clone()),
+                    )
+                    .when(agent_shown, |this| this.child(self.threads.clone()))
+                    .children(self.render_region_ring(region, window, cx)),
             )
     }
 
@@ -1144,7 +1156,7 @@ impl Render for Workspace {
         let openness = self.panel_openness(window, cx);
         let overlay = window.viewport_size().width < metrics::OVERLAY_BREAKPOINT;
         let left_width = self.left_width * openness;
-        let right_width = metrics::RIGHT_PANEL_WIDTH * openness;
+        let right_width = self.right_width * openness;
         let covered = if overlay { right_width } else { px(0.) };
         self.canvas
             .update(cx, |canvas, _| canvas.set_covered_right(covered));
@@ -1161,30 +1173,36 @@ impl Render for Workspace {
                 this.left_width = (*x).clamp(metrics::LEFT_PANEL_MIN, metrics::LEFT_PANEL_MAX);
                 cx.notify();
             }));
+        // Where the hairline is left is kept app-wide, as the window's
+        // place is: it suits this machine's screen, not one project.
+        let right_edge = Splitter::vertical("right-edge")
+            .on_drag(cx.listener(|this, x: &Pixels, window, cx| {
+                this.right_width = (window.viewport_size().width - *x)
+                    .clamp(metrics::RIGHT_PANEL_WIDTH, metrics::RIGHT_PANEL_MAX);
+                cx.notify();
+            }))
+            .on_release({
+                let workspace = cx.weak_entity();
+                move |_, cx| {
+                    if let Some(workspace) = workspace.upgrade() {
+                        let width = f32::from(workspace.read(cx).right_width);
+                        crate::settings::Settings::change(cx, |settings| {
+                            settings.right_panel_width = width
+                        });
+                    }
+                }
+            });
         let right = div()
             .flex()
             .flex_none()
             .h_full()
-            .w(right_width
-                + if openness > 0. {
-                    metrics::HAIRLINE
-                } else {
-                    px(0.)
-                })
-            .overflow_hidden()
-            .when(openness > 0., |this| {
-                this.child(
-                    div()
-                        .flex_none()
-                        .w(metrics::HAIRLINE)
-                        .h_full()
-                        .bg(colors.rule),
-                )
-            })
+            .when(openness > 0., |this| this.child(right_edge))
             .child(
                 div()
                     .relative()
                     .h_full()
+                    .w(right_width)
+                    .overflow_hidden()
                     .child(self.render_right_panel(window, cx)),
             );
 

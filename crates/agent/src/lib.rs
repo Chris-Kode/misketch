@@ -10,7 +10,8 @@
 //!   [`ToolServer::start`] it on a loopback HTTP port (for the embedded
 //!   agent, one server per working thread) or [`serve_stdio`] it (for
 //!   `misketch mcp`). [`describe_tool_call`] turns a tool call into the
-//!   thread's activity line.
+//!   words for what the thread is doing, and [`describe_step`] into the label
+//!   and source of a reply's step.
 //! - **Running Claude Code.** [`ClaudeCode::find`] locates the CLI,
 //!   [`ClaudeCode::start`] opens a [`Session`] pointed at the tool server
 //!   (with a [`Model`] and [`Thinking`] level), [`Session::send`] starts a
@@ -43,10 +44,12 @@ mod tools;
 
 pub use claude::{
     ClaudeCode, Event, Events, FindError, ImageError, McpServerStatus, Model, PermissionDenial,
-    Prompt, Session, SessionEnded, SessionInfo, SessionOptions, StartError, Thinking, TurnOutcome,
-    TurnSummary, Usage,
+    Prompt, Session, SessionEnded, SessionInfo, SessionOptions, StartError, Thinking, ToolDraft,
+    TurnOutcome, TurnSummary, Usage,
 };
-pub use editor_tools::{EditorAccess, EditorTools, RunEnd, describe_tool_call};
+pub use editor_tools::{
+    EditorAccess, EditorTools, RunEnd, ToolSource, describe_step, describe_tool_call,
+};
 pub use mcp::{HttpEndpoint, ToolServer, proxy_stdio, serve_stdio};
 pub use mcp_config::{MISKETCH_SERVER, McpConfigError, McpConfigFile, McpServerConfig};
 pub use tools::{Content, Tool, ToolHost, ToolOutput};

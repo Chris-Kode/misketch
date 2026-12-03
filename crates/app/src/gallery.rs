@@ -260,8 +260,7 @@ impl Render for Gallery {
         let theme = Theme::of(cx);
         let colors = *theme.colors();
         let claude = Actor::agent("Claude");
-        let ana = Actor::human("Ana", 0);
-        let ben = Actor::human("Ben", 1);
+        let you = Actor::you();
 
         let appearance = line().children(AppearancePreference::ALL.iter().map(|preference| {
             let preference = *preference;
@@ -309,18 +308,8 @@ impl Render for Gallery {
                     ]),
             )
             .child(
-                line().children(
-                    [
-                        claude.clone(),
-                        ana.clone(),
-                        ben.clone(),
-                        Actor::human("Cy", 2),
-                        Actor::human("Di", 3),
-                        Actor::human("Ed", 4),
-                        Actor::human("Flo", 5),
-                    ]
-                    .map(|actor| Swatch::new(actor.fill())),
-                ),
+                line()
+                    .children([claude.clone(), you.clone()].map(|actor| Swatch::new(actor.fill()))),
             );
 
         let icons_1x = div()
@@ -656,10 +645,8 @@ impl Render for Gallery {
         let actors = block("actors", cx)
             .child(
                 line()
-                    .child(Avatar::new(&ana))
-                    .child(Avatar::new(&ben))
+                    .child(Avatar::new(&you))
                     .child(Avatar::new(&claude))
-                    .child(NameTag::new(&ana).status(Some("typing".into())))
                     .child(NameTag::new(&claude).status(Some("reading 12 layers".into())))
                     .child(NameTag::new(&claude).status(Some("needs an answer".into()))),
             )
@@ -674,7 +661,7 @@ impl Render for Gallery {
                         .status(Some("editing".into())),
                     )
                     .child(SelectionOutline::new(
-                        &ana,
+                        &claude,
                         Bounds::new(point(px(184.), px(36.)), size(px(96.), px(72.))),
                         SelectionMode::Reading,
                     ))
@@ -682,7 +669,6 @@ impl Render for Gallery {
                         ActorCursor::new(&claude, self.glide.position())
                             .status(Some("editing".into())),
                     )
-                    .child(ActorCursor::new(&ben, point(px(300.), px(20.))).idle(true))
                     .child({
                         // Click the stage to send Claude's cursor there.
                         let gallery = cx.entity();

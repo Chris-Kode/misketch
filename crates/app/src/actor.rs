@@ -1,5 +1,5 @@
-//! The Actor component (DESIGN.md §7), the product's signature: every
-//! participant, human or agent, drawn the same way. Cursor, name tag,
+//! The Actor component (DESIGN.md §7), the product's signature: you and
+//! Claude, drawn the same way. Cursor, name tag,
 //! selection outline and avatar, as elements that can be placed at any
 //! position over the canvas, plus [`CursorGlide`] for smooth cursor travel.
 //!
@@ -16,10 +16,10 @@ use gpui::{
 
 use crate::theme::{PresenceColor, Theme, ThemeStyled, TypeStyle, metrics, motion, radius};
 
-/// Whether an actor is a person or an agent.
+/// Whether an actor is you or an agent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ActorKind {
-    /// A person.
+    /// The person at this computer.
     Human,
     /// An agent (Claude).
     Agent,
@@ -29,55 +29,46 @@ pub enum ActorKind {
 /// actor list maps onto it one to one.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Actor {
-    /// Display name ("Ana", "Claude").
+    /// Display name ("You", "Claude").
     pub name: SharedString,
-    /// Person or agent.
+    /// You or an agent, which decides the color.
     pub kind: ActorKind,
-    /// Presence color. Always [`PresenceColor::Agent`] for agents.
-    pub color: PresenceColor,
 }
 
 impl Actor {
-    /// A person who was the `join_order`-th other human to join the file.
-    pub fn human(name: impl Into<SharedString>, join_order: usize) -> Self {
+    /// The person at this computer.
+    pub fn you() -> Self {
         Self {
-            name: name.into(),
+            name: "You".into(),
             kind: ActorKind::Human,
-            color: PresenceColor::Human(join_order),
         }
     }
 
-    /// An agent. Agents always use the agent presence color.
+    /// An agent.
     pub fn agent(name: impl Into<SharedString>) -> Self {
         Self {
             name: name.into(),
             kind: ActorKind::Agent,
-            color: PresenceColor::Agent,
         }
     }
 
     /// How the editor's actor `actor` is drawn.
     pub fn from_editor(actor: &misketch_editor::Actor) -> Self {
-        let color = match actor.color {
-            misketch_editor::PresenceColor::Agent => PresenceColor::Agent,
-            // The editor counts humans from 1, the theme from 0.
-            misketch_editor::PresenceColor::Human(order) => {
-                PresenceColor::Human(usize::from(order.saturating_sub(1)))
-            }
-        };
         Self {
             name: actor.name.clone().into(),
             kind: match actor.kind {
                 misketch_editor::ActorKind::Agent => ActorKind::Agent,
                 misketch_editor::ActorKind::Human => ActorKind::Human,
             },
-            color,
         }
     }
 
     /// The actor's presence fill.
     pub fn fill(&self) -> Hsla {
-        self.color.fill()
+        match self.kind {
+            ActorKind::Agent => PresenceColor::Agent.fill(),
+            ActorKind::Human => PresenceColor::You.fill(),
+        }
     }
 
     /// Whether the actor is an agent.
@@ -154,7 +145,6 @@ pub struct ActorCursor {
     actor: Actor,
     position: Point<Pixels>,
     status: Option<SharedString>,
-    idle: bool,
     opacity: f32,
 }
 
@@ -165,7 +155,6 @@ impl ActorCursor {
             actor: actor.clone(),
             position,
             status: None,
-            idle: false,
             opacity: 1.,
         }
     }
@@ -182,12 +171,6 @@ impl ActorCursor {
         self.status = status;
         self
     }
-
-    /// Parks the cursor at 60% opacity, as when its actor is idle.
-    pub fn idle(mut self, idle: bool) -> Self {
-        self.idle = idle;
-        self
-    }
 }
 
 impl RenderOnce for ActorCursor {
@@ -198,11 +181,7 @@ impl RenderOnce for ActorCursor {
             .absolute()
             .left(self.position.x)
             .top(self.position.y)
-            .opacity(if self.idle {
-                metrics::IDLE_CURSOR_OPACITY * self.opacity
-            } else {
-                self.opacity
-            })
+            .opacity(self.opacity)
             .child(
                 canvas(
                     |_, _, _| (),
@@ -317,7 +296,7 @@ impl RenderOnce for SelectionOutline {
 }
 
 /// An actor's avatar (DESIGN.md §7.1): 20px with a 2px ring in the presence
-/// color; a circle for people, a rounded square for agents.
+/// color; a circle for you, a rounded square for agents.
 #[derive(IntoElement)]
 pub struct Avatar {
     actor: Actor,
@@ -333,7 +312,7 @@ impl Avatar {
         }
     }
 
-    /// Runs on click (follow that actor's viewport).
+    /// Runs on click.
     pub fn on_click(
         mut self,
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -443,7 +422,7 @@ impl CursorGlide {
 }
 
 /// A 6px mark identifying an actor in dense rows (history): a square for an
-/// agent, a circle for a person, in their presence color.
+/// agent, a circle for you, in the presence color.
 #[derive(IntoElement)]
 pub struct ActorMarker {
     actor: Actor,

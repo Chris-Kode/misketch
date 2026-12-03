@@ -147,7 +147,7 @@ impl LayerSpec {
         node
     }
 
-    fn validate(&self, path: &str) -> Result<(), CommandError> {
+    pub(crate) fn validate(&self, path: &str) -> Result<(), CommandError> {
         let name = self.properties.name.as_deref().unwrap_or(self.kind.name());
         if !self.children.is_empty() && !self.kind.node_kind().is_container() {
             return Err(CommandError::failed(format!(

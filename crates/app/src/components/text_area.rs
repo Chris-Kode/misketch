@@ -8,6 +8,9 @@
 //! its text up to a number of lines, then scrolls. Like the input, it draws
 //! only text, caret and selection in the inherited text style; the owner
 //! draws the box.
+//!
+//! Stretches of the text can be [`Token`]s, each one unit: drawn on a fill,
+//! stepped over by the caret, selected and deleted whole.
 
 use std::ops::Range;
 use std::rc::Rc;
@@ -22,14 +25,14 @@ use gpui::{
 
 use super::text_editing::{
     next_boundary, next_word_end, previous_boundary, previous_word_start, range_from_utf16,
-    range_to_utf16, word_range_at,
+    range_to_utf16, span_rows, word_range_at,
 };
 use super::text_input::{
     Backspace, Cancel, Copy, Cut, Delete, DeleteWordLeft, DeleteWordRight, End, Home, KEY_CONTEXT,
     Left, Paste, Right, SelectAll, SelectLeft, SelectRight, SelectToEnd, SelectToHome,
     SelectWordLeft, SelectWordRight, Submit, WordLeft, WordRight,
 };
-use crate::theme::{Theme, metrics};
+use crate::theme::{Theme, metrics, radius};
 
 actions!(text_area, [Newline, Up, Down, SelectUp, SelectDown]);
 
@@ -40,6 +43,15 @@ const AREA_CONTEXT: &str = "TextArea";
 /// [`TextArea::set_max_lines`].
 const DEFAULT_MAX_LINES: usize = 6;
 
+/// A stretch of a [`TextArea`]'s text treated as one unit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Token {
+    /// The bytes of the text it covers.
+    pub range: Range<usize>,
+    /// What it stands for, in the owner's own terms.
+    pub key: usize,
+}
+
 /// What a [`TextArea`] tells its owner.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TextAreaEvent {
@@ -49,9 +61,6 @@ pub enum TextAreaEvent {
     Submitted,
     /// Escape was pressed.
     Cancelled,
-    /// Backspace was pressed with no text to delete (the owner may remove
-    /// what sits before the text, such as an attached chip).
-    BackspaceWhenEmpty,
     /// An encoded image (PNG, JPEG, GIF, WebP, ...) was pasted; the owner
     /// decides whether to take it. Text pasted with it is inserted as usual.
     PastedImage(Vec<u8>),
@@ -63,7 +72,10 @@ pub enum TextAreaEvent {
 pub struct TextArea {
     focus_handle: FocusHandle,
     content: String,
+    /// In text order, never overlapping.
+    tokens: Vec<Token>,
     placeholder: SharedString,
+    min_lines: usize,
     max_lines: usize,
     selected_range: Range<usize>,
     selection_reversed: bool,
@@ -148,7 +160,9 @@ impl TextArea {
         Self {
             focus_handle: cx.focus_handle().tab_stop(true),
             content: String::new(),
+            tokens: Vec::new(),
             placeholder: SharedString::default(),
+            min_lines: 1,
             max_lines: DEFAULT_MAX_LINES,
             selected_range: 0..0,
             selection_reversed: false,
@@ -165,14 +179,121 @@ impl TextArea {
         &self.content
     }
 
+    /// The tokens in the text, in text order.
+    pub fn tokens(&self) -> &[Token] {
+        &self.tokens
+    }
+
     /// Replaces the text without emitting [`TextAreaEvent::Changed`]; the
     /// caret moves to the end.
     pub fn set_text(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
-        self.content = text.into();
+        self.set_tokenized_text(text.into(), Vec::new(), cx);
+    }
+
+    /// [`TextArea::set_text`] with `tokens` in it, which are given in text
+    /// order and do not overlap.
+    pub fn set_tokenized_text(&mut self, text: String, tokens: Vec<Token>, cx: &mut Context<Self>) {
+        self.content = text;
+        self.tokens = tokens;
         self.selected_range = self.content.len()..self.content.len();
         self.selection_reversed = false;
         self.marked_range = None;
         cx.notify();
+    }
+
+    /// Puts a token reading `words` where `range` is (the selection for
+    /// `None`), followed by a space unless one is there, and leaves the
+    /// caret after it. Emits [`TextAreaEvent::Changed`].
+    pub fn insert_token(
+        &mut self,
+        range: Option<Range<usize>>,
+        words: &str,
+        key: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let range = self.covering(range.unwrap_or_else(|| self.selected_range.clone()));
+        // A word typed right before it keeps its own room.
+        let before = self.content[..range.start]
+            .chars()
+            .next_back()
+            .is_some_and(|last| !last.is_whitespace());
+        let spaced = self.content[range.end..].starts_with(' ');
+        let lead = if before { " " } else { "" };
+        let trail = if spaced { "" } else { " " };
+        let range = self.splice(range, &format!("{lead}{words}{trail}"));
+        let start = range.start + lead.len();
+        let index = self
+            .tokens
+            .partition_point(|token| token.range.start < start);
+        self.tokens.insert(
+            index,
+            Token {
+                range: start..start + words.len(),
+                key,
+            },
+        );
+        // Past the space, whether just added or already there.
+        let caret = start + words.len() + 1;
+        self.selected_range = caret..caret;
+        self.selection_reversed = false;
+        self.marked_range = None;
+        cx.emit(TextAreaEvent::Changed);
+        cx.notify();
+    }
+
+    /// The caret's byte offset in the text.
+    pub fn caret(&self) -> usize {
+        self.cursor_offset()
+    }
+
+    /// Where `offset` is drawn, in window coordinates, with the height of
+    /// its line; `None` before the area has been drawn.
+    pub fn line_position(&self, offset: usize) -> Option<(Point<Pixels>, Pixels)> {
+        let layout = self.layout.as_ref()?;
+        let offset = offset.min(self.content.len());
+        Some((layout.origin + layout.position(offset), layout.line_height))
+    }
+
+    /// `range` widened to take every token it cuts into whole.
+    fn covering(&self, range: Range<usize>) -> Range<usize> {
+        self.tokens
+            .iter()
+            .filter(|token| token.range.start < range.end && token.range.end > range.start)
+            .fold(range.clone(), |covered, token| {
+                covered.start.min(token.range.start)..covered.end.max(token.range.end)
+            })
+    }
+
+    /// `offset`, or the end of the token it falls inside: the far end when
+    /// moving `forward`, else the near one.
+    fn outside_tokens(&self, offset: usize, forward: bool) -> usize {
+        self.tokens
+            .iter()
+            .find(|token| token.range.start < offset && offset < token.range.end)
+            .map_or(offset, |token| {
+                if forward {
+                    token.range.end
+                } else {
+                    token.range.start
+                }
+            })
+    }
+
+    /// Replaces `range` with `text`, dropping the tokens it cuts into and
+    /// moving the ones after it. Returns the range replaced.
+    fn splice(&mut self, range: Range<usize>, text: &str) -> Range<usize> {
+        let range = self.covering(range);
+        self.content.replace_range(range.clone(), text);
+        self.tokens
+            .retain(|token| token.range.end <= range.start || token.range.start >= range.end);
+        for token in &mut self.tokens {
+            if token.range.start >= range.end {
+                let length = token.range.len();
+                token.range.start = token.range.start - range.len() + text.len();
+                token.range.end = token.range.start + length;
+            }
+        }
+        range
     }
 
     /// Sets the text shown in `--text-3` while the area is empty.
@@ -180,9 +301,16 @@ impl TextArea {
         self.placeholder = placeholder.into();
     }
 
+    /// Sets how many lines the area is tall at least, and at most before
+    /// it scrolls.
+    pub fn set_lines(&mut self, least: usize, most: usize) {
+        self.min_lines = least.max(1);
+        self.max_lines = most.max(self.min_lines);
+    }
+
     /// Sets how many lines show before the area scrolls (at least 1).
     pub fn set_max_lines(&mut self, lines: usize) {
-        self.max_lines = lines.max(1);
+        self.max_lines = lines.max(self.min_lines);
     }
 
     /// Whether the area has keyboard focus.
@@ -199,12 +327,14 @@ impl TextArea {
     }
 
     fn move_to(&mut self, offset: usize, cx: &mut Context<Self>) {
+        let offset = self.outside_tokens(offset, offset > self.cursor_offset());
         self.selected_range = offset..offset;
         self.selection_reversed = false;
         cx.notify()
     }
 
     fn select_to(&mut self, offset: usize, cx: &mut Context<Self>) {
+        let offset = self.outside_tokens(offset, offset > self.cursor_offset());
         if self.selection_reversed {
             self.selected_range.start = offset
         } else {
@@ -256,8 +386,8 @@ impl TextArea {
     }
 
     fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
+        // Nothing to delete, so nothing changed either.
         if self.content.is_empty() {
-            cx.emit(TextAreaEvent::BackspaceWhenEmpty);
             return;
         }
         if self.selected_range.is_empty() {
@@ -426,7 +556,7 @@ impl TextArea {
         let offset = self.offset_for_mouse(event.position);
         match event.click_count {
             2 => {
-                let word = word_range_at(&self.content, offset);
+                let word = self.covering(word_range_at(&self.content, offset));
                 self.selecting_words_from = Some(word.clone());
                 self.selected_range = word;
                 self.selection_reversed = false;
@@ -463,7 +593,7 @@ impl TextArea {
         let offset = self.offset_for_mouse(event.position);
         match self.selecting_words_from.clone() {
             Some(anchor) => {
-                let word = word_range_at(&self.content, offset);
+                let word = self.covering(word_range_at(&self.content, offset));
                 if offset < anchor.start {
                     self.selected_range = word.start..anchor.end;
                     self.selection_reversed = true;
@@ -541,7 +671,7 @@ impl EntityInputHandler for TextArea {
             .map(|range| range_from_utf16(&self.content, range))
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
-        self.content.replace_range(range.clone(), new_text);
+        let range = self.splice(range, new_text);
         let caret = range.start + new_text.len();
         self.selected_range = caret..caret;
         self.selection_reversed = false;
@@ -563,7 +693,7 @@ impl EntityInputHandler for TextArea {
             .map(|range| range_from_utf16(&self.content, range))
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
-        self.content.replace_range(range.clone(), new_text);
+        let range = self.splice(range, new_text);
         self.marked_range =
             (!new_text.is_empty()).then(|| range.start..range.start + new_text.len());
         let inserted = &self.content[range.start..range.start + new_text.len()];
@@ -664,6 +794,7 @@ struct TextBlock {
 
 struct TextBlockPrepaint {
     layout: Rc<Layout>,
+    tokens: Vec<Bounds<Pixels>>,
     selection: Vec<Bounds<Pixels>>,
     caret: Bounds<Pixels>,
 }
@@ -759,7 +890,8 @@ impl Element for TextBlock {
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
         let (text, runs) = self.runs(window, cx);
-        let max_lines = self.area.read(cx).max_lines;
+        let area = self.area.read(cx);
+        let (min_lines, max_lines) = (area.min_lines, area.max_lines);
         let line_height = window.line_height();
         let mut style = Style::default();
         style.size.width = gpui::relative(1.).into();
@@ -787,7 +919,7 @@ impl Element for TextBlock {
                 .iter()
                 .map(|(_, line)| line.wrap_boundaries().len() + 1)
                 .sum();
-            size(width, line_height * rows.clamp(1, max_lines))
+            size(width, line_height * rows.clamp(min_lines, max_lines))
         });
         (layout, ())
     }
@@ -833,6 +965,11 @@ impl Element for TextBlock {
         scroll_y = scroll_y.clamp(px(0.), (layout.height() - bounds.size.height).max(px(0.)));
         layout.origin = point(bounds.left(), bounds.top() - scroll_y);
 
+        let tokens = area
+            .tokens
+            .iter()
+            .flat_map(|token| token_rows(&layout, &area.content, token.range.clone(), bounds))
+            .collect();
         let selection = if area.selected_range.is_empty() || area.content.is_empty() {
             Vec::new()
         } else {
@@ -844,6 +981,7 @@ impl Element for TextBlock {
         );
         TextBlockPrepaint {
             layout: Rc::new(layout),
+            tokens,
             selection,
             caret,
         }
@@ -874,6 +1012,9 @@ impl Element for TextBlock {
             bottom: px(0.),
         });
         window.with_content_mask(Some(gpui::ContentMask { bounds: mask }), |window| {
+            for token in &prepaint.tokens {
+                window.paint_quad(fill(*token, colors.surface_active).corner_radii(radius::R1));
+            }
             if focused {
                 for row in &prepaint.selection {
                     window.paint_quad(fill(*row, colors.accent_wash));
@@ -900,34 +1041,39 @@ impl Element for TextBlock {
     }
 }
 
+/// A token's fill, one rectangle per visual row it covers.
+fn token_rows(
+    layout: &Layout,
+    content: &str,
+    range: Range<usize>,
+    bounds: Bounds<Pixels>,
+) -> Vec<Bounds<Pixels>> {
+    // A token that begins a wrapped line is placed by its second character:
+    // the offset before it also names the end of the line above.
+    let second = content[range.start..]
+        .chars()
+        .next()
+        .map_or(range.start, |first| range.start + first.len_utf8());
+    let wrapped = layout.position(range.start).y < layout.position(second).y;
+    let start = if wrapped { second } else { range.start };
+    let mut rows = selection_rows(layout, start..range.end, bounds);
+    if wrapped && let Some(row) = rows.first_mut() {
+        row.origin.x = layout.origin.x;
+    }
+    rows
+}
+
 /// The selection as one rectangle per visual row it covers.
 fn selection_rows(
     layout: &Layout,
     range: Range<usize>,
     bounds: Bounds<Pixels>,
 ) -> Vec<Bounds<Pixels>> {
-    let start = layout.position(range.start);
-    let end = layout.position(range.end);
-    let height = layout.line_height;
-    let row = |left: Pixels, right: Pixels, top: Pixels| {
-        Bounds::from_corners(
-            point(layout.origin.x + left, layout.origin.y + top),
-            point(
-                layout.origin.x + right.max(left + metrics::CARET),
-                layout.origin.y + top + height,
-            ),
-        )
-    };
-    if start.y == end.y {
-        return vec![row(start.x, end.x, start.y)];
-    }
-    let full = bounds.size.width;
-    let mut rows = vec![row(start.x, full, start.y)];
-    let mut top = start.y + height;
-    while top < end.y {
-        rows.push(row(px(0.), full, top));
-        top += height;
-    }
-    rows.push(row(px(0.), end.x, end.y));
-    rows
+    span_rows(
+        layout.origin + layout.position(range.start),
+        layout.origin + layout.position(range.end),
+        layout.line_height,
+        layout.origin.x,
+        layout.origin.x + bounds.size.width,
+    )
 }

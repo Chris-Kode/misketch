@@ -16,46 +16,33 @@ pub enum Event {
     /// The document changed. The renderer invalidates from
     /// [`Change::touched`].
     Document(Change),
+    /// Layers an agent just created, for the client to bring into view
+    /// gently. Follows the [`Event::Document`] that adds them.
+    Arrived(Vec<NodeId>),
     /// An actor's selection changed.
     Selection(ActorId),
-    /// An actor joined, left, or changed page, cursor, viewport, status,
-    /// role or follow target, or their prototype player changed. Changing
-    /// the agents' shared role ([`crate::Editor::agent_role`]) is announced
-    /// as a change of the actor who made it.
+    /// An actor joined, left, or changed page, cursor, viewport, status or
+    /// follow target, or their prototype player changed.
     Actor(ActorId),
     /// The history list changed: an entry was added, extended, undone or
     /// redone, a run started, ended or was reverted, or a version of the
     /// file was saved.
     History,
-    /// A comment was added, answered, resolved, reopened, edited or deleted.
+    /// A comment was added, answered, resolved, reopened, edited, deleted
+    /// or handed to a thread.
     Comments,
-    /// Someone was @mentioned in a comment or reply. A person's message
-    /// that names the agent (`@Claude`) always yields exactly one
-    /// [`Mention::Agent`], however many agent actors are in the file, none
-    /// included; the host routes it to an agent of its choosing.
-    Mentioned {
-        /// Who was mentioned.
-        mention: Mention,
-        /// The comment thread.
+    /// A reply was made to a comment a thread keeps: the host adds it there.
+    CommentReply {
+        /// The comment.
         comment: crate::CommentId,
-        /// The message that mentions them (the comment or a reply).
-        message: crate::CommentId,
+        /// What was said.
+        message: crate::Message,
     },
     /// The host application is asked to do something.
     Host(HostAction),
     /// Too many events piled up without being drained, and the oldest were
     /// dropped (host actions are always kept). Re-read all editor state.
     Lagged,
-}
-
-/// Who an @mention in a comment names.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Mention {
-    /// A person in the file.
-    Person(ActorId),
-    /// The agent ([`crate::AGENT_NAME`]), named by a person. Not tied to an
-    /// actor: agents join the file only while they work.
-    Agent,
 }
 
 /// A request only the host application can carry out. Commands queue these
