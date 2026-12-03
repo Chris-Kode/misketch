@@ -16,6 +16,7 @@ use serde_json::json;
 
 use crate::{
     actor::{Actor, ActorMarker},
+    agent::Agent,
     components::{Button, ButtonKind, Row, VirtualList},
     keymap::RunCommand,
     session::{Session, SessionEvent},
@@ -53,12 +54,15 @@ enum RunState {
 /// The history list. It follows the session's history by itself.
 pub struct HistoryPanel {
     session: Entity<Session>,
+    /// Which runs a thread works on, so Stop shows only where it applies.
+    agent: Entity<Agent>,
     focus_handle: FocusHandle,
     expanded: HashSet<RunId>,
     selected: Option<EntryId>,
     rows: Vec<FlatEntry>,
     scroll: UniformListScrollHandle,
     _session_events: gpui::Subscription,
+    _agent_changes: gpui::Subscription,
 }
 
 impl Focusable for HistoryPanel {
@@ -75,14 +79,18 @@ impl HistoryPanel {
                 this.rebuild(cx);
             }
         });
+        let agent = Agent::for_session(&session, cx);
+        let agent_changes = cx.observe(&agent, |_, _, cx| cx.notify());
         let mut panel = Self {
             session,
+            agent,
             focus_handle: cx.focus_handle(),
             expanded: HashSet::new(),
             selected: None,
             rows: Vec::new(),
             scroll: UniformListScrollHandle::new(),
             _session_events: session_events,
+            _agent_changes: agent_changes,
         };
         panel.rebuild(cx);
         panel
@@ -100,10 +108,6 @@ impl HistoryPanel {
     /// Expands `run` and scrolls its group into view, as "view in history"
     /// from the thread does. Does nothing for a run the history no longer
     /// holds.
-    #[allow(
-        dead_code,
-        reason = "called by the thread's \"view in history\" once the agent is wired in"
-    )]
     pub fn reveal_run(&mut self, run: RunId, cx: &mut Context<Self>) {
         self.expanded.insert(run);
         self.rows = flatten(self.session.read(cx).editor(), &self.expanded);
@@ -182,6 +186,11 @@ impl HistoryPanel {
                     state,
                 } => {
                     let run = *id;
+                    // A run no thread owns (an MCP client's) cannot be
+                    // stopped from here.
+                    let stop = (*state == RunState::Working
+                        && self.agent.read(cx).can_stop_run(run))
+                    .then(|| RunCommand::with_arguments("agent.stop", json!({ "run": run })));
                     let trailing = match (state, expanded) {
                         (RunState::Working, _) => SharedString::from("working"),
                         (RunState::Reverted, _) => SharedString::from("reverted"),
@@ -201,7 +210,7 @@ impl HistoryPanel {
                     .on_disclosure(cx.listener(move |this, _, _, cx| this.toggle(run, cx)))
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle(run, cx)))
                     .when(*state != RunState::Reverted, |row| {
-                        row.hover_control(run_controls(run, *agent, *state))
+                        row.hover_control(run_controls(run, *agent, *state, stop))
                     })
                     .trailing(trailing)
                     .into_any_element()
@@ -211,12 +220,17 @@ impl HistoryPanel {
     }
 }
 
-/// The run actions shown on hover (DESIGN.md §7.5): Follow and Stop while
-/// the agent works, and Revert run.
-fn run_controls(run: RunId, agent: ActorId, state: RunState) -> impl IntoElement {
+/// The run actions shown on hover (DESIGN.md §7.5): Follow while the
+/// agent works, Stop with the command that stops its thread (`None` where
+/// no thread owns the run), and Revert run.
+fn run_controls(
+    run: RunId,
+    agent: ActorId,
+    state: RunState,
+    stop: Option<RunCommand>,
+) -> impl IntoElement {
     let follow = RunCommand::with_arguments("view.follow", json!({ "actor": agent }));
     let revert = RunCommand::with_arguments("history.revert_run", json!({ "run": run }));
-    let stop = RunCommand::new("agent.stop");
     div()
         .flex()
         .gap(metrics::SPACE_1)
@@ -229,15 +243,15 @@ fn run_controls(run: RunId, agent: ActorId, state: RunState) -> impl IntoElement
                         window.dispatch_action(Box::new(follow.clone()), cx)
                     }),
             )
-            .child(
-                Button::new(("stop-run", run.0), "Stop")
-                    .kind(ButtonKind::Quiet)
-                    .on_click(move |_, window, cx| {
-                        cx.stop_propagation();
-                        window.dispatch_action(Box::new(stop.clone()), cx)
-                    }),
-            )
         })
+        .children(stop.map(|stop| {
+            Button::new(("stop-run", run.0), "Stop")
+                .kind(ButtonKind::Quiet)
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    window.dispatch_action(Box::new(stop.clone()), cx)
+                })
+        }))
         .child(
             Button::new(("revert-run", run.0), "Revert run")
                 .kind(ButtonKind::Quiet)
@@ -255,7 +269,7 @@ fn flatten(editor: &Editor, expanded: &HashSet<RunId>) -> Vec<FlatEntry> {
     let history = editor.history();
     let actor = |id: ActorId| {
         editor
-            .actor(id)
+            .participant(id)
             .map_or_else(|| Actor::human("Someone", 0), Actor::from_editor)
     };
     let run_header = |run: RunId| {

@@ -331,6 +331,19 @@ impl<'a> Context<'a> {
         self.state.actors.values_mut()
     }
 
+    /// Sets the role of every agent actor, present and future, and
+    /// announces it as a change of the acting actor, so views that show the
+    /// agents' role refresh even when no agent is in the file.
+    pub(crate) fn set_agent_role(&mut self, role: Role) {
+        self.state.agent_role = role;
+        self.state.events.push(crate::Event::Actor(self.actor));
+        for actor in self.state.actors.values_mut() {
+            if actor.kind == crate::ActorKind::Agent {
+                actor.role = role;
+            }
+        }
+    }
+
     pub(crate) fn history(&self) -> &History {
         &self.state.history
     }
@@ -503,35 +516,47 @@ impl<'a> Context<'a> {
         self.state.events.push(crate::Event::History);
     }
 
-    /// Changes the comments with `change` and announces it, with a
-    /// [`crate::Event::Mentioned`] for each actor that the new or changed
-    /// message `mentioning` names.
+    /// Changes the comments with `change` and announces it. `change`
+    /// receives the comments, the acting actor (the author of any new
+    /// message) and the names a message can mention.
     pub(crate) fn change_comments<R>(
         &mut self,
-        change: impl FnOnce(&mut crate::Comments, &Actor, &[&Actor]) -> R,
+        change: impl FnOnce(&mut crate::Comments, &Actor, &[String]) -> R,
     ) -> R {
         let author = self.actor().clone();
-        let actors: Vec<Actor> = self.actors().cloned().collect();
-        let others: Vec<&Actor> = actors.iter().collect();
-        let result = change(&mut self.state.comments, &author, &others);
+        let names = crate::comments::mentionable_names(self.actors());
+        let result = change(&mut self.state.comments, &author, &names);
         self.state.events.push(crate::Event::Comments);
         result
     }
 
-    /// Announces that `message` of `comment` mentions these actors by name.
+    /// Announces the mentions in `message` of `comment`: a
+    /// [`crate::Mention::Person`] for each person in the file it names, and
+    /// one [`crate::Mention::Agent`] when a person names the agent, whether
+    /// or not an agent is in the file. An agent naming the agent mentions
+    /// no one.
     pub(crate) fn announce_mentions(
         &mut self,
         comment: crate::CommentId,
         message: &crate::Message,
     ) {
-        let mentioned: Vec<ActorId> = self
+        let mut mentioned: Vec<crate::Mention> = self
             .actors()
-            .filter(|actor| message.mentions.contains(&actor.name))
-            .map(|actor| actor.id)
+            .filter(|actor| {
+                actor.kind == crate::ActorKind::Human && message.mentions.contains(&actor.name)
+            })
+            .map(|actor| crate::Mention::Person(actor.id))
             .collect();
-        for actor in mentioned {
+        let names_agent = message
+            .mentions
+            .iter()
+            .any(|name| name == crate::AGENT_NAME);
+        if names_agent && message.author_kind == crate::ActorKind::Human {
+            mentioned.push(crate::Mention::Agent);
+        }
+        for mention in mentioned {
             self.state.events.push(crate::Event::Mentioned {
-                actor,
+                mention,
                 comment,
                 message: message.id,
             });

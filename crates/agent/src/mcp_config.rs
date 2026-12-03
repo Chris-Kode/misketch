@@ -13,7 +13,7 @@ use thiserror::Error;
 use crate::mcp::HttpEndpoint;
 
 /// The name misketch's own server has in every configuration.
-pub(crate) const MISKETCH_SERVER: &str = "misketch";
+pub const MISKETCH_SERVER: &str = "misketch";
 
 /// One MCP server, as Claude Code starts or reaches it.
 #[derive(Clone, Debug, PartialEq)]

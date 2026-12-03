@@ -97,6 +97,35 @@ impl CommentsList {
     }
 }
 
+/// Moves your view to the pin of comment `id` (its page, centered on the
+/// pin), as choosing it in the comments list does. Returns whether the
+/// comment exists; the caller opens its popover.
+pub(super) fn reveal_pin(
+    session: &Entity<Session>,
+    id: CommentId,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
+    let editor = session.read(cx).editor();
+    let Some((page, at)) = editor
+        .comments()
+        .get(id)
+        .and_then(|comment| anchor(editor, &comment.anchor))
+    else {
+        return false;
+    };
+    move_view_to(page, at, window, cx);
+    true
+}
+
+/// Switches to `page` and centers your view on `at`, through the commands.
+fn move_view_to(page: NodeId, at: Point, window: &mut Window, cx: &mut App) {
+    let switch = RunCommand::with_arguments("page.switch", json!({ "page": page }));
+    let view = RunCommand::with_arguments("view.set", json!({ "x": at.x, "y": at.y }));
+    window.dispatch_action(Box::new(switch), cx);
+    window.dispatch_action(Box::new(view), cx);
+}
+
 /// The page and page point of a comment's pin.
 fn anchor(editor: &Editor, anchor: &CommentAnchor) -> Option<(NodeId, Point)> {
     let document = editor.document();
@@ -149,11 +178,7 @@ impl Render for CommentsList {
                 .trailing(trailing)
                 .muted(thread.resolved)
                 .on_click(cx.listener(move |_, _, window, cx| {
-                    let switch = RunCommand::with_arguments("page.switch", json!({ "page": page }));
-                    let view =
-                        RunCommand::with_arguments("view.set", json!({ "x": at.x, "y": at.y }));
-                    window.dispatch_action(Box::new(switch), cx);
-                    window.dispatch_action(Box::new(view), cx);
+                    move_view_to(page, at, window, cx);
                     cx.emit(CommentsEvent::Jumped(id));
                 }))
                 .into_any_element()

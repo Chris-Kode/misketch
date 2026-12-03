@@ -40,7 +40,7 @@ fn serve_headless(project: Project) -> Result<(), String> {
     let editor = Editor::new(project.document().clone(), project.assets().clone())
         .with_project_folder(project.folder());
     let access = Headless(Arc::new(Mutex::new((editor, project))));
-    serve_stdio(EditorTools::new(access)).map_err(|error| error.to_string())
+    serve_stdio(EditorTools::for_clients(access)).map_err(|error| error.to_string())
 }
 
 /// The editor of a project opened without a window, saved after each edit.

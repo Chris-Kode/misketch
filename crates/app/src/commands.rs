@@ -103,7 +103,57 @@ const SHELL: &[(&str, &str, &str, Option<&str>)] = &[
     ("comments.list", "Show comments", NO_ARGUMENTS, None),
     ("panels.layers", "Show layers", NO_ARGUMENTS, Some("alt-1")),
     ("panels.assets", "Show assets", NO_ARGUMENTS, Some("alt-2")),
-    ("agent.stop", "Stop Claude", NO_ARGUMENTS, None),
+    ("thread.new", "New thread", NO_ARGUMENTS, Some("cmd-alt-n")),
+    (
+        "thread.next",
+        "Show next thread",
+        NO_ARGUMENTS,
+        Some("cmd-shift-j"),
+    ),
+    ("thread.list", "Show threads", NO_ARGUMENTS, None),
+    ("thread.stop", "Stop thread", NO_ARGUMENTS, Some("cmd-.")),
+    ("thread.rename", "Rename thread", NO_ARGUMENTS, None),
+    ("thread.delete", "Delete thread…", NO_ARGUMENTS, None),
+    ("thread.retry", "Retry", NO_ARGUMENTS, None),
+    ("thread.dismiss", "Dismiss question", NO_ARGUMENTS, None),
+    (
+        "thread.cancel_queued",
+        "Cancel queued message",
+        NO_ARGUMENTS,
+        None,
+    ),
+    (
+        "thread.ask_about_selection",
+        "Ask Claude about this",
+        NO_ARGUMENTS,
+        Some("cmd-j"),
+    ),
+    (
+        "thread.quick_action",
+        "Ask Claude to rename layers",
+        r#"{"action":"rename_layers"}"#,
+        None,
+    ),
+    (
+        "thread.quick_action",
+        "Ask Claude to tidy the layout",
+        r#"{"action":"tidy_layout"}"#,
+        None,
+    ),
+    (
+        "thread.quick_action",
+        "Ask Claude to make it responsive",
+        r#"{"action":"make_responsive"}"#,
+        None,
+    ),
+    // Escape twice is watched for by the agent itself (DESIGN.md §7.5); the
+    // shortcut is shown, never bound.
+    (
+        "agent.stop",
+        "Stop all threads",
+        NO_ARGUMENTS,
+        Some(DOUBLE_ESCAPE),
+    ),
     ("mcp.settings", "MCP servers…", NO_ARGUMENTS, None),
     (
         "theme.set",
@@ -127,6 +177,16 @@ const SHELL: &[(&str, &str, &str, Option<&str>)] = &[
     ("help.docs", "misketch help", NO_ARGUMENTS, None),
     ("help.report", "Report an issue", NO_ARGUMENTS, None),
 ];
+
+/// `agent.stop`'s shortcut: shown beside the command, but not bound,
+/// because the agent watches for it.
+const DOUBLE_ESCAPE: &str = "escape escape";
+
+/// Shell commands that act on the selection, disabled without one.
+const NEED_SELECTION: &[&str] = &["thread.ask_about_selection", "thread.quick_action"];
+
+/// Shell commands that start a run, disabled while Claude Code cannot run.
+const START_A_RUN: &[&str] = &["thread.quick_action", "thread.retry"];
 
 /// Registry commands that need a pointer or a target, not a menu entry.
 // prototype.play is listed as the shell's "Present", which opens a window.
@@ -277,8 +337,10 @@ pub fn find<'a>(
 /// Every command for the person, in a stable order: the editor's registry
 /// first, then the shell's. Commands that need arguments appear once per
 /// default shortcut that supplies them ("Align left", "Align right"), and
-/// queries and presence commands (for the agent) are left out.
-pub fn catalog(editor: &Editor) -> Vec<CommandInfo> {
+/// queries and presence commands (for the agent) are left out. Whether a
+/// shell command can run follows your selection in `editor` and whether
+/// Claude Code can run.
+pub fn catalog(editor: &Editor, cx: &App) -> Vec<CommandInfo> {
     let you = editor.you();
     let mut entries = Vec::new();
     for command in editor.commands() {
@@ -340,7 +402,16 @@ pub fn catalog(editor: &Editor) -> Vec<CommandInfo> {
         }
     }
     entries.extend(page_entries(editor));
-    entries.extend(shell_commands());
+    let has_selection = editor
+        .actor(you)
+        .is_some_and(|actor| !actor.selection.is_empty());
+    let claude_can_run = crate::agent::claude_problem(cx).is_none();
+    entries.extend(shell_commands().map(|mut command| {
+        let id = command.id.as_ref();
+        command.enabled = (has_selection || !NEED_SELECTION.contains(&id))
+            && (claude_can_run || !START_A_RUN.contains(&id));
+        command
+    }));
     entries
 }
 
@@ -385,8 +456,8 @@ fn page_entries(editor: &Editor) -> impl Iterator<Item = CommandInfo> + '_ {
 
 /// The catalog as it stands with no project open (the start screen, the
 /// gallery, the menu bar before a project window opens).
-pub fn blank_catalog() -> Vec<CommandInfo> {
-    catalog(&blank_editor())
+pub fn blank_catalog(cx: &App) -> Vec<CommandInfo> {
+    catalog(&blank_editor(), cx)
 }
 
 fn blank_editor() -> Editor {
@@ -428,7 +499,10 @@ pub fn shortcuts(editor: &Editor) -> Vec<Shortcut> {
     let shell: Vec<Shortcut> = shell_commands()
         .filter_map(|command| {
             Some(Shortcut {
-                keys: command.shortcut.clone()?,
+                keys: command
+                    .shortcut
+                    .clone()
+                    .filter(|keys| keys != DOUBLE_ESCAPE)?,
                 command: command.action(),
             })
         })
@@ -472,7 +546,7 @@ fn variant_label(label: &str, arguments: &str) -> String {
 pub fn init(cx: &mut App) {
     let editor = blank_editor();
     keymap::bind(&shortcuts(&editor), cx);
-    crate::menu_bar::install(&catalog(&editor), cx);
+    crate::menu_bar::install(&catalog(&editor, cx), cx);
     cx.on_action(|action: &RunCommand, cx| run_app_command(&action.id, cx));
 }
 

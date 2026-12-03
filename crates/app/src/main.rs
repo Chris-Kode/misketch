@@ -1,6 +1,7 @@
 //! The misketch desktop client.
 //!
-//! `misketch` reopens the last project (or shows the start screen);
+//! `misketch` reopens the projects open when it last quit, as tabs of the
+//! windows they were in (else the last project, else the start screen);
 //! `misketch <folder>` opens or creates the project in that folder;
 //! `misketch --gallery` opens the design-system gallery;
 //! `misketch mcp [folder]` serves the project's tools to an MCP client over
@@ -23,10 +24,6 @@ mod menu_bar;
 mod presentation;
 mod recent_projects;
 mod seams;
-#[expect(
-    dead_code,
-    reason = "frame, remote and gesture calls are for the canvas and agent views being wired in parallel"
-)]
 mod session;
 mod settings;
 mod start_screen;
@@ -63,6 +60,11 @@ fn main() -> std::process::ExitCode {
                     start_screen::open(cx);
                     workspace::show_error(error.to_string(), cx);
                 }
+            } else if let windows = recent_projects::open_at_last_quit()
+                && !windows.is_empty()
+            {
+                // Reopen every tab the person left open.
+                workspace::reopen(windows, cx);
             } else if let Some(last) = recent_projects::last() {
                 // Reopen where the person left off.
                 if let Err(error) = workspace::open(&last.folder, cx) {

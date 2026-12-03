@@ -6,12 +6,13 @@ use gpui::{
     prelude::*, relative,
 };
 use misketch_core::NodeId;
-use misketch_editor::{ActorId, Editor, Role};
+use misketch_editor::{AGENT_NAME, ActorId, ActorKind, Editor, Role};
 use serde_json::json;
 
 use super::Workspace;
 use crate::{
     actor::{Actor, Avatar},
+    agent::Agent,
     app, commands,
     components::{Button, IconButton, Menu, Select, select::SelectEvent, tooltip::Tooltip},
     icons::Icon,
@@ -27,18 +28,35 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let colors = *Theme::of(cx).colors();
+        let agent = Agent::for_session(&self.session, cx);
         let editor = self.session.read(cx).editor();
         let you = editor.you();
         let page = current_page(editor)
             .map(|page| page_name(editor, page))
             .unwrap_or_default();
-        // Everyone in the file, you first (DESIGN.md §6); the others can be
-        // followed.
-        let mut everyone: Vec<(ActorId, Actor)> = editor
+        // Everyone in the file (DESIGN.md §6): the people in join order,
+        // then one Claude per working thread in the order its thread
+        // started, named by its thread. Everyone but you can be followed.
+        let humans = editor
             .actors()
-            .map(|actor| (actor.id, Actor::from_editor(actor)))
-            .collect();
-        everyone.sort_by_key(|(id, _)| *id != you);
+            .filter(|actor| actor.kind == ActorKind::Human)
+            .map(|actor| {
+                let shown = Actor::from_editor(actor);
+                let tooltip = if actor.id == you {
+                    format!("{} (you)", shown.name)
+                } else {
+                    format!("Follow {}", shown.name)
+                };
+                (actor.id, shown, tooltip)
+            });
+        let agents = agent.read(cx).agent_actors().into_iter().map(|agent| {
+            let tooltip = match agent.thread {
+                Some((_, title)) => format!("Follow {AGENT_NAME}: {title}"),
+                None => format!("Follow {AGENT_NAME}"),
+            };
+            (agent.actor, Actor::agent(AGENT_NAME), tooltip)
+        });
+        let everyone: Vec<(ActorId, Actor, String)> = humans.chain(agents).collect();
         let zoom = self.zoom_label(cx);
 
         let page_switcher = div()
@@ -80,15 +98,14 @@ impl Workspace {
                 .flex()
                 .items_center()
                 .gap(metrics::SPACE_1)
-                .children(everyone.into_iter().map(|(id, actor)| {
+                .children(everyone.into_iter().map(|(id, actor, tooltip)| {
                     let follow = RunCommand::with_arguments("view.follow", json!({ "actor": id }));
-                    let (avatar, tooltip) = if id == you {
-                        (Avatar::new(&actor), format!("{} (you)", actor.name))
+                    let avatar = if id == you {
+                        Avatar::new(&actor)
                     } else {
-                        let avatar = Avatar::new(&actor).on_click(move |_, window, cx| {
+                        Avatar::new(&actor).on_click(move |_, window, cx| {
                             window.dispatch_action(Box::new(follow.clone()), cx)
-                        });
-                        (avatar, format!("Follow {}", actor.name))
+                        })
                     };
                     div()
                         .id(SharedString::from(format!("actor-{id}")))
@@ -253,7 +270,7 @@ impl Workspace {
             .collect();
         let current = current_page(editor);
         let position = pages.iter().position(|(page, _)| Some(*page) == current);
-        let catalog = commands::catalog(editor);
+        let catalog = commands::catalog(editor, cx);
         let entity = cx.entity();
         let menu = Menu::build(window, cx, move |mut menu| {
             for (page, name) in &pages {
@@ -339,7 +356,7 @@ impl Workspace {
 
     /// The zoom level's menu: the view commands with their shortcuts.
     fn open_zoom_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let catalog = commands::catalog(self.session.read(cx).editor());
+        let catalog = commands::catalog(self.session.read(cx).editor(), cx);
         let menu = Menu::build(window, cx, move |menu| {
             let entry = |menu: Menu, id: &str, arguments: serde_json::Value| match commands::find(
                 &catalog, id, &arguments,
@@ -396,9 +413,11 @@ fn dispatch(command: RunCommand) -> impl Fn(&mut Window, &mut App) + 'static {
     move |window, cx| window.dispatch_action(Box::new(command.clone()), cx)
 }
 
-/// The share dialog's list: everyone in the file with their role, which
-/// changes through `actor.set_role`. The agent has a role like any
-/// collaborator (DESIGN.md §2.4); your own role shows as text.
+/// The share dialog's list: everyone in the file with their role. People
+/// change through `actor.set_role`; Claude is listed once, whether or not a
+/// thread works, with the one role every agent actor has, which changes
+/// through `agent.set_role` (DESIGN.md §2.4, §8 *Share dialog*). Your own
+/// role shows as text.
 pub(super) struct ShareList {
     session: Entity<Session>,
     rows: Vec<ShareRow>,
@@ -406,7 +425,6 @@ pub(super) struct ShareList {
 }
 
 struct ShareRow {
-    id: ActorId,
     actor: Actor,
     role: Role,
     is_you: bool,
@@ -421,6 +439,36 @@ const ROLES: [(Role, &str, &str); 3] = [
     (Role::Viewer, "Viewer", "viewer"),
 ];
 
+/// Where `role` is in [`ROLES`].
+fn role_index(role: Role) -> Option<usize> {
+    ROLES.iter().position(|(candidate, ..)| *candidate == role)
+}
+
+/// Whose role a row sets.
+#[derive(Clone, Copy)]
+enum RoleHolder {
+    /// One person.
+    Person(ActorId),
+    /// Every agent actor, now and later.
+    Agents,
+}
+
+impl RoleHolder {
+    /// The command that gives this holder `role` (`editor`, `commenter`,
+    /// `viewer`).
+    fn set_role(self, role: &str) -> RunCommand {
+        match self {
+            RoleHolder::Person(actor) => RunCommand::with_arguments(
+                "actor.set_role",
+                json!({ "actor": actor, "role": role }),
+            ),
+            RoleHolder::Agents => {
+                RunCommand::with_arguments("agent.set_role", json!({ "role": role }))
+            }
+        }
+    }
+}
+
 impl ShareList {
     pub(super) fn new(
         session: Entity<Session>,
@@ -428,8 +476,8 @@ impl ShareList {
         cx: &mut Context<Self>,
     ) -> Self {
         let session_events = cx.subscribe_in(&session, window, |this, _, event, window, cx| {
-            if matches!(event, SessionEvent::Actor(_)) && this.roles_changed(cx) {
-                this.rebuild(window, cx);
+            if matches!(event, SessionEvent::Actor(_)) {
+                this.refresh(window, cx);
             }
         });
         let mut list = Self {
@@ -441,47 +489,70 @@ impl ShareList {
         list
     }
 
-    fn roles_changed(&self, cx: &App) -> bool {
-        let editor = self.session.read(cx).editor();
-        let current: Vec<(ActorId, Role)> = editor
+    /// The rows as the file has them now: each person with their role, then
+    /// Claude with the agents' role.
+    fn current(editor: &Editor) -> Vec<(RoleHolder, Actor, Role)> {
+        editor
             .actors()
-            .map(|actor| (actor.id, actor.role))
-            .collect();
-        current
-            != self
-                .rows
+            .filter(|actor| actor.kind == ActorKind::Human)
+            .map(|actor| {
+                (
+                    RoleHolder::Person(actor.id),
+                    Actor::from_editor(actor),
+                    actor.role,
+                )
+            })
+            .chain(std::iter::once((
+                RoleHolder::Agents,
+                Actor::agent(AGENT_NAME),
+                editor.agent_role(),
+            )))
+            .collect()
+    }
+
+    /// Follows the file: new roles show in the rows' selects, kept as they
+    /// are so a focused select keeps focus; someone joining or leaving
+    /// rebuilds the rows.
+    fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let current = Self::current(self.session.read(cx).editor());
+        let same_people = current.len() == self.rows.len()
+            && current
                 .iter()
-                .map(|row| (row.id, row.role))
-                .collect::<Vec<_>>()
+                .zip(&self.rows)
+                .all(|((_, actor, _), row)| *actor == row.actor);
+        if !same_people {
+            self.rebuild(window, cx);
+            return;
+        }
+        for ((_, _, role), row) in current.into_iter().zip(&mut self.rows) {
+            if row.role != role {
+                row.role = role;
+                row.select
+                    .update(cx, |select, cx| select.set_selected(role_index(role), cx));
+                cx.notify();
+            }
+        }
     }
 
     fn rebuild(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let editor = self.session.read(cx).editor();
         let you = editor.you();
-        let actors: Vec<_> = editor
-            .actors()
-            .map(|actor| (actor.id, Actor::from_editor(actor), actor.role))
-            .collect();
-        self.rows = actors
+        let rows = Self::current(editor);
+        self.rows = rows
             .into_iter()
-            .map(|(id, actor, role)| {
-                let index = ROLES.iter().position(|(candidate, ..)| *candidate == role);
+            .map(|(holder, actor, role)| {
+                let index = role_index(role);
                 let select =
                     cx.new(|cx| Select::new(ROLES.iter().map(|(_, label, _)| *label), index, cx));
                 let changes = cx.subscribe_in(&select, window, move |_, _, event, window, cx| {
                     let SelectEvent::Changed(index) = event;
-                    let role = ROLES[*index].2;
-                    let set_role = RunCommand::with_arguments(
-                        "actor.set_role",
-                        json!({ "actor": id, "role": role }),
-                    );
+                    let set_role = holder.set_role(ROLES[*index].2);
                     window.dispatch_action(Box::new(set_role), cx);
                 });
                 ShareRow {
-                    id,
                     actor,
                     role,
-                    is_you: id == you,
+                    is_you: matches!(holder, RoleHolder::Person(id) if id == you),
                     select,
                     _changes: changes,
                 }

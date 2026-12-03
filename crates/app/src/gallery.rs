@@ -106,7 +106,7 @@ impl Gallery {
         let tooltip = Tooltip::builder("Frame", Some("f".into()))(window, cx);
         let dialog = Self::sample_dialog(cx);
         let command_bar = cx.new(|cx| {
-            let mut bar = CommandBar::new(crate::commands::blank_catalog(), window, cx);
+            let mut bar = CommandBar::new(crate::commands::blank_catalog(cx), window, cx);
             bar.set_query("ali", cx);
             bar
         });

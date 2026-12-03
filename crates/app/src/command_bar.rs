@@ -1,6 +1,8 @@
 //! The command bar (DESIGN.md §6, §8): `cmd-K`, floating at the top center,
 //! 560px wide. One 40px field, then up to eight result rows (label, id in
-//! mono, shortcut); the last row always asks Claude.
+//! mono, shortcut); the last row always asks Claude: `↩` in a new thread,
+//! `⌘↩` (or the row clicked with ⌘ held) in the thread open in the Threads
+//! region, if one is.
 
 use gpui::{
     App, Context, EventEmitter, FocusHandle, Focusable, HighlightStyle, IntoElement, KeyBinding,
@@ -20,10 +22,12 @@ use crate::{
     theme::{Theme, ThemeStyled, TypeStyle, metrics, motion, radius},
 };
 
-actions!(command_bar, [SelectNextResult, SelectPreviousResult]);
+actions!(
+    command_bar,
+    [SelectNextResult, SelectPreviousResult, AskInOpenThread]
+);
 
 const KEY_CONTEXT: &str = "CommandBar";
-const AGENT_NAME: &str = "Claude";
 
 /// Binds result navigation. Call once at startup.
 pub fn bind_keys(cx: &mut App) {
@@ -33,6 +37,16 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("up", SelectPreviousResult, context),
         KeyBinding::new("ctrl-n", SelectNextResult, context),
         KeyBinding::new("ctrl-p", SelectPreviousResult, context),
+        // ⌘ on macOS, Ctrl elsewhere, as `cmd` in the keymap's notation.
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-enter"
+            } else {
+                "ctrl-enter"
+            },
+            AskInOpenThread,
+            context,
+        ),
     ]);
 }
 
@@ -41,8 +55,11 @@ pub fn bind_keys(cx: &mut App) {
 pub enum CommandBarEvent {
     /// Run this command id.
     Run(RunCommand),
-    /// Send this request to the agent.
+    /// Start a new thread with this request.
     Ask(SharedString),
+    /// Send this request in the thread open in the Threads region (a new
+    /// thread when none is open).
+    Continue(SharedString),
     /// Closed without choosing (Esc or a click outside).
     Dismissed,
 }
@@ -60,6 +77,9 @@ pub struct CommandBar {
     commands: Vec<CommandInfo>,
     results: Vec<Result>,
     highlighted: usize,
+    /// The title of the thread open in the Threads region, which ⌘↩
+    /// continues.
+    open_thread: Option<SharedString>,
     _subscription: Subscription,
 }
 
@@ -85,10 +105,19 @@ impl CommandBar {
             commands,
             results: Vec::new(),
             highlighted: 0,
+            open_thread: None,
             _subscription: subscription,
         };
         bar.update_results(cx);
         bar
+    }
+
+    /// Lets ⌘ turn the Ask Claude row into continuing the thread titled
+    /// `title`, open in the Threads region. Without it (the list is shown)
+    /// ⌘ changes nothing.
+    pub fn continuing(mut self, title: impl Into<SharedString>) -> Self {
+        self.open_thread = Some(title.into());
+        self
     }
 
     /// Replaces the query (the gallery shows a typed state).
@@ -177,13 +206,32 @@ impl CommandBar {
                 cx.emit(CommandBarEvent::Run(result.command.action()))
             }
             Some(_) => {}
-            None => {
-                let query = self.query(cx);
-                if !query.is_empty() {
-                    cx.emit(CommandBarEvent::Ask(query.into()));
-                }
-            }
+            None => self.ask(false, cx),
         }
+    }
+
+    /// Asks Claude what was typed: in a new thread, or with `in_open_thread`
+    /// in the open thread. Nothing happens for an empty query.
+    fn ask(&mut self, in_open_thread: bool, cx: &mut Context<Self>) {
+        let query = self.query(cx);
+        if query.is_empty() {
+            return;
+        }
+        cx.emit(if in_open_thread {
+            CommandBarEvent::Continue(query.into())
+        } else {
+            CommandBarEvent::Ask(query.into())
+        });
+    }
+
+    fn ask_in_open_thread(&mut self, _: &AskInOpenThread, _: &mut Window, cx: &mut Context<Self>) {
+        self.ask(true, cx);
+    }
+
+    /// Whether the Ask Claude row continues the open thread now: ⌘ is held
+    /// and a thread is open.
+    fn continues(&self, window: &Window, cx: &App) -> bool {
+        self.open_thread.is_some() && window.modifiers().secondary(cx)
     }
 
     fn on_input_event(
@@ -250,6 +298,16 @@ fn result_row(
     highlighted: bool,
     cx: &mut Context<CommandBar>,
 ) -> gpui::Stateful<gpui::Div> {
+    row_frame(index, highlighted, cx)
+        .on_click(cx.listener(move |bar, _, _, cx| bar.choose(index, cx)))
+}
+
+/// A result row's box, without what a click does.
+fn row_frame(
+    index: usize,
+    highlighted: bool,
+    cx: &mut Context<CommandBar>,
+) -> gpui::Stateful<gpui::Div> {
     let colors = *Theme::of(cx).colors();
     div()
         .id(("result", index))
@@ -262,18 +320,20 @@ fn result_row(
         .type_style(TypeStyle::Ui)
         .when(highlighted, |this| this.bg(colors.surface_hover))
         .hover(|style| style.bg(colors.surface_hover))
-        .on_click(cx.listener(move |bar, _, _, cx| bar.choose(index, cx)))
 }
 
 impl Render for CommandBar {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = *Theme::of(cx).colors();
         let query = self.query(cx);
         let ask_index = self.results.len();
         let ask_label = if query.is_empty() {
-            format!("Ask {AGENT_NAME}")
+            format!("Ask {}", misketch_editor::AGENT_NAME)
         } else {
-            format!("Ask {AGENT_NAME}: \u{201C}{query}\u{201D}")
+            format!(
+                "Ask {}: \u{201C}{query}\u{201D}",
+                misketch_editor::AGENT_NAME
+            )
         };
         let rows: Vec<_> = self
             .results
@@ -281,20 +341,47 @@ impl Render for CommandBar {
             .enumerate()
             .map(|(index, result)| self.render_result(index, result, cx).into_any_element())
             .collect();
-        let ask = result_row(ask_index, self.highlighted == ask_index, cx)
+        let (destination, keys) = match self.open_thread.clone() {
+            Some(title) if self.continues(window, cx) => (format!("in {title}"), "cmd-enter"),
+            _ => ("new thread".to_owned(), "enter"),
+        };
+        let continues = self.open_thread.is_some();
+        let ask = row_frame(ask_index, self.highlighted == ask_index, cx)
+            .on_click(cx.listener(move |bar, event: &gpui::ClickEvent, _, cx| {
+                bar.ask(continues && event.modifiers().secondary(cx), cx)
+            }))
             .text_color(if query.is_empty() {
                 colors.text_3
             } else {
                 colors.text
             })
             .child(Icon::Send.element().text_color(colors.text_2))
-            .child(div().flex_1().min_w_0().truncate().child(ask_label));
+            .child(div().flex_none().max_w_2_3().truncate().child(ask_label))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .type_style(TypeStyle::Label)
+                    .text_color(colors.text_3)
+                    .child(destination),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .type_style(TypeStyle::Label)
+                    .text_color(colors.text_3)
+                    .child(keymap::display(keys)),
+            );
         let theme = Theme::of(cx);
         let panel = div()
             .id("command-bar")
             .key_context(KEY_CONTEXT)
             .on_action(cx.listener(Self::select_next))
             .on_action(cx.listener(Self::select_previous))
+            .on_action(cx.listener(Self::ask_in_open_thread))
+            // ⌘ turns the Ask Claude row into continuing the open thread.
+            .on_modifiers_changed(cx.listener(|_, _, _, cx| cx.notify()))
             .occlude()
             .w(metrics::COMMAND_BAR_WIDTH)
             .floating(theme)

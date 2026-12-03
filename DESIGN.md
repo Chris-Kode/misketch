@@ -29,7 +29,7 @@ These are product rules that shape the interface. They outrank visual preference
 3. **One history.** Every entry names its actor. Undo is per actor: your undo never reverts someone else's work. Any actor's run can be reverted as one step by anyone with edit rights.
 4. **Same permissions.** The agent has a role in the file (viewer, commenter, editor) like any collaborator, shown in the same share dialog.
 5. **Always identifiable.** Parity is about ability, not identity. An agent is always marked as an agent (section 7), and no human can take the agent marker.
-6. **Addressed like a person.** You reach the agent where you reach people: an @mention in a comment, a message in the file thread, or the command bar. Its replies appear in the same places.
+6. **Addressed like a person.** You reach the agent where you reach people: an @mention in a comment, a message in a thread, or the command bar. Its replies appear in the same places. Every thread action is also a command (`thread.new`, `thread.stop`), so the command bar and the agent reach it without the panel.
 
 ## 3. Color
 
@@ -74,7 +74,7 @@ Other actors' colors. Each is used for that actor's cursor, name tag and selecti
 | `--presence-5` | `#8E86E8` | |
 | `--presence-6` | `#C4835A` | |
 
-With more than six other humans, colors repeat; the name tag disambiguates. Several agents share `--presence-agent` and differ by name.
+With more than six other humans, colors repeat; the name tag disambiguates. Every agent actor is named Claude and shares `--presence-agent`: one joins the file per working thread, and its status line and its thread tell them apart.
 
 ### 3.4 Status
 
@@ -128,6 +128,7 @@ A 4px base: `4 / 8 / 12 / 16 / 24 / 32 / 48`.
 | Measure | Value |
 |---|---|
 | Row height (layers, menus, history) | 28px |
+| Thread row (two lines of 16px plus 4px above and below) | 40px |
 | Control height (button, field, select) | 24px in panels, 28px in dialogs |
 | Icon size / hit target | 16px / 24px minimum, 28px in toolbars |
 | Panel padding | 12px horizontal, 8px between groups, hairline + 12px between sections |
@@ -166,17 +167,22 @@ No blur, no translucency, no inner glows, no stacked shadows.
 │ 240px    │                   canvas                      │ 264px     │
 │          │                                               │           │
 │ ──────── │              ┌──────────────┐                 │ ───────── │
-│ history  │              │   toolbar    │                 │ thread    │
+│ history  │              │   toolbar    │                 │ threads   │
 └──────────┴──────────────┴──────────────┴─────────────────┴───────────┘
 ```
 
 - **Canvas** fills everything not taken by a panel. It is the only region with color. A 1px dot grid in `--rule` appears from 400% zoom; rulers are optional and off by default.
-- **Top bar** (40px): file name and page switcher at the left; at the right, the actor row (avatars of everyone in the file, the agent included), share, and the zoom level in mono. On macOS, dragging empty top bar space more than 4px moves the window and a double-click there does the system's title bar action; a click stays a click.
-- **Project tabs**: a project window holds one or more projects, the app's own tabs (not the system's). With two or more, a 28px strip under the top bar in `--surface` with a `--rule` hairline below shows one tab per project, sharing the width equally, divided by hairlines. Each tab shows the project name centered in `--type-ui`, truncated; the shown project's tab is `--surface-raised` with `--text`, the others `--text-2` (hover `--surface-hover`). A tab whose project has the agent at work in the background carries the agent's 6px square marker after its name. A quiet close icon button appears at a tab's left on hover; middle-click also closes. Pressing a tab shows that project (tabs act on press, as system tabs do). New and opened projects become tabs of the current window; Move tab to new window and Merge all windows split and join them. With one project there is no strip.
+- **Top bar** (40px): file name and page switcher at the left; at the right, the actor row (avatars of everyone in the file: humans in join order, then one Claude avatar per agent actor in the order its thread started, then the one an MCP client such as Claude Code in a terminal works through while it is in the file; none when no thread works or waits on an answer and no client works), share, and the zoom level in mono. On macOS, dragging empty top bar space more than 4px moves the window and a double-click there does the system's title bar action; a click stays a click.
+- **Project tabs**: a project window holds one or more projects, the app's own tabs (not the system's). With two or more, a 28px strip under the top bar in `--surface` with a `--rule` hairline below shows one tab per project, sharing the width equally, divided by hairlines. Each tab shows the project name centered in `--type-ui`, truncated; the shown project's tab is `--surface-raised` with `--text`, the others `--text-2` (hover `--surface-hover`). A tab whose project has a thread at work in the background carries the agent's 6px square marker after its name. A quiet close icon button appears at a tab's left on hover; middle-click also closes. Pressing a tab shows that project (tabs act on press, as system tabs do). New and opened projects become tabs of the current window; Move tab to new window and Merge all windows split and join them. With one project there is no strip. Quitting keeps the open windows and their tabs: the next launch reopens the same projects as tabs in the same order and windows, each showing the tab it showed (a project whose folder is gone is left out, silently); `misketch <folder>` opens that project instead, and when every tab was closed before quitting, launch reopens the last project as before.
 - **Left panel** (240px, resizable 200–400): *Layers* above, *History* below, split by a draggable hairline. The upper region has two modes, *Layers* and *Assets*: both names sit in its title row, the current one in `--text`, the other in `--text-2` (hover `--text`); click a name to switch. No tabs, no underline.
-- **Right panel** (264px, fixed): *Inspector* for the current selection above, *Thread* below. The Inspector has two modes, *Design* (how the selection looks) and *Prototype* (what it does when the prototype is played), switched in its title row exactly as *Layers* and *Assets* are. The title row stays put while the sections scroll.
+- **Right panel** (264px, fixed): *Inspector* for the current selection above, *Threads* below, split by a draggable hairline as the left panel is (Threads take 42% of the panel's height at first, and between 15% and 80% of it; each part keeps at least three 28px rows). Where the hairline is left when a drag ends is kept app-wide, as the window's size and place are (it suits this machine's screen, not one project): every project window opens with it, after a restart too. The Inspector has two modes, *Design* (how the selection looks) and *Prototype* (what it does when the prototype is played), switched in its title row exactly as *Layers* and *Assets* are. The title row stays put while the sections scroll.
+- **Threads region**: the project's conversations with Claude, kept and many. Two views share one 28px title row and one composer at the bottom (section 8, from *Thread row* to *Asking about a selection*):
+  - *List*: the title row reads `Threads` in `--type-ui-strong` with a quiet *MCP servers…* icon button (settings) at the right; under it a 28px *New thread* row, then one thread row per thread, scrolling. Sending from the composer here starts a new thread and opens it.
+  - *Open thread*: the title row holds a quiet back icon button (chevron left, tooltip `Back to threads`) at the left, placed 8px from the panel edge so its icon lines up with the 12px padding, then the thread's title in `--type-ui-strong`, truncated (`New thread` in `--text-2` until the first message), then a quiet *More* icon button at the right with *Rename*, *Show comment* (threads started in a comment), *Stop* (while it works), a hairline, *MCP servers…*, a hairline and *Delete thread…*. Under the title row, one `--type-label` `--text-2` line (12px side padding, 4px below) names the model: the model id the Claude Code CLI reported for the thread's last run (`claude-opus-4-5`), or the chosen alias (`opus`) until it has reported; truncated at the end. Then the messages, then the composer.
+  - *Rename* turns the title into a field in place (Field treatment, 24px); Enter saves, Esc cancels. Double-click on the title does the same. *Delete thread…* opens a dialog (section 10 has the copy); it is disabled while the thread works.
+  - Opening a thread from the list, the command bar or a comment switches to the open view; back returns to the list with that thread's row selected.
 - **Toolbar**: floating, bottom center, 40px tall, one row of tools. It is the only floating element present at rest.
-- **Command bar** (`⌘K`): floating, top center, 560px wide. Runs any command by name and takes a plain-language request for the agent in the same field.
+- **Command bar** (`⌘K`): floating, top center, 560px wide. Runs any command by name and takes a plain-language request for the agent in the same field: `↩` starts a new thread, `⌘↩` continues the open one.
 - Both side panels collapse with `⌘\`. With panels hidden, presence, toolbar and command bar still work, so the canvas alone is a complete interface.
 - Minimum window 960 × 600. Below 1200px wide the right panel overlays the canvas instead of pushing it.
 
@@ -191,7 +197,7 @@ One component, **Actor**, draws every participant. It has the same four parts fo
 | **Cursor** | The same 16px arrow for everyone, filled with the actor's presence color, 1px `--surface-raised` outline. Your own cursor is the system cursor. |
 | **Name tag** | Attached 12px right and 14px below the cursor tip. Height 18px, padding 0 6px, `--radius-1`, presence color fill, `--presence-ink` text in `--type-tag`. |
 | **Selection** | 1px outline in the presence color around what the actor has selected, plus the name tag at the outline's top-left. No handles: handles belong only to your own selection. |
-| **Avatar** | 20px circle in the top bar, 2px ring in the presence color. Click to follow that actor's viewport. |
+| **Avatar** | 20px circle in the top bar, 2px ring in the presence color. Click to follow that actor's viewport (`view.follow`); the tooltip reads `Follow Ana`, and for an agent `Follow Claude: <thread title>` (`Follow Claude` for an MCP client's agent, which no thread owns). |
 
 ### 7.2 Marking an agent
 
@@ -207,30 +213,40 @@ Nothing else. No icon of a robot, star or spark.
 
 A name tag may carry a short status after the name, separated by a middle dot, in the same mono type:
 
-`■ Claude · reading 12 layers` `■ Claude · editing` `■ Claude · needs an answer` `Ana · typing`
+`■ Claude · reading Header` `■ Claude · creating 12 layers` `■ Claude · needs an answer` `Ana · typing`
+
+An agent actor is in the file only while its thread works or waits on an answer. It joins when the run starts (its cursor appears at its first target) and leaves when the run ends.
 
 | State | Canvas | Tag |
 |---|---|---|
-| Idle | Cursor parked at the last position, 60% opacity | Name only |
-| Reading | 1px *dashed* outline in the presence color on the layers being inspected | `reading N layers` |
-| Editing | Solid 1px selection outline; changes appear as they are made | `editing` |
-| Waiting on a person | Cursor stays at the object in question | `needs an answer`, and a thread message |
-| Done | Outline clears after 600ms | `done · N changes` for 4s, then name only |
-| Stopped or failed | Outline clears at once | `stopped` in the tag; reason in the thread |
+| Idle (humans only) | Cursor parked at the last position, 60% opacity | Name only |
+| Reading | 1px *dashed* outline in the presence color on the layers being inspected | `reading <layer name>` for one layer, `reading N layers` for more |
+| Editing | Solid 1px selection outline; changes appear as they are made | The activity (`creating 12 layers`, `renaming Header`), or `editing` |
+| Waiting on a person | Cursor stays at the object in question until the person answers in the thread or dismisses the question | `needs an answer`, and a thread message |
+| Done | Outline clears after 600ms | `done · N changes` for 4s; then cursor and tag fade out and the actor leaves |
+| Stopped or failed | Outline clears at once | `stopped` for 4s; then cursor and tag fade out and the actor leaves; reason in the thread |
 
-Humans get the same states where they apply (idle, editing, typing).
+A thread that waits for a free slot (`waiting`) has no actor in the file, so no cursor and no avatar. Humans get the same states where they apply (idle, editing, typing).
+
+**Activity words.** While an agent works, its tag and its thread name what it is doing, from the command it runs: `reading`, `creating`, `renaming`, `moving`, `resizing`, `styling`, `deleting`, `editing`, each followed by the layer's name for one layer or `N layers` for more. A command with no layer target reads `editing`; work outside the file (reading the project folder, searching the web) reads `working`.
 
 ### 7.4 Presence beyond the canvas
 
 - **Layers:** a row selected by another actor shows a 2px bar in their color on its left edge.
 - **Inspector:** a field another actor is changing shows a 1px outline in their color and their tag above it; the field is read-only for you until they release it.
-- **History:** each row is `actor marker · command label · time`. An agent run is one collapsible group headed by the request that started it, with **Revert run** on hover.
-- **Thread and comments:** messages are left-aligned rows, never bubbles. Each begins with the avatar and name; agent messages use the square avatar. A message that changed the file ends with a mono line such as `14 changes · view in history`.
-- **Follow mode:** following any actor frames your viewport with a 2px border in their color and a tag reading `following Claude · esc to stop`.
+- **History:** each row is `actor marker · command label · time`. An agent run is one collapsible group headed by the request that started it, with **Revert run** on hover, and **Stop** on hover while the run works and a thread owns it (an MCP client's run has no Stop: the client decides when it stops). Entries keep their actor's marker and name after the actor has left the file, and Revert run keeps working.
+- **Threads and comments:** messages are left-aligned rows, never bubbles. Each begins with the avatar and name; agent messages use the square avatar. A message that changed the file ends with a mono line such as `14 changes · view in history`. A person's message shows what it carried: the selection chip and reference image thumbnails under its text (section 8, *Selection chip*, *Reference image*).
+- **Follow mode:** following any actor frames your viewport with a 2px border in their color and a tag reading `following Claude · esc to stop`. Following an agent actor ends when it leaves the file.
 
 ### 7.5 Control
 
-Shown wherever an agent run is visible (tag menu, thread, history group): **Stop**, **Revert run**, **Follow**. `Esc` twice stops every agent run you started.
+Shown wherever an agent run is visible (tag menu, open thread, thread row menu, comment popover, history group): **Stop**, **Revert run**, **Follow**.
+
+- **Stop** acts on one thread: the one whose run it is shown with. Stop on a history run group stops that run's thread; `thread.stop` (`⌘.`) stops the open thread, so only the open thread's More menu shows `⌘.` next to Stop. Stopping a waiting thread cancels its request before it starts. A run whose Claude Code process has not stopped 5s after Stop is ended by misketch: the run ends as stopped, with a problem that says so (section 10), and its slot goes to the next thread.
+- `Esc` twice stops every thread you started, in every window (`agent.stop`, *Stop all threads*).
+- **Revert run** reverts one run as one step, whether or not its actor is still in the file.
+- **Follow** follows that thread's actor; it is offered only while the actor is in the file.
+- **Dismiss** on a `needs an answer` question ends the wait without answering: the cursor fades out and the actor leaves.
 
 ## 8. Components
 
@@ -262,11 +278,64 @@ Shown wherever an agent run is visible (tag menu, thread, history group): **Stop
 
 **Segmented control.** A field-like 24px box of equal options (icons with tooltips, or short labels); the chosen one `--surface-active` with `--text`, the others `--text-2`.
 
+**Select.** A field-like 24px box (`--surface-raised`, 1px `--rule` border, `--rule-strong` on hover, `--radius-2`, 8px left and 4px right padding): the chosen option in `--type-ui` `--text` (none chosen: `Mixed` in `--text-3`) and a 16px chevron down in `--text-2`. It opens a menu of the options with the chosen one checked. *Quiet kind*, for a compact row where a box would be noise (the composer's model and thinking): no border and no fill at rest, label in `--text-2`, hover `--surface-hover` with `--text`, `--surface-active` while open, as wide as its label; the top bar's page switcher treatment. A quiet select always has a tooltip naming what it chooses.
+
 **Export preview.** In the inspector's Export section, the selection rendered on a checkerboard in a 96px-tall box, contained, with a hairline border.
 
 **Search list.** A search field (accent border while open) over 28px rows, eight visible, grouped under mono `--text-2` headers; rows may carry a swatch, a check mark and a mono `--text-3` detail.
 
-**Command bar.** One 40px field, then up to eight result rows. Each result shows the command label, its id in mono `--text-3`, and its shortcut. The last row is always `Ask Claude: "<what you typed>"`.
+**Command bar.** One 40px field, then up to eight result rows. Each result shows the command label, its id in mono `--text-3`, and its shortcut. The last row is always `Ask Claude: "<what you typed>"`, with `new thread` in its id column and `↩` as its shortcut: it starts a new thread. Holding ⌘ turns it into continuing the thread open in the Threads region: the id column reads `in <thread title>` (truncated) and the shortcut `⌘↩`; if that thread works, the request queues there. With the list shown there is no open thread, and ⌘ changes nothing. Either way the Threads region then shows that thread, so the request and its reply are in view.
+
+**Thread row.** 40px, 12px side padding, 4px above and below, two lines:
+
+1. The title in `--type-ui` `--text`, truncated, and at the right the time of last activity in mono `--type-label` `--text-2`: `14:05` today, `Mon` within the week, `3 Dec` before.
+2. The status line in mono `--type-label` `--text-2`, truncated. While the thread works: the agent's 6px square marker in `--presence-agent`, 4px, then `<activity> · N changes · Ns` (`editing · 4 changes · 12s`; past a minute `1m 12s`); the activity truncates first, the count and time always show. Otherwise one of `waiting`, `needs an answer` (in `--text`, so it reads first without relying on color), `stopped`, `N changes` (all of the thread's runs) or `no changes`. A thread started in a comment puts `in a comment · ` before a resting status (`in a comment · 3 changes`).
+
+Hover `--surface-hover`, and the time gives way to a quiet *More* icon button with *Open*, *Rename*, *Show comment*, *Stop* (while it works; no shortcut, since `⌘.` stops the open thread), a hairline and *Delete thread…*; right-click opens the same menu. Selected (the thread you opened last, or the keyboard highlight) `--accent-wash` with the title in `--type-ui-strong`. Click opens the thread; double-click renames in place. Order: working threads, newest start first; then waiting threads in the order they will start; then all others by last activity, newest first. A row keeps its place while hovered, focused or renaming, and moves only when its state changes. The *New thread* row above the list is a Row: plus icon, `New thread`, `⌥⌘N` in mono `--text-3`. With no threads, the list holds the empty state line (section 10) and no button: the composer under it is the action. While Claude Code cannot be found, the empty state line reads the problem instead (what is wrong and what to do); with threads, the problem stands under the *New thread* row as a problem line (the 16px warning icon, 4px, then the text in `--type-body` `--danger`; 12px side padding, 8px above and below), above the rows.
+
+**Open thread.** Messages as in section 7.4, 16px apart, 12px side padding, kept scrolled to the newest while a reply streams. Each message: the 20px avatar, 8px, then a header line (name in `--type-ui-strong`; time in mono `--type-label` `--text-2`; for a message that came from a comment, `· in a comment` as an `--accent` link that jumps to the pin) and the text in `--type-body` `--text`; a problem is `--danger` text after a 16px warning icon. Under the text, 4px apart, whichever apply:
+
+- *Activity line* of the working reply: `<activity> · N changes · Ns`, mono `--type-label` `--text-2`, truncated as in the thread row; under it, on a row of their own, quiet *Follow* and *Stop*. A waiting thread shows instead the waiting sentence (section 10) in `--type-body` `--text-2`, with *Stop* on a row under it.
+- *Changes line* of a finished run: `N changes · view in history`, `· reverted` after a revert, then quiet *Revert run*.
+- On a reply that asks a question: quiet *Dismiss*. Answering is sending a message.
+- On the latest reply, when its run stopped or failed: quiet *Retry*, which sends the same request again in this thread with the thread's current model and thinking. It is disabled while Claude Code cannot be found.
+- On a person's message: the selection chip and the reference images it carried.
+
+Controls are quiet buttons 4px apart, shifted 8px left so their labels line up with the text. *Queued messages* follow the working reply in sending order: the same row with the text in `--text-2`, `· queued` after the time, and quiet *Cancel*, which removes it unsent. When the run ends, the first queued message is sent and becomes an ordinary message. A thread with no messages shows the empty state line.
+
+**Composer.** At the bottom of both Threads views, 12px side padding, 12px below. A field box (`--surface-raised`, 1px `--rule` border, `--radius-2`, focus ring while typing, at least 28px tall, 8px left padding) with the send icon button (send, `↩`, disabled while empty) at its bottom right. Inside, from the top, 4px from the box edges and 4px apart: the selection chip, the reference images, then the text in `--type-body`, growing to 6 lines and then scrolling. `↩` sends, `⇧↩` breaks the line. Placeholder: `Ask Claude in a new thread` in the list, `Ask Claude` in an open thread, `Ask Claude after this run` while the open thread works (sending then queues). 4px under the box, a 24px row of two quiet selects 4px apart, from the box's left edge:
+
+| Select | Tooltip | Options | Trigger reads |
+|---|---|---|---|
+| Model | `Model` | Fable, Opus, Sonnet, Haiku | The option (`Opus`) |
+| Thinking | `Thinking` | Low, Medium, High, Extra high, Max | `<option> thinking` (`Extra high thinking`) |
+
+In an open thread they set that thread's choice, used from its next message on; a working run keeps the one it started with. In the list they set the choice for the next new thread. A new thread takes the last choice; before any choice, Opus and Medium.
+
+**Selection chip.** Shows your canvas selection in the composer and follows it while you type: for one layer, its 16px type icon in `--text-2` and its name in `--type-ui` `--text`; for several, `N layers` in mono `--type-label` `--text`. A 24px box, `--surface-active`, `--radius-2`, 4px left padding, no wider than the composer, the name truncated, ending in a quiet 24px close icon button (tooltip `Remove selection`). Removing it, with the button or with Backspace at the start of an empty composer, sends the next message without the selection; the chip comes back when your selection changes. With nothing selected there is no chip. On a sent message the chip has no close button, and pressing it selects the layers that still exist.
+
+**Reference image.** A 48px square thumbnail, the image cropped to fill, 1px `--rule` border, `--radius-2`; thumbnails sit in one row 4px apart, at most 4 per message. Images enter by dropping image files (PNG, JPEG, GIF, WebP) anywhere on the Threads region or by pasting into the composer. While such files are dragged over the region, the composer box takes a 1px `--accent` border and an `--accent-wash` fill and, when empty, the placeholder `Drop to add an image`; with 4 images attached, or for files that are not images, it shows no drop state and a drop reports the problem in a toast. On hover or focus a thumbnail shows its remove control: the 16px close icon in `--text` on a 16px `--surface-raised` square with a 1px `--rule-strong` border and `--radius-1`, 2px inside the top-right corner, with a 24px hit target (tooltip `Remove image`). The tooltip of the thumbnail itself is its file name and size (`moodboard.png · 1200 × 800px`). On a sent message thumbnails have no remove control.
+
+**Thread commands.** Every thread action is a command (section 2); the panel's controls, the comment popover and the thread menus run the same commands with the thread as a `thread` argument.
+
+| Command | Label | Shortcut | Does |
+|---|---|---|---|
+| `thread.new` | New thread | `⌥⌘N` | Shows an empty open thread and focuses the composer; the thread is kept once its first message is sent |
+| `thread.next` | Show next thread | `⇧⌘J` | Opens the thread after the open one in list order (from the list: the first), wrapping |
+| `thread.list` | Show threads | | Shows the list |
+| `thread.stop` | Stop thread | `⌘.` | Stops the open thread's run, or cancels its waiting request; with the list shown, the selected row's |
+| `thread.rename` | Rename thread | | Renames the open thread (with the list shown, the selected row) in place, or at once with a `name` argument |
+| `thread.delete` | Delete thread… | | Opens the delete dialog for the open thread, or with the list shown for the selected row |
+| `thread.retry` | Retry | | Sends the open thread's stopped or failed request again, with the thread's current model and thinking (*Retry*) |
+| `thread.dismiss` | Dismiss question | | Ends the open thread's wait for an answer without answering (*Dismiss*) |
+| `thread.cancel_queued` | Cancel queued message | | Removes one of the open thread's queued messages unsent: the one whose id is the `message` argument (each queued message keeps its id while it is queued; *Cancel* passes its own), else the last queued. A message sent meanwhile is not removed |
+| `thread.ask_about_selection` | Ask Claude about this | `⌘J` | Shows a new open thread with the selection chip and focuses the composer |
+| `thread.quick_action` | Ask Claude to rename layers · Ask Claude to tidy the layout · Ask Claude to make it responsive | | Three entries, with `{"action": "rename_layers" \| "tidy_layout" \| "make_responsive"}`: sends that request (section 10) about the selection in a new thread at once and shows it |
+| `agent.stop` | Stop all threads | `⎋ ⎋` | Stops every thread you started, in every window |
+
+The commands that need a selection (`thread.ask_about_selection`, `thread.quick_action`) are disabled without one, and every thread command that starts a run is disabled while Claude Code cannot run.
+
+**Asking about a selection.** The layer context menu (the layers panel, and right-click on a selection on the canvas) ends with a group after a hairline: *Ask Claude about this* `⌘J`, then *Ask Claude to rename layers*, *Ask Claude to tidy the layout*, *Ask Claude to make it responsive*. The command bar lists the same four commands.
 
 **Find bar** (`⌘F`). Floating, at the top right of the canvas, 8px from its edges, 320px wide, 8px padding. A field row (the search field, the match count in mono `--type-label` `--text-3`, then previous, next, replace and close icon buttons), an optional replace row (field and a default *Replace all* button), then up to eight result rows (28px, layer icon and name, text matches with the matching line in `--text-2`). Esc closes it and returns focus to the canvas.
 
@@ -276,6 +345,12 @@ Shown wherever an agent run is visible (tag menu, thread, history group): **Stop
 
 **Dialog.** Modal level, 400px wide, 16px padding, title in `--type-title`, actions right-aligned with the primary action last. The wide variant, for tables such as local variables, is 800 × 520px with a close button in the title row instead of actions.
 
+**Share dialog.** Everyone in the file as 28px rows: avatar, name in `--type-ui`, then a 96px role select at the right (your own role as `--text-2` text). Claude is listed once, whether or not a thread works, with `agent` in mono `--type-label` `--text-2` before its role; that role applies to every agent actor.
+
+**Comment popover.** Floating, 264px wide, 12px padding, its parts 12px apart, beside its pin and always inside the visible canvas (not under a panel that overlays it): 8px right of the pin, or 8px left of it when the right side has no room; level with the pin's top, or, for a pin in the lower half of the canvas, level with its bottom and growing upward. It holds the messages (avatar, name, time, text), then Claude's block while the comment's thread works, waits or needs an answer, then the reply field (24px, Field treatment), then *Resolve* or *Reopen* (quiet, right-aligned). Claude's block is a line with the agent's 6px square marker in `--presence-agent`, 4px, and the thread's status in mono `--type-label` `--text-2`, truncated as in the thread row (`editing · 4 changes · 12s`, `waiting`, `needs an answer` in `--text`), then quiet *Stop* (*Dismiss* for a question) and quiet *Open thread*. When the run ends the block goes and Claude's answer is a reply in the comment. Each person's mention of Claude in a comment where Claude has no thread yet starts a new thread tied to it; later mentions there continue that thread, and while it needs an answer any reply reaches Claude without a mention.
+
+**Mention list.** Typing `@` in a comment or reply opens a list on the floating level, 200px wide (the menu minimum), its top 4px below the caret's line and its left edge at the `@`. Rows are 28px: the 20px avatar, 8px, the name in `--type-ui` `--text`, and for Claude `agent` in mono `--type-label` `--text-2` at the right. Claude comes first, whether or not an agent actor is in the file, then the other people in the file in join order; at most eight rows. Letters typed after `@` filter by name prefix and the first match is highlighted (`--surface-hover`). Up and Down move, Enter or Tab inserts `@Name ` and closes the list, Esc closes only the list; with no match it closes.
+
 **Tooltip.** `--text` fill with `--surface` text (inverted), `--type-ui`, `--radius-2`, shows after 500ms.
 
 **Canvas overlays.** Dimension badge: mono `--type-tag`, `--accent` fill, `--on-accent` text, square corners. Smart guides and distance lines: 1px `--danger`. Frame titles: `--type-ui` in `--text-2` above the frame, cut off at the frame's width; a frame narrower than 64px on screen shows none, so a zoomed-out page is not covered in names. Overlays keep a constant screen size at every zoom level. Selection outlines and hover: 1px `--accent`. Resize handles: 8px squares, `--surface-raised` fill, 1px `--accent` border. Vector anchors: 6px squares in the same treatment, filled `--accent` when selected. Bezier handle ends and shape knobs (corner radius, arc start, end and ratio, point count, star ratio): 4px dots, same treatment; knobs show only on a single selected shape at least 64px wide and tall on screen, corner-radius knobs sit at least 12px inside their corner and the point-count knob 12px inside the top point. Rulers: 24px thick on `--surface`, ticks 8px in `--rule-strong`, labels mono `--type-tag` in `--text-2`, your selection's extent shaded `--accent-wash`. Eyedropper loupe: 9 × 9 magnified screen pixels of 12px each, hanging 16px below and right of the pointer (flipped to stay on the canvas), a 1px `--rule-strong` border, the picked pixel ringed by 1px `--text` outside and 1px `--surface-raised` inside, and its hex in a dimension badge underneath. Prototype mode (shift-E, or the inspector's Design / Prototype switch): connection noodles are 2px curves leaving the side of the source facing the destination and entering the near side of the destination frame, with an 8px arrowhead; `--accent` for connections of your selection and the one being dragged, `--text-3` for the rest, and the selected connection 4px wide; a press within 8px of a noodle selects it. The connection handle is a 12px `--accent` circle with a 2px `--surface-raised` ring, 12px right of the middle of your selected layer's right edge. Flow starting points are tags above the frame's title: `--accent` fill, a 12px play icon and the flow's name in mono `--type-tag` `--on-accent`, tag height and padding as the dimension badge. Grid auto layout: a selected grid shows its track edges as 1px `--rule-strong` lines; dragging into or within a grid shows them too and fills the target cell with `--accent-wash` inside a 1px `--accent` outline. Dev Mode marks are canvas chrome, never exported or presented: a frame's status follows its title, 8px after it, as a badge the dimension badge's height and padding with a 12px check icon and the label in mono `--type-tag`, a `--surface-raised` fill and a 1px outline, in `--success` for Ready for dev and `--text-2` for Completed. An annotated layer has a pin at its top-right corner, 4px out: an 18px `--surface-raised` square with a 1px `--rule-strong` outline (`--accent` while open) and a 12px text icon in `--text-2`, further pins of the same layer 4px apart to its right. Hovering or clicking a pin shows its note 4px below it on the floating level, 240px wide with 8px padding: the note in `--type-ui` `--text`, then each pointed-out property in mono `--type-tag`, its name in `--text-2` and value in `--text`. Vector edit mode has three tools, chosen with V, P and B (no toolbar slot): move, pen and paint bucket (both crosshair). A selected segment is drawn 2px in `--accent`; the paint bucket's hovered region is filled `--accent-wash` inside a 1px `--accent` outline; several points at one spot (a vector network's junction) show as one anchor. A selected layer with a progressive blur shows the ramp as a 1px `--accent` line between 6px anchor squares, the full-strength end filled.
@@ -284,7 +359,7 @@ Shown wherever an agent run is visible (tag menu, thread, history group): **Stop
 
 **Libraries.** Other projects linked as libraries appear in the Assets panel after the file's own components, one group per library headed by its name, with the same asset tiles. When a library has changed components, styles or variables this file uses, a 6px `--accent` square follows the *Assets* name in the panel's title row and a row at the top of the Assets panel reads `N library updates` in `--text-2` with a quiet *Review* button. The *Libraries* dialog (Assets panel, File menu, command bar) lists each linked library as name in `--type-ui`, folder and counts in mono `--type-label` `--text-2`, and a missing folder in `--danger`; per library a default *N updates* button opens the list of updates (a checkbox and name per update) with *Update selected* and *Update all*, and a quiet destructive *Unlink*. *Link a library…* opens the system folder picker.
 
-**Empty states.** One line of `--type-body` in `--text-2` and one quiet button. No illustration.
+**Empty states.** One line of `--type-body` in `--text-2` and at most one quiet button (none where a field next to it is the action, as the Threads composer). No illustration.
 
 **Icons.** One set: 16px grid, 1.5px stroke, square caps, no fill, `currentColor`. No emoji and no two-tone icons.
 
@@ -301,9 +376,10 @@ Motion explains what changed and who changed it. It never decorates.
 
 - **Remote cursors** are interpolated between updates so they glide; never teleport one except across pages.
 - **Agent cursors travel.** Before an agent changes an object, its cursor moves to it (120–240ms depending on distance), so the eye arrives before the change does. Batch edits of more than 20 objects skip per-object travel: the cursor goes to the group's bounds and the tag counts up.
+- **Agent actors come and go.** An agent's cursor and tag fade in over `--duration-2` at its first target when its run starts. When the run ends, the tag shows `done · N changes` or `stopped` for 4s, then cursor and tag fade out over `--duration-2` and the actor leaves the file, its top bar avatar with it. A question keeps the cursor until it is answered or dismissed; an answer that starts a run keeps the same cursor and it travels on. Human cursors never fade out this way; they park at 60% when idle.
 - **Canvas edits are never animated.** An object changes at once whoever changed it; only the presence outline fades in.
-- **No loops.** No shimmer, pulse, spinner or typing dots. Work in progress is shown by the mono status line and its changing count.
-- **Reduced motion:** all durations become 0; remote cursors still update position; viewport moves cut.
+- **No loops.** No shimmer, pulse, spinner or typing dots. Work in progress is shown by the mono status line and its changing count and seconds.
+- **Reduced motion:** all durations become 0; remote cursors still update position; viewport moves cut; agent cursors appear and disappear at once, after the same 4s.
 
 ## 10. Voice and copy
 
@@ -313,15 +389,34 @@ Motion explains what changed and who changed it. It never decorates.
 - Agent messages are held to the same standard as the interface: what it did, what it could not do, what it needs. No greetings, no apologies, no enthusiasm.
 - Errors say what happened and what to do next: "Font Söhne is missing. Replace it or install it." Never a bare code.
 - Numbers always carry units in mono: `24px`, `120%`, `8 layers`.
+- Agent status words are lowercase mono and the same everywhere (tag, thread row, open thread, comment popover): the activity words of section 7.3, `waiting`, `needs an answer`, `done · N changes`, `stopped`, `queued`, `in a comment`, `N changes`, `no changes`. Counts are singular for one: `1 change`, `1 layer`.
+- Threads are named by what was asked: a new thread's title is the first line of its first request, cut at a word to 60 characters at most; a thread from a comment takes the comment's text after the mention. People rename them; Claude does not.
+- Models are called by their names, Fable, Opus, Sonnet and Haiku, and thinking by its level. The model id the CLI reports is a machine name and shows in mono.
+
+Thread copy:
+
+| Where | Copy |
+|---|---|
+| Empty Threads list, empty thread | Ask Claude to change this file. You see its cursor and every change as it works. |
+| Quick action requests, sent as the person's message | Rename these layers by what they show. · Tidy the layout of these layers: align them and even out the spacing. · Make this responsive with auto layout and constraints. |
+| Waiting, under the request in the open thread | 4 threads are working. This one starts when one finishes. |
+| Model not on the person's plan | Fable is not available on your plan. Choose another model below and retry. |
+| Resumed conversation gone | Claude Code no longer has this conversation, so Claude started a new one. The messages above stay here, but Claude does not see them. |
+| Stopped run whose process did not stop within 5s | Claude Code did not stop when asked, so misketch ended it. Retry to start it again. |
+| A reference image that could not be saved (a notice before the message) | Could not save <name> (<reason>), so the message was sent without it. |
+| Too many images (toast) | A message takes up to 4 images. Remove one to add another. |
+| Not an image (toast) | Only PNG, JPEG, GIF and WebP images can go with a message. |
+| Delete dialog | Title `Delete thread`; text "Delete “<title>”? Its messages are removed. The changes Claude made stay in the file and in history."; actions *Cancel*, *Delete* (default kind, `--danger` text) |
 
 ## 11. Accessibility
 
 - `--text` and `--text-2` meet 4.5:1 on every surface token in both themes. `--text-3` does not, and is limited to placeholders and disabled states.
 - Focus is always visible: 1px `--accent` border plus 2px `--accent-wash` ring; never removed.
 - Every command is reachable by keyboard through the command bar, and every panel by `F6` cycling.
-- Actors are never identified by color alone: the name tag, the agent's square marker and the avatar shape carry the same information.
-- Hit targets are at least 24 × 24px.
-- Presence changes are announced to assistive technology as text: "Claude is editing Frame 3".
+- Actors are never identified by color alone: the name tag, the agent's square marker and the avatar shape carry the same information. A working thread row says so in its status words, not only with the marker; a drop target says `Drop to add an image`, not only with its accent border; a selection chip and an image thumbnail are named in text (the layer name or count, the file name in the tooltip and the accessible name).
+- Hit targets are at least 24 × 24px, including the remove controls of chips and thumbnails, whose drawn square is smaller.
+- The Threads list is one tab stop: Up and Down move the highlight, Enter opens, F2 renames, Delete or Backspace opens the delete dialog, the context-menu key opens the row's menu; Tab moves on to the composer. In an open thread, Tab goes back button, More, the messages' controls, chip, thumbnails (Delete or Backspace removes the focused one), composer, model, thinking. Each row reads as "title, status, time".
+- Presence changes are announced to assistive technology as text: "Claude is editing Frame 3". Thread changes are announced with the thread's title: "Claude started in Tidy header", "Claude needs an answer in Tidy header", "Claude finished in Tidy header: 4 changes", "Claude stopped in Tidy header", "Message queued in Tidy header".
 
 ## 12. Do and don't
 
@@ -331,10 +426,14 @@ Motion explains what changed and who changed it. It never decorates.
 - Keep chrome neutral; let the file and its participants carry all color.
 - Set every value and machine name in mono.
 - Separate with hairlines and space.
+- Show what goes with a message to Claude (selection, images) before it is sent.
+- Let an agent leave the file when its run ends.
 
 **Don't**
 - Add an "AI" button, badge, color or icon to a feature.
 - Let the agent change something without its cursor and selection showing where.
+- Leave an agent's cursor on the canvas after its run ends, unless it waits for your answer.
+- Give agent actors names other than Claude, or tell them apart by color.
 - Put the agent in a chat bubble, or people in a different message style from the agent.
 - Add a shadow, a card or a rounded container inside a docked panel.
 - Introduce a third font weight, a second accent or a size above 16px.

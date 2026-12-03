@@ -5,12 +5,15 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::registry::Registry;
-use crate::{ActorId, Category, Command, CommandError, CommandKind, Context, Role, Status};
+use crate::{
+    ActorId, ActorKind, Category, Command, CommandError, CommandKind, Context, Role, Status,
+};
 
 pub(super) fn register(registry: &mut Registry) {
     registry.add::<PresenceSetCursor>();
     registry.add::<PresenceSetStatus>();
     registry.add::<ActorSetRole>();
+    registry.add::<AgentSetRole>();
 }
 
 /// Moves the actor's cursor.
@@ -61,7 +64,8 @@ impl Command for PresenceSetStatus {
     }
 }
 
-/// Changes an actor's role.
+/// Changes an actor's role. Agents share one role, so changing any agent's
+/// role changes every agent's (as `agent.set_role` does).
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 pub struct ActorSetRole {
     /// The actor whose role changes.
@@ -74,7 +78,7 @@ impl Command for ActorSetRole {
     type Output = ();
     const ID: &'static str = "actor.set_role";
     const LABEL: &'static str = "Change role";
-    const DESCRIPTION: &'static str = "Sets what an actor (person or agent) may do in the file: view, comment or edit. Only editors can change roles. Returns nothing.";
+    const DESCRIPTION: &'static str = "Sets what an actor (person or agent) may do in the file: view, comment or edit. All agents share one role, so setting an agent's role sets every agent's. Only editors can change roles. Returns nothing.";
     const CATEGORY: Category = Category::Presence;
     const KIND: CommandKind = CommandKind::Edit;
 
@@ -88,7 +92,32 @@ impl Command for ActorSetRole {
                     self.actor
                 ))
             })?;
-        actor.role = self.role;
+        if actor.kind == ActorKind::Agent {
+            context.set_agent_role(self.role);
+        } else {
+            actor.role = self.role;
+        }
+        Ok(())
+    }
+}
+
+/// Changes the role every agent has in the file.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+pub struct AgentSetRole {
+    /// `viewer`, `commenter` or `editor`.
+    pub role: Role,
+}
+
+impl Command for AgentSetRole {
+    type Output = ();
+    const ID: &'static str = "agent.set_role";
+    const LABEL: &'static str = "Change Claude's role";
+    const DESCRIPTION: &'static str = "Sets what agents may do in the file (view, comment or edit): every agent in the file now and every one that joins later. Only editors can change roles. Returns nothing.";
+    const CATEGORY: Category = Category::Presence;
+    const KIND: CommandKind = CommandKind::Edit;
+
+    fn run(self, context: &mut Context) -> Result<(), CommandError> {
+        context.set_agent_role(self.role);
         Ok(())
     }
 }

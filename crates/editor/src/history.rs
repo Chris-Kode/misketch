@@ -474,11 +474,16 @@ impl History {
         id
     }
 
-    /// Ends `actor`'s open run and returns it, or `None` if it had none.
+    /// Ends `actor`'s open run and returns it, or `None` if it had none. A
+    /// run that changed nothing is forgotten at once: history has no group
+    /// to show for it.
     pub(crate) fn end_run(&mut self, actor: ActorId, outcome: RunOutcome) -> Option<RunId> {
         let id = self.open_runs.remove(&actor)?;
         if let Some(run) = self.runs.iter_mut().find(|run| run.id == id) {
             run.outcome = Some(outcome);
+        }
+        if !self.entries.iter().any(|entry| entry.run == Some(id)) {
+            self.runs.retain(|run| run.id != id);
         }
         Some(id)
     }

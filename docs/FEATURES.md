@@ -148,15 +148,15 @@ Figma's collaboration features, reinterpreted for one person and one or more age
 
 | Feature | Figma behavior | Tier | Status |
 |---|---|---|---|
-| Presence | Cursors, selections, avatars | 1 | done — the Actor component for the agent |
-| Comments | Pin comments on the canvas, threads, resolve, @mention | 2 | done — @mention Claude in a comment to ask for a change at that spot |
-| File thread | — (Figma has none) | 1 | done — the thread panel: messages to and from the agent |
-| Command bar | Quick actions (`cmd-/`, `cmd-K`) | 1 | done — runs any command; the last row asks Claude |
+| Presence | Cursors, selections, avatars | 1 | done — the Actor component for the agent: one cursor and one top bar avatar per working thread, its tag saying what it is doing, fading in and out as runs start and end |
+| Comments | Pin comments on the canvas, threads, resolve, @mention | 2 | done — typing `@` lists who can be mentioned, Claude first; @mention Claude in a comment to ask for a change at that spot, and it answers in the comment, where its status, Stop or Dismiss and Open thread show while it works or waits for an answer |
+| Threads | — (Figma has none) | 1 | done — the Threads panel, under the inspector (drag the line between them to resize; where you leave it is kept across restarts): a list of threads, each its own conversation with its own model and thinking level; up to four work at once, each with its own Claude cursor; retry, dismiss a question, cancel a queued message, rename, delete |
+| Command bar | Quick actions (`cmd-/`, `cmd-K`) | 1 | done — runs any command; the last row asks Claude in a new thread, or with `cmd-enter` in the open one |
 | History per actor | Undo is per user | 1 | done — plus revert a whole agent run |
 | Follow | Observation mode | 2 | done |
-| Agent control | — | 1 | done — stop, revert run, follow; `esc` twice stops all runs |
+| Agent control | — | 1 | done — stop, revert run, follow, from the thread, the history and the comment; `esc` twice stops all runs; Claude's role (editor, commenter, viewer) is set under Share |
 | External MCP servers | Plugins and widgets | 2 | done — local and remote MCP servers passed to Claude Code; plugins as such are `out` |
-| Figma AI features | First draft, rename layers, replace content, make image, remove background | 2 | covered by the agent using the command set; image generation needs an MCP server that provides it |
+| Figma AI features | First draft, rename layers, replace content, make image, remove background | 2 | covered by the agent using the command set, with quick actions (rename layers, tidy the layout, make it responsive) in a layer's context menu; image generation needs an MCP server that provides it |
 
 ## 12. Application
 
@@ -167,7 +167,7 @@ Figma's collaboration features, reinterpreted for one person and one or more age
 | Menus and context menus | Main menu, right-click | 1 | done |
 | Preferences | Nudge amounts, snapping toggles, theme | 2 | done |
 | Self-update | Desktop app updates itself | 1 | done — from GitHub releases; the download, checksum and bundle swap were run on a macOS runner against a local release server |
-| Multiple windows and tabs | One tab per file | 3 | done — a project window holds projects as the app's own tabs (new and opened projects open as tabs of the current window), with a tab strip under the top bar, ⌃⇥ / ⌃⇧⇥, close by ×, middle-click or ⌘W, Move tab to new window and Merge all windows; background tabs keep their agent working and mark it on the tab |
+| Multiple windows and tabs | One tab per file | 3 | done — a project window holds projects as the app's own tabs (new and opened projects open as tabs of the current window), with a tab strip under the top bar, ⌃⇥ / ⌃⇧⇥, close by ×, middle-click or ⌘W, Move tab to new window and Merge all windows; background tabs keep their agent working and mark it on the tab; the windows and tabs open at quit reopen at the next launch (folders that are gone are skipped) |
 
 ## Out of scope
 

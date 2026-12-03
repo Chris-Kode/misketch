@@ -7,6 +7,11 @@ use misketch_core::NodeId;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+/// The name every agent actor joins the file with, and the name `@Name`
+/// mentions of the agent use (DESIGN.md §10). Several agent actors may be in
+/// the file at once, all under this name.
+pub const AGENT_NAME: &str = "Claude";
+
 /// Identifies an actor within one [`crate::Editor`]. Ids are never reused.
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,

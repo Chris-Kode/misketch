@@ -19,7 +19,9 @@ pub enum Event {
     /// An actor's selection changed.
     Selection(ActorId),
     /// An actor joined, left, or changed page, cursor, viewport, status,
-    /// role or follow target, or their prototype player changed.
+    /// role or follow target, or their prototype player changed. Changing
+    /// the agents' shared role ([`crate::Editor::agent_role`]) is announced
+    /// as a change of the actor who made it.
     Actor(ActorId),
     /// The history list changed: an entry was added, extended, undone or
     /// redone, a run started, ended or was reverted, or a version of the
@@ -27,11 +29,13 @@ pub enum Event {
     History,
     /// A comment was added, answered, resolved, reopened, edited or deleted.
     Comments,
-    /// An actor was @mentioned in a comment or reply (for example, to route
-    /// the message to an agent).
+    /// Someone was @mentioned in a comment or reply. A person's message
+    /// that names the agent (`@Claude`) always yields exactly one
+    /// [`Mention::Agent`], however many agent actors are in the file, none
+    /// included; the host routes it to an agent of its choosing.
     Mentioned {
         /// Who was mentioned.
-        actor: ActorId,
+        mention: Mention,
         /// The comment thread.
         comment: crate::CommentId,
         /// The message that mentions them (the comment or a reply).
@@ -42,6 +46,16 @@ pub enum Event {
     /// Too many events piled up without being drained, and the oldest were
     /// dropped (host actions are always kept). Re-read all editor state.
     Lagged,
+}
+
+/// Who an @mention in a comment names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Mention {
+    /// A person in the file.
+    Person(ActorId),
+    /// The agent ([`crate::AGENT_NAME`]), named by a person. Not tied to an
+    /// actor: agents join the file only while they work.
+    Agent,
 }
 
 /// A request only the host application can carry out. Commands queue these

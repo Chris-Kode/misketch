@@ -2,9 +2,16 @@
 //! and status lines, gliding between updates, and their selections, solid
 //! while editing and dashed while reading. The status rides on the cursor's
 //! tag; the selection's tag carries the name only (or the status too when
-//! the actor shows no cursor). When a run finishes, the outline clears
-//! after 600ms and the tag returns to the name after 4s (DESIGN.md §7.3);
-//! a stopped run's outline clears at once.
+//! the actor shows no cursor). An agent's tag names what it is doing
+//! (`reading Header`, `creating 12 layers`) while its run works. When a run
+//! finishes, the outline clears after 600ms and the tag returns to the name
+//! after 4s (DESIGN.md §7.3); a stopped run's outline clears at once.
+//!
+//! Agents come and go (DESIGN.md §9): an agent's cursor and tag fade in over
+//! `--duration-2` when it joins, and fade out over `--duration-2` after it
+//! has left the file, so this keeps drawing a departed agent's cursor for
+//! that long. With reduced motion both are instant. Human cursors never
+//! fade this way; they park at 60% when idle.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -16,7 +23,7 @@ use misketch_editor::{ActorId, ActorKind, Editor, PresenceColor as EditorColor, 
 
 use super::viewport::Projection;
 use crate::actor::{Actor, ActorCursor, CursorGlide, SelectionMode, SelectionOutline};
-use crate::theme::{PresenceColor, motion};
+use crate::theme::{PresenceColor, Theme, motion};
 
 /// Everyone else on your page, with gliding cursors.
 #[derive(Default)]
@@ -25,14 +32,60 @@ pub struct Presence {
     glides: HashMap<ActorId, CursorGlide>,
     /// When each actor's run ended, for clearing its outline and status.
     finished: HashMap<ActorId, (Status, Instant)>,
+    /// Agents whose cursor is fading in: when it appeared, and over how
+    /// long.
+    arriving: HashMap<ActorId, Fade>,
+    /// How each cursor on your page was last drawn, to draw it fading out
+    /// once its agent has left.
+    last_seen: HashMap<ActorId, (Actor, Status)>,
+    /// Agents that have left the file, their cursors fading out.
+    departing: Vec<Departing>,
+}
+
+/// A fade in or out over `duration`, from `started`.
+#[derive(Clone, Copy)]
+struct Fade {
+    started: Instant,
+    duration: Duration,
+}
+
+impl Fade {
+    fn new(cx: &App) -> Self {
+        Self {
+            started: Instant::now(),
+            duration: Theme::of(cx).duration(motion::DURATION_2),
+        }
+    }
+
+    /// How far along it is, eased, from 0 to 1.
+    fn progress(&self) -> f32 {
+        if self.duration.is_zero() {
+            return 1.;
+        }
+        motion::ease(self.started.elapsed().as_secs_f32() / self.duration.as_secs_f32())
+    }
+
+    fn is_running(&self) -> bool {
+        self.started.elapsed() < self.duration
+    }
+}
+
+/// An agent's cursor drawn after the agent left the file, fading out.
+struct Departing {
+    actor: Actor,
+    status: Option<SharedString>,
+    /// Where the cursor was, in page coordinates.
+    at: gpui::Point<Pixels>,
+    fade: Fade,
 }
 
 impl Presence {
     /// Follows the editor's actors: cursors that moved start gliding to
-    /// their new positions, and finished runs start their clearing timers.
-    /// Call when an actor changes. Returns how long until the next timed
-    /// change (an outline or status clearing), if one is pending: redraw
-    /// then.
+    /// their new positions, agents that joined start fading in and agents
+    /// that left start fading out, and finished runs start their clearing
+    /// timers. Call when an actor changes. Returns how long until the next
+    /// timed change (an outline or status clearing), if one is pending:
+    /// redraw then.
     pub fn update(&mut self, editor: &Editor, cx: &App) -> Option<Duration> {
         self.track_finished(editor);
         let you = editor.you();
@@ -45,6 +98,7 @@ impl Presence {
             let Some(cursor) = actor.cursor else { continue };
             let target = as_pixels(cursor);
             seen.push(actor.id);
+            let joined = !self.glides.contains_key(&actor.id);
             self.glides
                 .entry(actor.id)
                 .and_modify(|glide| {
@@ -53,8 +107,41 @@ impl Presence {
                     }
                 })
                 .or_insert_with(|| CursorGlide::at(target));
+            if joined && actor.kind == ActorKind::Agent {
+                self.arriving.insert(actor.id, Fade::new(cx));
+            }
+            self.last_seen.insert(
+                actor.id,
+                (
+                    shown_actor(actor.kind, &actor.name, actor.color),
+                    actor.status.clone(),
+                ),
+            );
+        }
+        let present: Vec<ActorId> = editor.actors().map(|actor| actor.id).collect();
+        let fade = Fade::new(cx);
+        for (id, glide) in &self.glides {
+            if seen.contains(id) || present.contains(id) || fade.duration.is_zero() {
+                continue;
+            }
+            // Left the file (not just your page): an agent fades out.
+            if let Some((actor, status)) = self.last_seen.get(id)
+                && actor.is_agent()
+            {
+                self.departing.push(Departing {
+                    actor: actor.clone(),
+                    status: status_text(status),
+                    at: glide.position(),
+                    fade,
+                });
+            }
         }
         self.glides.retain(|id, _| seen.contains(id));
+        self.last_seen.retain(|id, _| seen.contains(id));
+        self.arriving
+            .retain(|id, fade| seen.contains(id) && fade.is_running());
+        self.departing
+            .retain(|departing| departing.fade.is_running());
         self.next_change()
     }
 
@@ -103,9 +190,14 @@ impl Presence {
         }
     }
 
-    /// Whether a cursor is still gliding (request another frame).
+    /// Whether a cursor is still gliding or fading (request another frame).
     pub fn is_moving(&self) -> bool {
         self.glides.values().any(CursorGlide::is_moving)
+            || self.arriving.values().any(Fade::is_running)
+            || self
+                .departing
+                .iter()
+                .any(|departing| departing.fade.is_running())
     }
 
     /// The layers on `page` whose top-left corner carries another actor's
@@ -135,8 +227,16 @@ impl Presence {
 
     /// The selections and cursors of everyone else on your page, positioned
     /// inside the canvas region for `projection`. Selections come first so
-    /// cursors draw over them.
-    pub fn elements(&self, editor: &Editor, projection: &Projection) -> Vec<AnyElement> {
+    /// cursors draw over them. `activity` names what an agent actor is
+    /// doing while its run works (`creating 12 layers`), or `None` where it
+    /// does not know; its tag then reads as the editor's status
+    /// (`editing`, `reading 3 layers`).
+    pub fn elements(
+        &self,
+        editor: &Editor,
+        projection: &Projection,
+        activity: &dyn Fn(ActorId) -> Option<String>,
+    ) -> Vec<AnyElement> {
         let you = editor.you();
         let document = editor.document();
         let region = projection.region().origin;
@@ -148,7 +248,13 @@ impl Presence {
                 continue;
             }
             let shown = shown_actor(actor.kind, &actor.name, actor.color);
-            let (outlined, status) = self.shown_state(actor.id, &actor.status);
+            let (outlined, mut status) = self.shown_state(actor.id, &actor.status);
+            if actor.kind == ActorKind::Agent
+                && matches!(actor.status, Status::Reading { .. } | Status::Editing)
+                && let Some(doing) = activity(actor.id)
+            {
+                status = Some(doing.into());
+            }
             let (layers, mode) = outlined_layers(actor);
             let glide = self.glides.get(&actor.id);
             if outlined && let Some(bounds) = document.bounds_of(layers.iter().copied()) {
@@ -165,13 +271,27 @@ impl Presence {
             if let Some(glide) = glide {
                 let at = glide.position();
                 let position = to_region(Point::new(f64::from(at.x), f64::from(at.y)));
+                let opacity = self.arriving.get(&actor.id).map_or(1., Fade::progress);
                 cursors.push(
                     ActorCursor::new(&shown, position)
                         .status(status)
                         .idle(actor.status == Status::Idle)
+                        .opacity(opacity)
                         .into_any_element(),
                 );
             }
+        }
+        for departing in &self.departing {
+            let position = to_region(Point::new(
+                f64::from(departing.at.x),
+                f64::from(departing.at.y),
+            ));
+            cursors.push(
+                ActorCursor::new(&departing.actor, position)
+                    .status(departing.status.clone())
+                    .opacity(1. - departing.fade.progress())
+                    .into_any_element(),
+            );
         }
         selections.extend(cursors);
         selections

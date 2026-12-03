@@ -121,6 +121,10 @@ pub enum TurnOutcome {
     Interrupted,
     /// It hit Claude Code's turn limit.
     MaxTurns,
+    /// The session was started to continue a conversation
+    /// ([`crate::SessionOptions::resume`]) that Claude Code does not have
+    /// (any more). Nothing ran; a new session without it starts over.
+    ConversationNotFound,
     /// It failed.
     Failed {
         /// Claude Code's explanation.
@@ -279,6 +283,12 @@ impl Decoder {
             events.extend(self.authentication_failed(&result_text));
         }
         let outcome = match text(message, "subtype") {
+            // Claude Code 2.1.335 answers `--resume <unknown id>` with this
+            // result (and the text "No conversation found with session ID"
+            // in `errors`), then exits with code 1.
+            _ if text(message, "startup_failure_reason") == "resume_target_not_found" => {
+                TurnOutcome::ConversationNotFound
+            }
             _ if interrupted => TurnOutcome::Interrupted,
             "success" if !is_error => TurnOutcome::Success,
             "error_max_turns" => TurnOutcome::MaxTurns,

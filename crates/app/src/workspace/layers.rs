@@ -25,9 +25,9 @@ use serde_json::{Value, json};
 use crate::{
     actor::Actor,
     commands,
-    components::{IconButton, Menu, MenuSlot, Row, TextInput, TextInputEvent, VirtualList},
+    components::{IconButton, MenuSlot, Row, TextInput, TextInputEvent, VirtualList},
     icons::Icon,
-    keymap::{NO_ARGUMENTS, RunCommand},
+    keymap::RunCommand,
     session::{Session, SessionEvent},
     theme::{Theme, ThemeStyled, TypeStyle, metrics},
 };
@@ -57,31 +57,6 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("f2", Rename, context),
     ]);
 }
-
-/// The commands a layer's context menu offers, in order; `None` divides
-/// groups.
-const CONTEXT_MENU: &[Option<&str>] = &[
-    Some("layer.duplicate"),
-    Some("layer.delete"),
-    None,
-    Some("clipboard.copy"),
-    Some("clipboard.paste"),
-    Some("clipboard.copy_properties"),
-    Some("clipboard.paste_properties"),
-    None,
-    Some("layer.group"),
-    Some("layer.ungroup"),
-    Some("layer.frame"),
-    Some("auto_layout.add"),
-    None,
-    Some("layer.set_visible"),
-    Some("layer.set_locked"),
-    None,
-    Some("layer.bring_to_front"),
-    Some("layer.bring_forward"),
-    Some("layer.send_backward"),
-    Some("layer.send_to_back"),
-];
 
 /// One visible row, flattened from the document when it changes, so drawing
 /// a frame never walks the tree.
@@ -446,31 +421,8 @@ impl LayersPanel {
                 })
                 .ok();
         }
-        let catalog = commands::catalog(self.session.read(cx).editor());
-        let panel = cx.entity();
-        let menu = Menu::build(window, cx, move |mut menu| {
-            // Rename needs a name, so it is not a runnable catalog entry: it
-            // starts renaming in place, as ⌘R does.
-            let rename_panel = panel.clone();
-            menu = menu
-                .item("Rename", move |window, cx| {
-                    rename_panel.update(cx, |panel, cx| panel.start_rename(id, window, cx))
-                })
-                .shortcut("cmd-r");
-            for entry in CONTEXT_MENU {
-                let Some(command_id) = entry else {
-                    menu = menu.separator();
-                    continue;
-                };
-                let Some(command) = catalog.iter().find(|command| {
-                    command.id == *command_id && command.arguments.as_ref() == NO_ARGUMENTS
-                }) else {
-                    continue;
-                };
-                menu = menu.command(command);
-            }
-            menu
-        });
+        let catalog = commands::catalog(self.session.read(cx).editor(), cx);
+        let menu = super::layer_menu::build(catalog, window, cx);
         self.menu.open(
             menu,
             Some(event.position),
@@ -780,6 +732,15 @@ pub(super) fn icon_for(node: &misketch_core::Node) -> Icon {
         {
             Icon::Image
         }
+        kind => icon_for_kind(kind),
+    }
+}
+
+/// The icon of a layer kind, for a layer that may no longer exist (a sent
+/// message's selection chip).
+pub(super) fn icon_for_kind(kind: NodeKind) -> Icon {
+    match kind {
+        NodeKind::Frame | NodeKind::Slice => Icon::Frame,
         NodeKind::Rectangle => Icon::Rectangle,
         NodeKind::Group => Icon::Group,
         NodeKind::Section => Icon::Section,
@@ -792,7 +753,6 @@ pub(super) fn icon_for(node: &misketch_core::Node) -> Icon {
         NodeKind::Boolean => Icon::Boolean,
         NodeKind::Component | NodeKind::ComponentSet => Icon::Component,
         NodeKind::Instance => Icon::Instance,
-        NodeKind::Slice => Icon::Frame,
         NodeKind::Page | NodeKind::Document => Icon::Page,
     }
 }

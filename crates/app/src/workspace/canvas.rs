@@ -34,6 +34,7 @@ use misketch_editor::{CommentId, Targets};
 use super::assets::DraggedComponent;
 use crate::{
     actor::Actor,
+    agent::{Agent, ThreadId, ThreadSummary},
     canvas::{
         annotations::{self, Annotations, PinRef},
         comments::{self, CommentTarget, PopoverParts},
@@ -54,7 +55,10 @@ use crate::{
         },
         viewport::{Projection, View, ViewMotion},
     },
-    components::text_input::{self, TextInput, TextInputEvent},
+    components::{
+        MentionList, MenuSlot,
+        text_input::{self, TextInput, TextInputEvent},
+    },
     keymap::RunCommand,
     session::{Session, SessionEvent},
     theme::{Theme, ThemeStyled, TypeStyle, metrics},
@@ -75,6 +79,9 @@ const ANNOTATION_RESCAN_DELAY: Duration = Duration::from_millis(250);
 pub enum CanvasEvent {
     /// A creation tool finished its shape: the toolbar returns to move.
     ToolFinished,
+    /// *Open thread* in a comment popover: show this thread in the Threads
+    /// region.
+    OpenThread(ThreadId),
 }
 
 /// What happens on the canvas in prototype mode, for the inspector and the
@@ -122,6 +129,8 @@ pub struct CanvasView {
     page: NodeId,
     following: bool,
     region: Bounds<Pixels>,
+    /// How much of the region's right side the right panel covers.
+    covered_right: Pixels,
     scale_factor: f32,
     tool_kind: ToolKind,
     tool: Box<dyn Tool>,
@@ -176,7 +185,13 @@ pub struct CanvasView {
     stats: PaintStats,
     /// Redraws when a finished run's outline or status is due to clear.
     presence_timer: Option<Task<()>>,
+    /// The layer context menu, opened by a right-click on a selection.
+    menu: MenuSlot,
+    /// Claude in this project: the comment popover's block and the agent
+    /// tags' activity.
+    agent: Entity<Agent>,
     _subscriptions: Vec<Subscription>,
+    _ticking: Task<()>,
 }
 
 impl EventEmitter<CanvasEvent> for CanvasView {}
@@ -215,6 +230,27 @@ impl CanvasView {
                 .actor(editor.you())
                 .map_or_else(|| editor.document().pages()[0], |you| you.page)
         };
+        let agent = Agent::for_session(&session, cx);
+        // Claude's block in the comment popover and the agents' tags follow
+        // the threads.
+        let agent_changes = cx.observe(&agent, |_, _, cx| cx.notify());
+        // The block's status counts seconds while its thread works.
+        let ticking = cx.spawn(async move |canvas: gpui::WeakEntity<Self>, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let alive = canvas.update(cx, |canvas, cx| {
+                    if canvas
+                        .comment_thread(cx)
+                        .is_some_and(|thread| thread.status.is_working())
+                    {
+                        cx.notify();
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        });
         let mut this = Self {
             session: session.clone(),
             focus_handle: cx.focus_handle(),
@@ -227,6 +263,7 @@ impl CanvasView {
             page,
             following: false,
             region: Bounds::default(),
+            covered_right: Pixels::ZERO,
             scale_factor: 1.,
             tool_kind: ToolKind::Move,
             tool: tools::for_toolbar(ToolKind::Move),
@@ -262,7 +299,10 @@ impl CanvasView {
             pending_comment: None,
             stats: PaintStats::default(),
             presence_timer: None,
-            _subscriptions: vec![subscription],
+            menu: MenuSlot::default(),
+            agent,
+            _subscriptions: vec![subscription, agent_changes],
+            _ticking: ticking,
         };
         #[cfg(debug_assertions)]
         crate::canvas::demo::populate(&session, cx);
@@ -296,6 +336,13 @@ impl CanvasView {
             self.list_hover = layer;
             cx.notify();
         }
+    }
+
+    /// Tells the canvas how much of its right side a panel covers (the
+    /// right panel over a narrow window), so what floats on the canvas, as
+    /// the comment popover, stays in view. Takes effect at the next draw.
+    pub fn set_covered_right(&mut self, width: Pixels) {
+        self.covered_right = width;
     }
 
     /// Follows `actor`'s viewport (matched by name), or stops following
@@ -568,6 +615,51 @@ impl CanvasView {
         cx.notify();
     }
 
+    /// Opens the layer context menu for a right-click at `pointer`: on a
+    /// selected layer it acts on the selection; on another layer it selects
+    /// that layer first. Empty canvas, text being edited and vector edit
+    /// mode open no menu.
+    fn open_context_menu(
+        &mut self,
+        pointer: &Pointer,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.editing.is_some() || self.vector.is_some() || self.is_busy() {
+            return;
+        }
+        let projection = self.projection();
+        let tolerance = projection.page_length(metrics::SPACE_1);
+        let editor = self.session.read(cx).editor();
+        let selection = editor
+            .actor(editor.you())
+            .map(|you| you.selection.clone())
+            .unwrap_or_default();
+        let picker = Picker::new(editor.document(), projection.page(), &selection, tolerance);
+        if picker.selected_at(pointer.page).is_none() {
+            let Some(layer) = picker.click(pointer.page) else {
+                return;
+            };
+            self.session.update(cx, |session, cx| {
+                let _ = session.run(
+                    SelectionSet {
+                        layers: vec![layer],
+                    },
+                    cx,
+                );
+            });
+        }
+        let catalog = crate::commands::catalog(self.session.read(cx).editor(), cx);
+        let menu = super::layer_menu::build(catalog, window, cx);
+        self.menu.open(
+            menu,
+            Some(pointer.position),
+            window,
+            cx,
+            |canvas: &mut CanvasView| &mut canvas.menu,
+        );
+    }
+
     /// The pointer at a window position, shifted while a frame is dragged
     /// by its title.
     fn pointer_at(
@@ -598,6 +690,10 @@ impl CanvasView {
             let mut hand = HandTool::default();
             self.with_tool(cx, |_, tcx| hand.press(&pointer, tcx));
             self.hand = Some(hand);
+            return;
+        }
+        if event.button == MouseButton::Right {
+            self.open_context_menu(&pointer, window, cx);
             return;
         }
         if event.button != MouseButton::Left {
@@ -756,7 +852,7 @@ impl CanvasView {
         }
     }
 
-    fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.editing.is_some() {
             let keystroke = event.keystroke.clone();
             let mut handled = false;
@@ -766,6 +862,11 @@ impl CanvasView {
             if handled {
                 cx.stop_propagation();
             }
+            return;
+        }
+        // Keys typed into a field the canvas holds (a comment's reply, a
+        // layer's name) are text, not the canvas's own keys.
+        if !self.focus_handle.is_focused(window) {
             return;
         }
         if event.keystroke.key == "space" && !event.is_held {
@@ -1537,7 +1638,10 @@ impl Render for CanvasView {
             self.annotations.entries(&session, self.page, cx).to_vec()
         };
         let editor = self.session.read(cx).editor();
-        let presence = self.presence.elements(editor, &projection);
+        let agent = self.agent.read(cx);
+        let presence = self
+            .presence
+            .elements(editor, &projection, &|actor| agent.activity_of(actor));
         let weak = cx.entity().downgrade();
         let comment_pins = comments::pins(
             editor,
@@ -1576,16 +1680,23 @@ impl Render for CanvasView {
             )
         };
         let weak = cx.entity().downgrade();
+        let opener = cx.entity().downgrade();
+        let claude = self.comment_thread(cx);
         let comment_popover = self.comment.as_ref().and_then(|comment| {
             comments::popover(
                 editor,
                 &projection,
                 PopoverParts {
                     target: comment.target,
-                    input: comment.input.clone(),
+                    field: comment.field.clone(),
                     on_resolve: Rc::new(move |id, _, cx| {
                         let _ = weak.update(cx, |this, cx| this.resolve_comment(id, cx));
                     }),
+                    claude,
+                    on_open_thread: Rc::new(move |id, _, cx| {
+                        let _ = opener.update(cx, |_, cx| cx.emit(CanvasEvent::OpenThread(id)));
+                    }),
+                    covered_right: self.covered_right,
                 },
                 cx,
             )
@@ -1648,6 +1759,10 @@ impl Render for CanvasView {
             .children(comment_pins)
             .children(annotation_pins)
             .children(comment_popover)
+            .children(
+                self.menu
+                    .render(cx, |canvas: &mut CanvasView| &mut canvas.menu),
+            )
             .when_some(following, |this, actor| {
                 this.child(
                     div()
@@ -1909,6 +2024,14 @@ impl CanvasView {
         }
     }
 
+    /// The thread with Claude that the open comment started, if any.
+    fn comment_thread(&self, cx: &App) -> Option<ThreadSummary> {
+        let CommentTarget::Thread(comment) = self.comment.as_ref()?.target else {
+            return None;
+        };
+        self.agent.read(cx).thread_for_comment(comment, cx)
+    }
+
     /// Opens the popover of comment thread `id` at its pin (from the
     /// comments list). The view does not move.
     pub fn open_comment_thread(
@@ -1980,6 +2103,8 @@ impl CanvasView {
 struct CommentPopover {
     target: CommentTarget,
     input: Entity<TextInput>,
+    /// The field with its mention list, drawn in the popover.
+    field: Entity<MentionList>,
     _subscription: Subscription,
 }
 
@@ -2014,11 +2139,21 @@ impl CanvasView {
                     TextInputEvent::Changed | TextInputEvent::Blurred => {}
                 },
             );
-        let field = input.clone();
-        window.on_next_frame(move |window, cx| window.focus(&field.focus_handle(cx), cx));
+        let focus = input.clone();
+        window.on_next_frame(move |window, cx| window.focus(&focus.focus_handle(cx), cx));
+        let session = self.session.clone();
+        let field = cx.new(|cx| {
+            MentionList::new(
+                input.clone(),
+                move |cx| mentionable(session.read(cx).editor()),
+                window,
+                cx,
+            )
+        });
         self.comment = Some(CommentPopover {
             target,
             input,
+            field,
             _subscription: subscription,
         });
         cx.notify();
@@ -2078,6 +2213,26 @@ impl CanvasView {
         self.comment = None;
         cx.notify();
     }
+}
+
+/// Who a comment can mention, as its mention list shows them: Claude
+/// first, whether or not an agent actor is in the file, then the other
+/// people in the file in join order (DESIGN.md §8, *Mention list*).
+fn mentionable(editor: &misketch_editor::Editor) -> Vec<Actor> {
+    let you = editor.actor(editor.you()).map(|you| you.name.as_str());
+    let people = editor
+        .mentionable_names()
+        .into_iter()
+        .filter(|name| name != misketch_editor::AGENT_NAME && Some(name.as_str()) != you)
+        .filter_map(|name| {
+            editor
+                .actors()
+                .find(|actor| actor.kind == misketch_editor::ActorKind::Human && actor.name == name)
+                .map(Actor::from_editor)
+        });
+    std::iter::once(Actor::agent(misketch_editor::AGENT_NAME))
+        .chain(people)
+        .collect()
 }
 
 /// A frame title being renamed in place.
