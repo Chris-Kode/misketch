@@ -803,8 +803,9 @@ impl State {
     }
 
     /// Sets the pace of new tiles from what uploading the last frame's
-    /// cost the client. A quick upload counts at once; a slow one only
-    /// half, so one frame that waited for its turn does not stall the rest.
+    /// cost the client. A slow upload counts at once and a quick one only
+    /// half: where uploads are quick most of the time and slow now and
+    /// then, a full batch that turns out slow costs several frames.
     fn learn_upload_cost(&mut self, elapsed: Duration) {
         let Ok(count) = u32::try_from(self.brought_in) else {
             return;
@@ -815,7 +816,7 @@ impl State {
         self.brought_in = 0;
         let latest = elapsed / count;
         let cost = match self.upload_cost {
-            Some(known) if latest > known => (known + latest) / 2,
+            Some(known) if latest < known => (known + latest) / 2,
             _ => latest,
         };
         self.upload_cost = Some(cost);
