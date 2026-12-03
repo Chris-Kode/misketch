@@ -456,13 +456,13 @@ impl<'a> Context<'a> {
             .insert(self.actor, (originals, copies));
     }
 
-    /// The file's comments.
     /// The project folder linked libraries' relative paths resolve
     /// against, if the editor knows it.
     pub(crate) fn project_folder(&self) -> Option<&std::path::Path> {
         self.state.project_folder.as_deref()
     }
 
+    /// The file's comments.
     pub(crate) fn comments(&self) -> &crate::Comments {
         &self.state.comments
     }
@@ -478,50 +478,24 @@ impl<'a> Context<'a> {
     }
 
     /// Changes the comments with `change` and announces it. `change`
-    /// receives the comments, the acting actor (the author of any new
-    /// message) and the names a message can mention.
+    /// receives the comments and the acting actor, the author of any new
+    /// message.
     pub(crate) fn change_comments<R>(
         &mut self,
-        change: impl FnOnce(&mut crate::Comments, &Actor, &[String]) -> R,
+        change: impl FnOnce(&mut crate::Comments, &Actor) -> R,
     ) -> R {
         let author = self.actor().clone();
-        let names = crate::comments::mentionable_names(self.actors());
-        let result = change(&mut self.state.comments, &author, &names);
+        let result = change(&mut self.state.comments, &author);
         self.state.events.push(crate::Event::Comments);
         result
     }
 
-    /// Announces the mentions in `message` of `comment`: a
-    /// [`crate::Mention::Person`] for each person in the file it names, and
-    /// one [`crate::Mention::Agent`] when a person names the agent, whether
-    /// or not an agent is in the file. An agent naming the agent mentions
-    /// no one.
-    pub(crate) fn announce_mentions(
-        &mut self,
-        comment: crate::CommentId,
-        message: &crate::Message,
-    ) {
-        let mut mentioned: Vec<crate::Mention> = self
-            .actors()
-            .filter(|actor| {
-                actor.kind == crate::ActorKind::Human && message.mentions.contains(&actor.name)
-            })
-            .map(|actor| crate::Mention::Person(actor.id))
-            .collect();
-        let names_agent = message
-            .mentions
-            .iter()
-            .any(|name| name == crate::AGENT_NAME);
-        if names_agent && message.author_kind == crate::ActorKind::Human {
-            mentioned.push(crate::Mention::Agent);
-        }
-        for mention in mentioned {
-            self.state.events.push(crate::Event::Mentioned {
-                mention,
-                comment,
-                message: message.id,
-            });
-        }
+    /// Tells the host about `message`, a reply to the pin `comment` that one
+    /// of its threads keeps.
+    pub(crate) fn hand_to_host(&mut self, comment: crate::CommentId, message: crate::Message) {
+        self.state
+            .events
+            .push(crate::Event::CommentReply { comment, message });
     }
 
     pub(crate) fn clipboard(&self) -> Option<&Clipboard> {

@@ -13,13 +13,15 @@
 //! [`ThreadsEvent`]s.
 //!
 //! The parts live in their own files: the list ([`list`]), the open thread
-//! ([`open`]), the composer with what a message carries ([`composer`]) and
-//! its layer picker ([`picker`]).
+//! ([`open`]), the messages it shares with the comment popover
+//! ([`transcript`]), the composer with what a message carries
+//! ([`composer`]) and its layer picker ([`picker`]).
 
 mod composer;
 mod list;
 mod open;
 mod picker;
+mod transcript;
 
 use std::time::Duration;
 
@@ -31,7 +33,8 @@ use gpui::{
 use misketch_editor::{CommentId, RunId};
 use serde_json::Value;
 
-use self::composer::{Composer, ComposerEvent};
+pub(super) use self::composer::{Composer, ComposerEvent};
+pub(super) use self::transcript::{Transcript, said_message};
 use crate::{
     agent::{
         self, Agent, AgentEvent, Origin, QueuedId, Request, ThreadId, ThreadStatus, ThreadSummary,
@@ -525,11 +528,15 @@ impl ThreadsPanel {
         if summary.status.is_working() {
             return;
         }
+        let removed = match summary.pin {
+            Some(_) => "Its messages and its pin are removed",
+            None => "Its messages are removed",
+        };
         let agent = self.agent.downgrade();
         let dialog = cx.new(|cx| {
             Dialog::new("Delete thread", cx)
                 .body(format!(
-                    "Delete “{}”? Its messages are removed. The changes Claude made stay in the file and in history.",
+                    "Delete “{}”? {removed}. The changes Claude made stay in the file and in history.",
                     summary.title
                 ))
                 .action("Cancel", ButtonKind::Default, |_, _| {}, cx)
@@ -789,7 +796,7 @@ impl Render for ThreadsPanel {
 fn thread_items(menu: Menu, summary: &ThreadSummary, panel: &WeakEntity<ThreadsPanel>) -> Menu {
     let id = summary.id;
     let mut menu = menu.item("Rename", run_for(panel, "thread.rename", id));
-    if let Origin::Comment { comment } = summary.origin {
+    if let Some(comment) = summary.pin {
         let show = panel.clone();
         menu = menu.item("Show comment", move |_, cx| {
             let _ = show.update(cx, |_, cx| cx.emit(ThreadsEvent::ShowComment(comment)));

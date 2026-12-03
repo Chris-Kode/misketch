@@ -129,7 +129,7 @@ impl Editor {
             .map(|(player, clock)| (player, *clock))
     }
 
-    /// The file's comments. Store them with
+    /// The file's comments. Store [`crate::Comments::stored`] with
     /// `misketch_core::Project::save_comments` after an [`Event::Comments`].
     pub fn comments(&self) -> &crate::Comments {
         &self.state.comments
@@ -167,13 +167,35 @@ impl Editor {
             .or_else(|| self.departed.get(&id))
     }
 
-    /// Every name `@Name` in a comment can mention right now, for a
-    /// completion list: each person in the file once, in join order (the
-    /// local person, `You`, included; leave it out when offering names to
-    /// them), then [`crate::AGENT_NAME`], which is always mentionable
-    /// whether or not an agent is in the file.
-    pub fn mentionable_names(&self) -> Vec<String> {
-        crate::comments::mentionable_names(self.state.actors.values())
+    /// Hands the pin `comment` to the host's thread `thread`, which keeps
+    /// what is said there from now on. Returns what the pin kept until now,
+    /// for the thread to take over; nothing for a pin a thread already had,
+    /// or no such pin.
+    pub fn link_comment(&mut self, comment: crate::CommentId, thread: u64) -> Vec<crate::Message> {
+        let Some(pin) = self.state.comments.get_mut(comment) else {
+            return Vec::new();
+        };
+        if pin.thread == Some(thread) {
+            return Vec::new();
+        }
+        let kept = match pin.thread.replace(thread) {
+            Some(_) => Vec::new(),
+            None => std::mem::take(&mut pin.messages),
+        };
+        pin.messages.clear();
+        self.state.events.push(Event::Comments);
+        kept
+    }
+
+    /// Takes the host's copy of what its thread holds for the pin
+    /// `comment`, shown and listed but not stored. Nothing happens unless a
+    /// thread keeps that pin.
+    pub fn mirror_comment(&mut self, comment: crate::CommentId, messages: Vec<crate::Message>) {
+        if let Some(pin) = self.state.comments.get_mut(comment)
+            && pin.thread.is_some()
+        {
+            pin.messages = messages;
+        }
     }
 
     /// The file's history.

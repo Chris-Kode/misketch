@@ -16,7 +16,7 @@ use misketch_agent::{
     Session as ClaudeSession, SessionInfo, SessionOptions, Thinking, ToolServer, TurnOutcome,
     TurnSummary,
 };
-use misketch_editor::{ActorId, CommentId, RunId};
+use misketch_editor::{ActorId, RunId};
 
 use super::store::{Author, Message, Outcome, Record};
 use super::{Agent, QueuedId};
@@ -60,9 +60,6 @@ pub(super) struct Thread {
     /// When the latest run started, in milliseconds since the Unix epoch:
     /// agent actors are listed in this order.
     last_run_started: u64,
-    /// The comment's latest message when the open question was asked:
-    /// replies after it answer the question. Not kept across restarts.
-    question_asked_after: Option<CommentId>,
 }
 
 /// A message waiting for the working run to end.
@@ -89,9 +86,6 @@ pub(super) struct Turn {
     pub started: Instant,
     /// The model it runs with, for a problem that names it.
     model: Model,
-    /// The comment's latest message when the turn began, for a thread from
-    /// a comment: only a reply after it is this run's.
-    comment_mark: Option<CommentId>,
 }
 
 /// The agent actor and the tool server Claude Code reaches it through.
@@ -120,17 +114,12 @@ pub(super) struct Launch<'a> {
     pub images: Vec<PathBuf>,
     /// The person's words, which head the run in history.
     pub request: String,
-    /// See [`Turn::comment_mark`].
-    pub comment_mark: Option<CommentId>,
 }
 
 /// How a turn ended, with the problem to report if it did not finish.
 pub(super) enum TurnEnd {
-    /// It finished; `asked_in_comment` says its answer in the comment it
-    /// came from asks the person a question.
-    Done {
-        asked_in_comment: bool,
-    },
+    /// It finished.
+    Done,
     Stopped(Option<String>),
 }
 
@@ -141,11 +130,6 @@ pub(super) struct Observed {
     pub activity: Option<String>,
     /// History entries the working run has made so far.
     pub changes: usize,
-    /// Claude's latest message in the comment the thread answers asks a
-    /// question, and this run wrote it.
-    pub asked_in_comment: bool,
-    /// The latest message in the comment the thread answers.
-    pub comment_latest: Option<CommentId>,
 }
 
 /// What became of a person's message given to [`Thread::add_request`].
@@ -184,7 +168,6 @@ impl Thread {
             stop_deadline: None,
             turns_begun: 0,
             last_run_started: 0,
-            question_asked_after: None,
         }
     }
 
@@ -233,20 +216,16 @@ impl Thread {
         self.tools.as_ref().and_then(|tools| tools.editor.actor())
     }
 
-    /// The comment message after which a person's reply in the thread's
-    /// comment answers its open question, when known (it is not after a
-    /// restart).
-    pub fn question_asked_after(&self) -> Option<CommentId> {
-        self.question_asked_after
-    }
-
-    /// See [`Turn::comment_mark`]; `None` while no turn works.
-    pub fn comment_mark(&self) -> Option<CommentId> {
-        self.turn.as_ref().and_then(|turn| turn.comment_mark)
-    }
-
     pub fn save(&self) {
         self.record.save(&self.state_folder);
+    }
+
+    /// Adds something said at the thread's pin that is not a request: before
+    /// the reply being written, otherwise at the end.
+    pub fn note(&mut self, message: Message) {
+        self.record.last_activity = message.time.max(self.record.last_activity);
+        self.insert_before_reply(message);
+        self.save();
     }
 
     /// Adds a message at the end and notes the activity.
@@ -344,7 +323,6 @@ impl Thread {
     pub fn dismiss_question(&mut self) {
         if let Some(index) = self.open_question() {
             self.record.messages[index].outcome = Some(Outcome::Done);
-            self.question_asked_after = None;
             if let Some(tools) = &self.tools {
                 tools.editor.leave();
             }
@@ -359,7 +337,6 @@ impl Thread {
     pub fn begin_turn(&mut self, launch: Launch, cx: &mut Context<Agent>) {
         self.pending = None;
         self.idle = None;
-        self.question_asked_after = None;
         self.turns_begun += 1;
         let serial = self.turns_begun;
         self.last_run_started = super::store::now_millis();
@@ -375,7 +352,6 @@ impl Thread {
             authentication_failed: false,
             started: Instant::now(),
             model: self.record.model,
-            comment_mark: launch.comment_mark,
         });
         if self.tools.is_none() {
             let editor = Arc::new(EditorTools::for_requests(launch.remote));
@@ -557,7 +533,7 @@ impl Thread {
                 }
             }
             Event::ToolFinished { .. } => {}
-            Event::TurnFinished(summary) => return self.turn_finished(summary, &observed),
+            Event::TurnFinished(summary) => return self.turn_finished(summary, observed.changes),
             Event::AuthenticationFailed { message } => {
                 match self.turn.as_mut() {
                     Some(turn) => {
@@ -710,7 +686,7 @@ impl Thread {
         }
     }
 
-    fn turn_finished(&mut self, summary: TurnSummary, observed: &Observed) -> After {
+    fn turn_finished(&mut self, summary: TurnSummary, changes: usize) -> After {
         if summary.outcome == TurnOutcome::ConversationNotFound {
             return self.start_over();
         }
@@ -719,9 +695,7 @@ impl Thread {
         };
         let end = match summary.outcome {
             _ if turn.authentication_failed => TurnEnd::Stopped(None),
-            TurnOutcome::Success => TurnEnd::Done {
-                asked_in_comment: observed.asked_in_comment,
-            },
+            TurnOutcome::Success => TurnEnd::Done,
             TurnOutcome::Interrupted => TurnEnd::Stopped(None),
             TurnOutcome::MaxTurns => TurnEnd::Stopped(Some(
                 "Claude reached its turn limit before finishing. Send a follow-up to continue."
@@ -742,16 +716,12 @@ impl Thread {
             }
             TurnOutcome::ConversationNotFound => unreachable!("handled above"),
         };
-        if let (TurnEnd::Done { .. }, Some(reply)) =
-            (&end, self.record.messages.get_mut(turn.reply))
+        if let (TurnEnd::Done, Some(reply)) = (&end, self.record.messages.get_mut(turn.reply))
             && reply.text.trim().is_empty()
         {
             reply.text = summary.text;
         }
-        self.finish_turn(end, observed.changes);
-        if self.open_question().is_some() {
-            self.question_asked_after = observed.comment_latest;
-        }
+        self.finish_turn(end, changes);
         After::TurnEnded
     }
 
@@ -807,15 +777,15 @@ impl Thread {
     pub fn finish_turn(&mut self, end: TurnEnd, changes: usize) {
         let Some(turn) = self.turn.take() else { return };
         self.stop_deadline = None;
-        let (stopped, problem, asked_in_comment) = match end {
-            TurnEnd::Done { asked_in_comment } => (false, None, asked_in_comment),
-            TurnEnd::Stopped(problem) => (true, problem, false),
+        let (stopped, problem) = match end {
+            TurnEnd::Done => (false, None),
+            TurnEnd::Stopped(problem) => (true, problem),
         };
         let mut asks_question = false;
         if let Some(reply) = self.record.messages.get_mut(turn.reply) {
             reply.run = turn.run.map(|run| run.0);
             reply.changes = changes;
-            asks_question = !stopped && (asked_in_comment || reply.text.trim_end().ends_with('?'));
+            asks_question = !stopped && reply.text.trim_end().ends_with('?');
             reply.outcome = Some(match (stopped, asks_question) {
                 (true, _) => Outcome::Stopped,
                 (false, true) => Outcome::Question,

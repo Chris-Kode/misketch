@@ -750,8 +750,7 @@ pub(super) fn icon_for(node: &misketch_core::Node) -> Icon {
     }
 }
 
-/// The icon of a layer kind, for a layer that may no longer exist (a sent
-/// message's selection chip).
+/// The icon of a layer kind.
 pub(super) fn icon_for_kind(kind: NodeKind) -> Icon {
     match kind {
         NodeKind::Frame | NodeKind::Slice => Icon::Frame,

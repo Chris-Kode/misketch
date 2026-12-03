@@ -13,7 +13,7 @@ use gpui::{
 
 use super::{Shown, ThreadsPanel, can_stop, delete_item, stop_item, thread_items};
 use crate::{
-    agent::{self, Origin, ThreadId, ThreadStatus, ThreadSummary},
+    agent::{self, ThreadId, ThreadStatus, ThreadSummary},
     components::{EmptyState, IconButton, Menu, Row, ScrollArea, row::rename_field},
     icons::Icon,
     keymap::RunCommand,
@@ -149,7 +149,7 @@ impl ThreadsPanel {
         if let Some(input) = self.rename_input(id) {
             return row.child(rename_field(input, cx)).into_any_element();
         }
-        let pinned = matches!(summary.origin, Origin::Comment { .. });
+        let pinned = summary.pin.is_some();
         let name = div()
             .flex()
             .flex_1()

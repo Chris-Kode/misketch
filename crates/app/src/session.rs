@@ -52,17 +52,16 @@ pub enum SessionEvent {
     /// In pick mode, this layer was clicked on the canvas or in the layer
     /// list.
     Picked(NodeId),
-    /// A comment was added, answered, resolved, reopened, edited or deleted.
+    /// A comment was added, answered, resolved, reopened, edited, deleted
+    /// or handed to a thread.
     Comments,
-    /// Someone was @mentioned in a comment or reply; see
-    /// [`misketch_editor::Event::Mentioned`].
-    Mentioned {
-        /// Who was mentioned.
-        mention: misketch_editor::Mention,
-        /// The comment thread.
+    /// A reply was made to a comment a thread keeps; see
+    /// [`misketch_editor::Event::CommentReply`].
+    CommentReply {
+        /// The comment.
         comment: CommentId,
-        /// The message that mentions them (the comment or a reply).
-        message: CommentId,
+        /// What was said.
+        message: misketch_editor::Message,
     },
 }
 
@@ -271,6 +270,25 @@ impl Session {
         }
     }
 
+    /// Hands the comment pin `comment` to the thread `thread` and returns
+    /// what the pin kept until now. See [`Editor::link_comment`].
+    pub fn link_comment(
+        &mut self,
+        comment: CommentId,
+        thread: u64,
+        cx: &mut Context<Self>,
+    ) -> Vec<misketch_editor::Message> {
+        let kept = self.editor.link_comment(comment, thread);
+        self.publish(cx);
+        kept
+    }
+
+    /// Gives the editor the thread's copy of what was said at `comment`.
+    /// See [`Editor::mirror_comment`].
+    pub fn mirror_comment(&mut self, comment: CommentId, messages: Vec<misketch_editor::Message>) {
+        self.editor.mirror_comment(comment, messages);
+    }
+
     /// Why the last save failed, if it did, as a message for the person.
     pub fn save_error(&self) -> Option<&str> {
         self.save_error.as_deref()
@@ -386,7 +404,7 @@ impl Session {
     /// save was started.
     fn unsaved_comments(&mut self) -> Option<Value> {
         std::mem::take(&mut self.comments_unsaved)
-            .then(|| serde_json::to_value(self.editor.comments()).ok())
+            .then(|| serde_json::to_value(self.editor.comments().stored()).ok())
             .flatten()
     }
 
@@ -408,15 +426,9 @@ impl Session {
                     self.save_soon(cx);
                     cx.emit(SessionEvent::Comments);
                 }
-                Event::Mentioned {
-                    mention,
-                    comment,
-                    message,
-                } => cx.emit(SessionEvent::Mentioned {
-                    mention,
-                    comment,
-                    message,
-                }),
+                Event::CommentReply { comment, message } => {
+                    cx.emit(SessionEvent::CommentReply { comment, message })
+                }
                 Event::Host(action) => cx.emit(SessionEvent::Host(action)),
                 Event::Lagged => {
                     // Changes were dropped, so nothing incremental can be

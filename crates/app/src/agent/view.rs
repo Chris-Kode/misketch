@@ -6,9 +6,9 @@
 use std::path::PathBuf;
 
 use misketch_agent::{Model, Thinking};
-use misketch_editor::RunId;
+use misketch_editor::{CommentId, RunId};
 
-use super::{Author, Origin, ThreadId, tags::LayerTag};
+use super::{Author, ThreadId, tags::LayerTag};
 
 /// The model and thinking level a thread runs with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,8 +95,8 @@ pub struct ThreadSummary {
     /// When something last happened in it, in milliseconds since the Unix
     /// epoch.
     pub last_activity: u64,
-    /// Where it was started.
-    pub origin: Origin,
+    /// The comment it is pinned to, while the pin is there.
+    pub pin: Option<CommentId>,
     /// Whether the thread's actor is in the file, so Follow applies.
     pub can_follow: bool,
 }
@@ -108,8 +108,6 @@ pub struct ThreadView {
     pub id: ThreadId,
     /// Its title.
     pub title: String,
-    /// Where it was started.
-    pub origin: Origin,
     /// Where it stands.
     pub status: ThreadStatus,
     /// The model and thinking level for its next message.
@@ -128,6 +126,17 @@ pub struct ThreadView {
     pub can_stop: bool,
     /// Whether it can be deleted (not while it works).
     pub can_delete: bool,
+}
+
+impl ThreadView {
+    /// How far the thread reaches: its number of messages and the length of
+    /// the newest one. Views scroll to the newest when it changes.
+    pub fn extent(&self) -> (usize, usize) {
+        (
+            self.messages.len() + self.queued.len(),
+            self.messages.last().map_or(0, |message| message.text.len()),
+        )
+    }
 }
 
 /// One message of an open thread, with the controls that apply to it.

@@ -1,13 +1,12 @@
 //! What Claude is told with each message besides the person's words: where
-//! the person looks, the layers the message tags, and the comment it came
-//! from, so that "make this bigger" means the right layer.
+//! the person looks, the layers the message tags, and where the thread's
+//! comment is pinned, so that "make this bigger" means the right layer.
 
 use std::fmt::Write;
 
 use misketch_core::{NodeId, NodeKind};
-use misketch_editor::{ActorKind, CommentAnchor, Editor};
+use misketch_editor::{CommentAnchor, CommentId, Editor};
 
-use super::store::CommentMessage;
 use super::tags::LayerTag;
 
 /// Most tagged layers listed one by one; the rest are counted.
@@ -84,70 +83,42 @@ pub fn describe_tags(editor: &Editor, tags: &[LayerTag]) -> String {
     note
 }
 
-/// Where the comment a request came from is pinned, what was said in it,
-/// and how to answer there (DESIGN.md §2, rule 6). Empty if the comment is
-/// gone.
-pub fn describe_comment(editor: &Editor, origin: CommentMessage) -> String {
-    let Some(thread) = editor.comments().get(origin.comment) else {
+/// Where the pin of a comment's thread is, and `unseen`, what was said there
+/// that Claude has not been told (DESIGN.md §2, rule 5). Empty if the
+/// comment is gone.
+pub fn describe_pin(editor: &Editor, comment: CommentId, unseen: &[String]) -> String {
+    let Some(pin) = editor.comments().get(comment) else {
         return String::new();
     };
-    let messages: Vec<_> = std::iter::once(&thread.message)
-        .chain(&thread.replies)
-        .collect();
-    let author = messages
-        .iter()
-        .find(|message| message.id == origin.message)
-        .map_or("The person", |message| message.author.as_str());
     let document = editor.document();
-    let place = match thread.anchor {
-        CommentAnchor::Layer { layer, x, y } => {
-            let name = document
-                .node(layer)
-                .map(|node| node.name.as_str())
-                .unwrap_or("");
-            format!(
-                "on layer \"{name}\" (id {layer}), at {x:.0}, {y:.0} in the layer's own coordinates"
-            )
-        }
+    let name = |id: NodeId| {
+        document
+            .node(id)
+            .map(|node| node.name.as_str())
+            .unwrap_or("")
+    };
+    let place = match pin.anchor {
+        CommentAnchor::Layer { layer, x, y } => format!(
+            "on layer \"{}\" (id {layer}), at {x:.0}, {y:.0} in the layer's own coordinates",
+            name(layer)
+        ),
         CommentAnchor::Point { page, x, y } => {
-            let name = document
-                .node(page)
-                .map(|node| node.name.as_str())
-                .unwrap_or("");
-            format!("on page \"{name}\" (id {page}), at {x:.0}, {y:.0}")
+            format!("on page \"{}\" (id {page}), at {x:.0}, {y:.0}", name(page))
         }
     };
-    let conversation: Vec<String> = messages
-        .iter()
-        .map(|message| format!("- {}: {}", message.author, message.body))
-        .collect();
-    let id = origin.comment.0;
-    format!(
-        "<misketch_comment>\n{author} wrote to you in comment {id}, pinned {place}. The thread so far:\n{}\n\
-         Make the change at that spot. Then answer in the comment with comment.reply (comment {id}): \
-         one or two sentences on what you did or what you need; they read it there.\n</misketch_comment>\n\n",
-        conversation.join("\n"),
-    )
-}
-
-/// What a person wrote in a comment message, for the thread: the text after
-/// the mention of Claude, or all of it when nothing follows the mention.
-/// `None` if the message is gone or an agent wrote it.
-pub fn comment_request(editor: &Editor, origin: CommentMessage) -> Option<String> {
-    let thread = editor.comments().get(origin.comment)?;
-    let message = std::iter::once(&thread.message)
-        .chain(&thread.replies)
-        .find(|message| message.id == origin.message)?;
-    if message.author_kind == ActorKind::Agent {
-        return None;
+    let mut note = format!(
+        "<misketch_comment>\nThis conversation is comment {}, pinned {place}. A request here is about that spot. \
+         The person reads your final message at the pin, so keep it to one or two sentences.\n",
+        comment.0
+    );
+    if !unseen.is_empty() {
+        let _ = writeln!(note, "Said there before:");
+        for line in unseen {
+            let _ = writeln!(note, "- {line}");
+        }
     }
-    let body = message.body.trim();
-    let mention = format!("@{}", misketch_editor::AGENT_NAME);
-    let after = body
-        .find(&mention)
-        .map(|at| body[at + mention.len()..].trim())
-        .filter(|after| !after.is_empty());
-    Some(after.unwrap_or(body).to_owned())
+    note.push_str("</misketch_comment>\n\n");
+    note
 }
 
 fn kind_name(kind: NodeKind) -> String {

@@ -235,12 +235,14 @@ impl Workspace {
         cx.subscribe_in(
             &canvas,
             window,
-            |this, _, event: &CanvasEvent, window, cx| match *event {
+            |this, _, event: &CanvasEvent, window, cx| match event {
                 CanvasEvent::ToolFinished => this.select_tool(Tool::Move, cx),
-                CanvasEvent::OpenThread(thread) => {
+                &CanvasEvent::OpenThread(thread) => {
                     this.show_agent(window, cx)
                         .update(cx, |threads, cx| threads.show(thread, window, cx));
                 }
+                &CanvasEvent::RevealRun(run) => this.reveal_run(run, window, cx),
+                CanvasEvent::Notice(text) => this.show_toast(ToastKind::Error, text.clone(), cx),
             },
         )
         .detach();
@@ -587,7 +589,7 @@ impl Workspace {
             | SessionEvent::GestureEnded
             | SessionEvent::PickMode
             | SessionEvent::Picked(_)
-            | SessionEvent::Mentioned { .. } => {}
+            | SessionEvent::CommentReply { .. } => {}
         }
     }
 
@@ -637,12 +639,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match event {
-            ThreadsEvent::RevealRun(run) => {
-                let run = *run;
-                self.history
-                    .update(cx, |history, cx| history.reveal_run(run, cx));
-                self.focus_region(Region::History, window, cx);
-            }
+            &ThreadsEvent::RevealRun(run) => self.reveal_run(run, window, cx),
             ThreadsEvent::ShowComment(comment) => {
                 let comment = *comment;
                 if crate::canvas::comments::reveal_pin(&self.session, comment, window, cx) {
@@ -658,6 +655,18 @@ impl Workspace {
             ThreadsEvent::OpenDialog(dialog) => self.open_dialog(dialog.clone(), window, cx),
             ThreadsEvent::Notice(text) => self.show_toast(ToastKind::Error, text.clone(), cx),
         }
+    }
+
+    /// Shows `run` in the history panel (*View in history*).
+    fn reveal_run(
+        &mut self,
+        run: misketch_editor::RunId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.history
+            .update(cx, |history, cx| history.reveal_run(run, cx));
+        self.focus_region(Region::History, window, cx);
     }
 
     /// The catalog for this project, editor commands first.

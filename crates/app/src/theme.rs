@@ -295,6 +295,10 @@ pub mod metrics {
     pub const RIGHT_PANEL_WIDTH: Pixels = px(264.);
     /// Right panel widest width.
     pub const RIGHT_PANEL_MAX: Pixels = px(480.);
+    /// The comment popover.
+    pub const COMMENT_POPOVER_WIDTH: Pixels = px(264.);
+    /// Most height of a comment popover's messages before they scroll.
+    pub const COMMENT_MESSAGES_MAX: Pixels = px(320.);
     /// Floating toolbar height.
     pub const TOOLBAR_HEIGHT: Pixels = px(40.);
     /// Command bar width.
@@ -448,8 +452,6 @@ pub mod metrics {
     pub const REMOVE_BADGE_INSET: Pixels = px(2.);
     /// Most characters in a thread title made from a request.
     pub const THREAD_TITLE_MAX: usize = 60;
-    /// Most rows the comment field's mention list shows.
-    pub const MENTION_LIST_ROWS_MAX: usize = 8;
 }
 
 /// Corner radii (DESIGN.md §5.2). `R0` documents the square default.

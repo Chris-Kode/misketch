@@ -39,9 +39,9 @@ pub enum Origin {
     ThreadPanel,
     /// The command bar's "Ask Claude".
     CommandBar,
-    /// An @Claude mention in this comment; the thread answers there.
+    /// A comment: the thread is pinned there.
     Comment {
-        /// The comment (its first message's id).
+        /// The comment.
         comment: CommentId,
     },
 }
@@ -110,13 +110,11 @@ impl StoredImage {
     }
 }
 
-/// A message in a comment: the comment and the message (the comment itself
-/// or a reply) a person wrote there.
+/// The comment message an earlier version made a thread's message from.
+/// Read so that the comment's messages are not taken over twice.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CommentMessage {
-    /// The comment.
-    pub comment: CommentId,
-    /// The message within it.
+pub(super) struct OldCommentMessage {
+    /// The message within its comment.
     pub message: CommentId,
 }
 
@@ -132,10 +130,13 @@ pub struct Message {
     /// Whether the text reports a problem (not signed in, a failed run).
     #[serde(default)]
     pub problem: bool,
-    /// The comment message it came from, when a person wrote it in a
-    /// comment.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub comment: Option<CommentMessage>,
+    /// Said at the thread's pin without being sent to Claude: what a comment
+    /// held before the thread, or an MCP client's reply there.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub noted: bool,
+    /// The comment message an earlier version made it from.
+    #[serde(default, rename = "comment", skip_serializing_if = "Option::is_none")]
+    pub(super) old_comment: Option<OldCommentMessage>,
     /// The layer tags in the text, in text order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<LayerTag>,
@@ -167,7 +168,8 @@ impl Message {
             text: text.into(),
             time: now_millis(),
             problem: false,
-            comment: None,
+            noted: false,
+            old_comment: None,
             tags: Vec::new(),
             old_selection: None,
             images: Vec::new(),
@@ -198,6 +200,16 @@ impl Message {
             },
         );
         self.text = format!("{words} {}", self.text);
+    }
+
+    /// Something said at a pin at `time` that was never sent to Claude.
+    pub fn noted(author: Author, text: impl Into<String>, time: u64) -> Self {
+        Self {
+            time,
+            noted: true,
+            outcome: (author == Author::Claude).then_some(Outcome::Done),
+            ..Self::new(author, text)
+        }
     }
 
     /// A problem Claude reports; it ends the run as stopped.
@@ -421,8 +433,10 @@ fn answer_cut_off_requests(messages: &mut Vec<Message>) {
             message.outcome = Some(Outcome::Stopped);
         }
         let unanswered = messages[index].author == Author::You
-            && messages
-                .get(index + 1)
+            && !messages[index].noted
+            && messages[index + 1..]
+                .iter()
+                .find(|next| !next.noted)
                 .is_none_or(|next| next.author == Author::You);
         if unanswered {
             let mut stopped = Message::new(Author::Claude, STOPPED_BY_CLOSING);
@@ -493,8 +507,7 @@ fn migrate_old_conversation(state_folder: &Path, model: Model, thinking: Thinkin
                 problem: old.problem,
                 changes: old.changes,
                 time: old.time,
-                comment: old.comment.map(|comment| CommentMessage {
-                    comment: CommentId(comment),
+                old_comment: old.comment.map(|comment| OldCommentMessage {
                     message: CommentId(comment),
                 }),
                 outcome: (old.author == Author::Claude).then_some(if old.problem {

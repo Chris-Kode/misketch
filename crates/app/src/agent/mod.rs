@@ -20,6 +20,7 @@
 mod context;
 mod mcp_command;
 mod mcp_settings;
+mod pins;
 mod remote;
 mod request;
 mod store;
@@ -40,7 +41,7 @@ use misketch_agent::{
     ClaudeCode, EditorTools, Event, McpServerStatus, Model, Thinking, ToolServer,
     describe_tool_call,
 };
-use misketch_editor::{ActorId, ActorKind, CommentId, Editor, Mention, RunId};
+use misketch_editor::{ActorId, CommentId, Editor, RunId};
 use serde_json::json;
 
 pub use mcp_command::run as serve_mcp;
@@ -53,7 +54,7 @@ pub use view::{
 };
 
 use request::Attachment;
-use store::{CommentMessage, Message, Record};
+use store::{Message, Record};
 use thread::{Added, After, Launch, Observed, Thread};
 
 use crate::session::{RemoteEditor, Session, SessionEvent};
@@ -231,7 +232,6 @@ impl Agent {
         Some(ThreadView {
             id,
             title: record.title.clone(),
-            origin: record.origin,
             choice: Choice {
                 model: record.model,
                 thinking: record.thinking,
@@ -327,7 +327,6 @@ impl Agent {
         };
         let again = Message {
             text: request.text.clone(),
-            comment: request.comment,
             tags: request.tags.clone(),
             images: request.images.clone(),
             ..Message::new(Author::You, "")
@@ -372,8 +371,9 @@ impl Agent {
         }
     }
 
-    /// Deletes thread `id`, its messages and its images. The changes it made
-    /// stay in the file and in history. Nothing happens while it works.
+    /// Deletes thread `id`, its messages, its images and its pin. The
+    /// changes it made stay in the file and in history. Nothing happens
+    /// while it works.
     pub fn delete(&mut self, id: ThreadId, cx: &mut Context<Self>) {
         let Some(index) = self.threads.iter().position(|thread| thread.id() == id) else {
             return;
@@ -383,6 +383,9 @@ impl Agent {
         }
         let thread = self.threads.remove(index);
         thread.record.delete(thread.state_folder());
+        if let Origin::Comment { comment } = thread.record.origin {
+            self.remove_pin(comment, cx);
+        }
         self.waiting.retain(|waiting| *waiting != id);
         cx.notify();
     }
@@ -425,13 +428,6 @@ impl Agent {
         if let Some(actor) = self.find(id).and_then(Thread::actor) {
             self.run_as_person("view.follow", json!({ "actor": actor }), cx);
         }
-    }
-
-    /// The thread tied to `comment` (started by an @Claude there), with its
-    /// status, for the comment popover.
-    pub fn thread_for_comment(&self, comment: CommentId, cx: &App) -> Option<ThreadSummary> {
-        let thread = self.comment_thread(comment)?;
-        Some(self.summary(thread, cx))
     }
 
     /// What agent actor `actor` is doing while its run works, in the
@@ -505,15 +501,12 @@ impl Agent {
             agent.stop_processes();
             async {}
         });
-        let comments = cx.subscribe(session, |agent, _, event: &SessionEvent, cx| match *event {
-            SessionEvent::Mentioned {
-                mention: Mention::Agent,
-                comment,
-                message,
-            } => agent.answer_in_comment(CommentMessage { comment, message }, cx),
-            SessionEvent::Comments => agent.answer_questions_in_comments(cx),
-            _ => {}
+        let comments = cx.subscribe(session, |agent, _, event: &SessionEvent, cx| {
+            if let SessionEvent::CommentReply { comment, message } = event {
+                agent.take_reply(*comment, message.clone(), cx);
+            }
         });
+        let mirroring = cx.observe_self(Self::mirror_pins);
         let choice = new_thread_choice(cx);
         let state_folder = Arc::new(state_folder);
         let threads = store::load_all(&state_folder, choice.model, choice.thinking)
@@ -538,7 +531,7 @@ impl Agent {
                 }
             }
         });
-        Self {
+        let mut agent = Self {
             session: session.downgrade(),
             state_folder,
             project_folder,
@@ -550,8 +543,10 @@ impl Agent {
             storing,
             unsaved: 0,
             _saving: saving,
-            _subscriptions: vec![discovery, session_changes, comments, quitting],
-        }
+            _subscriptions: vec![discovery, session_changes, comments, mirroring, quitting],
+        };
+        agent.adopt_pins(cx);
+        agent
     }
 
     fn find(&self, id: ThreadId) -> Option<&Thread> {
@@ -560,12 +555,6 @@ impl Agent {
 
     fn find_mut(&mut self, id: ThreadId) -> Option<&mut Thread> {
         self.threads.iter_mut().find(|thread| thread.id() == id)
-    }
-
-    fn comment_thread(&self, comment: CommentId) -> Option<&Thread> {
-        self.threads
-            .iter()
-            .find(|thread| thread.record.origin == Origin::Comment { comment })
     }
 
     fn create_thread(&mut self, origin: Origin, request: &str, cx: &mut Context<Self>) -> ThreadId {
@@ -676,18 +665,20 @@ impl Agent {
         let Some(message) = self.find(id).and_then(Thread::pending_message).cloned() else {
             return;
         };
-        let (text, comment_mark) = {
+        let text = {
             let editor = session.read(cx).editor();
             let mut note = context::describe_view(editor);
             note.push_str(&context::describe_tags(editor, &message.tags));
-            if let Some(origin) = message.comment {
-                note.push_str(&context::describe_comment(editor, origin));
+            if let Some(record) = self.find(id).map(|thread| &thread.record)
+                && let Origin::Comment { comment } = record.origin
+            {
+                note.push_str(&context::describe_pin(
+                    editor,
+                    comment,
+                    &pins::unseen(record),
+                ));
             }
-            let origin = self.find(id).map(|thread| thread.record.origin);
-            (
-                format!("{note}{}", tags::plain(&message.text)),
-                origin.and_then(|origin| latest_in_comment(editor, origin)),
-            )
+            format!("{note}{}", tags::plain(&message.text))
         };
         let images = message
             .images
@@ -707,7 +698,6 @@ impl Agent {
                 text,
                 images,
                 request: tags::plain(&message.text),
-                comment_mark,
             },
             cx,
         );
@@ -750,8 +740,6 @@ impl Agent {
         }
         let observed = {
             let editor = session.read(cx).editor();
-            let thread = self.find(id);
-            let origin = thread.map(|thread| thread.record.origin);
             Observed {
                 activity: match &event {
                     Event::ToolStarted { name, input, .. } => {
@@ -759,12 +747,7 @@ impl Agent {
                     }
                     _ => None,
                 },
-                changes: run_changes(editor, thread.and_then(Thread::working_run)),
-                asked_in_comment: matches!(event, Event::TurnFinished(_))
-                    && thread.is_some_and(|thread| {
-                        asked_in_comment(editor, thread.record.origin, thread.comment_mark())
-                    }),
-                comment_latest: origin.and_then(|origin| latest_in_comment(editor, origin)),
+                changes: run_changes(editor, self.find(id).and_then(Thread::working_run)),
             }
         };
         let streamed = matches!(event, Event::TextDelta(_));
@@ -821,137 +804,25 @@ impl Agent {
         thread::wait_for_stopping();
     }
 
-    /// A person wrote to Claude in a comment (an @Claude, or an answer to
-    /// its question there): starts the comment's thread, or continues it.
-    /// A message already handled (a mention re-announced by an edit) is
-    /// ignored.
-    fn answer_in_comment(&mut self, origin: CommentMessage, cx: &mut Context<Self>) {
-        self.send_from_comment(&[origin], cx);
-    }
-
-    /// Sends what a person wrote in a comment, one or more messages there
-    /// (several answers to a question go as one message), in the comment's
-    /// thread: started now if it has none. Messages already handled are
-    /// left out.
-    fn send_from_comment(&mut self, messages: &[CommentMessage], cx: &mut Context<Self>) {
-        let messages: Vec<CommentMessage> = messages
-            .iter()
-            .copied()
-            .filter(|message| !self.handled(*message))
-            .collect();
-        let Some(&origin) = messages.last() else {
-            return;
-        };
-        let Some(session) = self.session.upgrade() else {
-            return;
-        };
-        let texts: Vec<String> = messages
-            .iter()
-            .filter_map(|message| context::comment_request(session.read(cx).editor(), *message))
-            .collect();
-        if texts.is_empty() {
-            return;
-        }
-        let text = texts.join("\n\n");
-        let message = Message {
-            comment: Some(origin),
-            ..Message::new(Author::You, text.clone())
-        };
-        let id = match self.comment_thread(origin.comment) {
-            Some(thread) => thread.id(),
-            None => self.create_thread(
-                Origin::Comment {
-                    comment: origin.comment,
-                },
-                &text,
-                cx,
-            ),
-        };
-        self.send_message(id, message, cx);
-    }
-
-    /// While a comment's thread needs an answer, a person's replies in
-    /// that comment written after the question reach Claude without a
-    /// mention, together as one message.
-    fn answer_questions_in_comments(&mut self, cx: &mut Context<Self>) {
-        let Some(session) = self.session.upgrade() else {
-            return;
-        };
-        let mut answers: Vec<Vec<CommentMessage>> = Vec::new();
-        {
-            let editor = session.read(cx).editor();
-            for thread in &self.threads {
-                let Origin::Comment { comment } = thread.record.origin else {
-                    continue;
-                };
-                if thread.open_question().is_none() {
-                    continue;
-                }
-                let Some(pinned) = editor.comments().get(comment) else {
-                    continue;
-                };
-                // Only what was written after the question answers it:
-                // after the comment's latest message when it was asked
-                // (known until a restart), Claude's latest reply there, and
-                // what the thread already has.
-                let last_handled = thread
-                    .record
-                    .messages
-                    .iter()
-                    .filter_map(|message| message.comment)
-                    .map(|origin| origin.message)
-                    .max();
-                let claude_last = pinned
-                    .replies
-                    .iter()
-                    .filter(|reply| reply.author_kind == ActorKind::Agent)
-                    .map(|reply| reply.id)
-                    .max();
-                let after = [thread.question_asked_after(), claude_last, last_handled]
-                    .into_iter()
-                    .flatten()
-                    .max();
-                let replies: Vec<CommentMessage> = pinned
-                    .replies
-                    .iter()
-                    .filter(|reply| reply.author_kind == ActorKind::Human)
-                    .filter(|reply| after.is_none_or(|after| reply.id > after))
-                    .map(|reply| CommentMessage {
-                        comment,
-                        message: reply.id,
-                    })
-                    .collect();
-                if !replies.is_empty() {
-                    answers.push(replies);
-                }
-            }
-        }
-        for replies in answers {
-            self.send_from_comment(&replies, cx);
-        }
-    }
-
-    /// Whether a thread already has this comment message, sent or queued.
-    fn handled(&self, origin: CommentMessage) -> bool {
-        self.threads.iter().any(|thread| {
-            thread
-                .record
-                .messages
-                .iter()
-                .chain(thread.queued().map(|(_, message)| message))
-                .any(|message| message.comment == Some(origin))
-        })
-    }
-
     fn summary(&self, thread: &Thread, cx: &App) -> ThreadSummary {
         ThreadSummary {
             id: thread.id(),
             title: thread.record.title.clone(),
             status: self.status(thread, cx),
             last_activity: thread.record.last_activity,
-            origin: thread.record.origin,
+            pin: self.pin_of(thread, cx),
             can_follow: thread.actor().is_some(),
         }
+    }
+
+    /// The comment `thread` is pinned to, while the pin is there.
+    fn pin_of(&self, thread: &Thread, cx: &App) -> Option<CommentId> {
+        let Origin::Comment { comment } = thread.record.origin else {
+            return None;
+        };
+        let session = self.session.upgrade()?;
+        session.read(cx).editor().comments().get(comment)?;
+        Some(comment)
     }
 
     fn status(&self, thread: &Thread, cx: &App) -> ThreadStatus {
@@ -1037,41 +908,6 @@ impl Agent {
             }
         });
     }
-}
-
-/// Whether this run asked the person a question in the comment a thread
-/// answers: the comment's last message is Claude's, written after `since`
-/// (the comment's latest message when the run began), and ends with a
-/// question mark.
-fn asked_in_comment(editor: &Editor, origin: Origin, since: Option<CommentId>) -> bool {
-    let Origin::Comment { comment } = origin else {
-        return false;
-    };
-    editor
-        .comments()
-        .get(comment)
-        .and_then(|pinned| pinned.replies.last())
-        .is_some_and(|last| {
-            last.author_kind == ActorKind::Agent
-                && since.is_none_or(|since| last.id > since)
-                && last.body.trim_end().ends_with('?')
-        })
-}
-
-/// The id of the latest message in the comment a thread answers: its last
-/// reply, or the comment itself. `None` for a thread not from a comment, or
-/// a comment that is gone.
-fn latest_in_comment(editor: &Editor, origin: Origin) -> Option<CommentId> {
-    let Origin::Comment { comment } = origin else {
-        return None;
-    };
-    let pinned = editor.comments().get(comment)?;
-    Some(
-        pinned
-            .replies
-            .last()
-            .map_or(pinned.message.id, |last| last.id),
-    )
 }
 
 /// History entries `run` has made so far.

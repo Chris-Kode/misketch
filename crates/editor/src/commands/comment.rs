@@ -1,4 +1,6 @@
 //! Comments: pinning, replying, resolving, editing, deleting, listing.
+//! What is said at a pin that a thread holds is kept by the host, so a reply
+//! there is handed to it and such messages cannot be edited here.
 
 use kurbo::Point;
 use misketch_core::NodeId;
@@ -8,8 +10,7 @@ use serde_json::{Value, json};
 
 use crate::registry::Registry;
 use crate::{
-    Category, Command, CommandError, CommandKind, Comment, CommentAnchor, CommentId, Context,
-    Shortcut,
+    Category, Command, CommandError, CommandKind, CommentAnchor, CommentId, Context, Shortcut,
 };
 
 pub(super) fn register(registry: &mut Registry) {
@@ -37,11 +38,16 @@ fn no_comment(id: CommentId) -> CommandError {
     ))
 }
 
+fn kept_by_thread() -> CommandError {
+    CommandError::failed(
+        "This comment is a thread with Claude, which keeps what was said. Reply with comment.reply instead.",
+    )
+}
+
 /// Pins a comment.
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 pub struct CommentCreate {
-    /// The message. Mention people or agents with `@Name`, such as
-    /// `@Claude`.
+    /// The message.
     pub body: String,
     /// Pin it to this layer, so it follows the layer. Omit to pin it to the
     /// page.
@@ -57,7 +63,8 @@ impl Command for CommentCreate {
     type Output = CreatedComment;
     const ID: &'static str = "comment.create";
     const LABEL: &'static str = "Add comment";
-    const DESCRIPTION: &'static str = "Pins a comment at a point of the current page or on a layer; `@Name` mentions an actor, who is notified. Returns the comment's id.";
+    const DESCRIPTION: &'static str =
+        "Pins a comment at a point of the current page or on a layer. Returns the comment's id.";
     const CATEGORY: Category = Category::Comment;
     const KIND: CommandKind = CommandKind::Comment;
     const SHORTCUTS: &'static [Shortcut] = &[Shortcut::new("c")];
@@ -99,20 +106,13 @@ impl Command for CommentCreate {
                 }
             }
         };
-        let message = context.change_comments(|comments, author, names| {
-            let message = comments.message(author, self.body, names);
-            comments.push(Comment {
-                anchor,
-                message: message.clone(),
-                replies: Vec::new(),
-                resolved: false,
-            });
-            message
+        let comment = context.change_comments(|comments, author| {
+            let message = comments.message(author, self.body);
+            comments.pin(anchor, message)
         });
-        context.announce_mentions(message.id, &message);
         Ok(CreatedComment {
-            comment: message.id,
-            message: message.id,
+            comment,
+            message: comment,
         })
     }
 }
@@ -122,7 +122,7 @@ impl Command for CommentCreate {
 pub struct CommentReply {
     /// The comment thread.
     pub comment: CommentId,
-    /// The reply; `@Name` mentions an actor.
+    /// The reply.
     pub body: String,
 }
 
@@ -130,26 +130,35 @@ impl Command for CommentReply {
     type Output = CreatedComment;
     const ID: &'static str = "comment.reply";
     const LABEL: &'static str = "Reply";
-    const DESCRIPTION: &'static str = "Adds a reply to a comment thread (reopening it if resolved); `@Name` mentions an actor, who is notified. Returns the reply's id.";
+    const DESCRIPTION: &'static str = "Adds a reply to a comment (reopening it if resolved). On a comment that is a thread with Claude, your own reply is added to the thread and a person's is sent to Claude. Returns the reply's id.";
     const CATEGORY: Category = Category::Comment;
     const KIND: CommandKind = CommandKind::Comment;
 
     fn run(self, context: &mut Context) -> Result<CreatedComment, CommandError> {
-        if context.comments().get(self.comment).is_none() {
-            return Err(no_comment(self.comment));
+        let held = context
+            .comments()
+            .get(self.comment)
+            .ok_or_else(|| no_comment(self.comment))?
+            .thread
+            .is_some();
+        if self.body.trim().is_empty() {
+            return Err(CommandError::failed("The reply is empty. Write a message."));
         }
-        let message = context.change_comments(|comments, author, names| {
-            let message = comments.message(author, self.body, names);
+        let message = context.change_comments(|comments, author| {
+            let message = comments.message(author, self.body);
             if let Some(comment) = comments.get_mut(self.comment) {
-                comment.replies.push(message.clone());
+                comment.messages.push(message.clone());
                 comment.resolved = false;
             }
             message
         });
-        context.announce_mentions(self.comment, &message);
+        let id = message.id.unwrap_or(self.comment);
+        if held {
+            context.hand_to_host(self.comment, message);
+        }
         Ok(CreatedComment {
             comment: self.comment,
-            message: message.id,
+            message: id,
         })
     }
 }
@@ -176,7 +185,7 @@ impl Command for CommentResolve {
         if context.comments().get(self.comment).is_none() {
             return Err(no_comment(self.comment));
         }
-        context.change_comments(|comments, _, _| {
+        context.change_comments(|comments, _| {
             if let Some(comment) = comments.get_mut(self.comment) {
                 comment.resolved = self.resolved.unwrap_or(true);
             }
@@ -201,7 +210,7 @@ impl Command for CommentEdit {
     type Output = ();
     const ID: &'static str = "comment.edit";
     const LABEL: &'static str = "Edit comment";
-    const DESCRIPTION: &'static str = "Replaces the text of your own comment or reply; new @mentions are notified. Returns nothing.";
+    const DESCRIPTION: &'static str = "Replaces the text of your own comment or reply, on a comment that is not a thread with Claude. Returns nothing.";
     const CATEGORY: Category = Category::Comment;
     const KIND: CommandKind = CommandKind::Comment;
 
@@ -211,28 +220,31 @@ impl Command for CommentEdit {
             .comments()
             .get(self.comment)
             .ok_or_else(|| no_comment(self.comment))?;
-        let existing = std::iter::once(&comment.message)
-            .chain(&comment.replies)
-            .find(|message| message.id == target)
+        if comment.thread.is_some() {
+            return Err(kept_by_thread());
+        }
+        let existing = comment
+            .messages
+            .iter()
+            .find(|message| message.id == Some(target))
             .ok_or_else(|| no_comment(target))?;
         if existing.author != context.actor().name {
             return Err(CommandError::failed(
                 "Only the author can edit a message. Reply instead.",
             ));
         }
-        let edited = context.change_comments(|comments, author, names| {
-            let fresh = comments.message(author, self.body, names);
-            let comment = comments.get_mut(self.comment)?;
-            let message = std::iter::once(&mut comment.message)
-                .chain(comment.replies.iter_mut())
-                .find(|message| message.id == target)?;
-            message.body = fresh.body;
-            message.mentions = fresh.mentions;
-            Some(message.clone())
+        context.change_comments(|comments, _| {
+            let Some(comment) = comments.get_mut(self.comment) else {
+                return;
+            };
+            if let Some(message) = comment
+                .messages
+                .iter_mut()
+                .find(|message| message.id == Some(target))
+            {
+                message.body = self.body;
+            }
         });
-        if let Some(message) = edited {
-            context.announce_mentions(self.comment, &message);
-        }
         Ok(())
     }
 }
@@ -250,22 +262,27 @@ impl Command for CommentDelete {
     type Output = ();
     const ID: &'static str = "comment.delete";
     const LABEL: &'static str = "Delete comment";
-    const DESCRIPTION: &'static str =
-        "Deletes a whole comment thread, or one reply. Returns nothing.";
+    const DESCRIPTION: &'static str = "Deletes a whole comment, or one reply. A thread with Claude stays in the project without its pin. Returns nothing.";
     const CATEGORY: Category = Category::Comment;
     const KIND: CommandKind = CommandKind::Comment;
 
     fn run(self, context: &mut Context) -> Result<(), CommandError> {
-        if context.comments().get(self.comment).is_none() {
-            return Err(no_comment(self.comment));
+        let held = context
+            .comments()
+            .get(self.comment)
+            .ok_or_else(|| no_comment(self.comment))?
+            .thread
+            .is_some();
+        if held && self.message.is_some_and(|message| message != self.comment) {
+            return Err(kept_by_thread());
         }
-        context.change_comments(|comments, _, _| match self.message {
-            Some(reply) => {
+        context.change_comments(|comments, _| match self.message {
+            Some(reply) if reply != self.comment => {
                 if let Some(comment) = comments.get_mut(self.comment) {
-                    comment.replies.retain(|message| message.id != reply);
+                    comment.messages.retain(|message| message.id != Some(reply));
                 }
             }
-            None => comments.remove(self.comment),
+            _ => comments.remove(self.comment),
         });
         Ok(())
     }
@@ -276,17 +293,15 @@ impl Command for CommentDelete {
 pub struct CommentList {
     /// Only comments on this page. Defaults to the current page.
     pub page: Option<NodeId>,
-    /// Include resolved threads. Defaults to false.
+    /// Include resolved comments. Defaults to false.
     pub include_resolved: Option<bool>,
-    /// Only threads that mention this name.
-    pub mentioning: Option<String>,
 }
 
 impl Command for CommentList {
     type Output = Vec<Value>;
     const ID: &'static str = "comment.list";
     const LABEL: &'static str = "List comments";
-    const DESCRIPTION: &'static str = "Lists comment threads on a page. Returns each thread's id, where it is pinned (page point and layer), whether it is resolved, and its messages with author, text, mentions and time.";
+    const DESCRIPTION: &'static str = "Lists the comments on a page. Returns each comment's id, where it is pinned (page point and layer), whether it is resolved, whether it is a thread with Claude, and its messages with author, text and time.";
     const CATEGORY: Category = Category::Read;
     const KIND: CommandKind = CommandKind::Query;
 
@@ -299,31 +314,29 @@ impl Command for CommentList {
             .all()
             .iter()
             .filter(|comment| include_resolved || !comment.resolved)
-            .filter(|comment| {
-                self.mentioning.as_ref().is_none_or(|name| {
-                    std::iter::once(&comment.message)
-                        .chain(&comment.replies)
-                        .any(|message| message.mentions.iter().any(|mention| mention.eq_ignore_ascii_case(name)))
-                })
-            })
             .filter_map(|comment| {
                 let (on_page, point, layer) = match comment.anchor {
                     CommentAnchor::Point { page, x, y } => (page, Point::new(x, y), None),
                     CommentAnchor::Layer { layer, x, y } => {
                         let on_page = document.page_of(layer)?;
-                        (on_page, document.world_transform(layer) * Point::new(x, y), Some(layer))
+                        (
+                            on_page,
+                            document.world_transform(layer) * Point::new(x, y),
+                            Some(layer),
+                        )
                     }
                 };
                 if on_page != page {
                     return None;
                 }
                 Some(json!({
-                    "id": comment.id(),
+                    "id": comment.id,
                     "page": on_page,
                     "position": [point.x, point.y],
                     "layer": layer,
                     "resolved": comment.resolved,
-                    "messages": std::iter::once(&comment.message).chain(&comment.replies).collect::<Vec<_>>(),
+                    "thread": comment.thread.is_some(),
+                    "messages": comment.messages,
                 }))
             })
             .collect();

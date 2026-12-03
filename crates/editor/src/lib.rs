@@ -44,7 +44,7 @@ pub use command::{
 };
 pub use comments::{Comment, CommentAnchor, CommentId, Comments, Message};
 pub use editor::Editor;
-pub use event::{Event, ExportFile, HostAction, Mention, Theme};
+pub use event::{Event, ExportFile, HostAction, Theme};
 pub use history::{Entry, EntryId, History, Run, RunId, RunOutcome};
 pub use player::{OpenOverlay, Player, PlayerError, RunningTransition};
 pub use properties::{

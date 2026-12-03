@@ -18,23 +18,25 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Bounds, Context, DispatchPhase, ElementInputHandler, Entity, EntityInputHandler,
-    EventEmitter, ExternalPaths, FocusHandle, Focusable, Hitbox, HitboxBehavior, IntoElement,
-    KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent, Pixels, Point as ScreenPoint,
-    ScrollEvent, Subscription, Task, UTF16Selection, Window, canvas, div, prelude::*,
+    AnyElement, App, Bounds, Context, DispatchPhase, DragMoveEvent, ElementInputHandler, Entity,
+    EntityInputHandler, EventEmitter, ExternalPaths, FocusHandle, Focusable, Hitbox,
+    HitboxBehavior, IntoElement, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers,
+    ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent,
+    Pixels, Point as ScreenPoint, ScrollEvent, ScrollHandle, SharedString, Subscription, Task,
+    UTF16Selection, Window, canvas, div, point, prelude::*, px,
 };
 use misketch_core::NodeId;
 use misketch_editor::commands::{
-    CommentCreate, CommentReply, CommentResolve, FlowRename, InstanceCreate, InteractionRemove,
-    LayerRename, SelectionChildren, SelectionParent, SelectionSet, ViewFollow, ViewSet,
+    CommentResolve, FlowRename, InstanceCreate, InteractionRemove, LayerRename, SelectionChildren,
+    SelectionParent, SelectionSet, ViewFollow, ViewSet,
 };
-use misketch_editor::{CommentId, Targets};
+use misketch_editor::{CommentId, RunId, Targets};
 
 use super::assets::DraggedComponent;
+use super::threads::{Composer, ComposerEvent, Transcript, said_message};
 use crate::{
     actor::Actor,
-    agent::{Agent, ThreadId, ThreadSummary},
+    agent::{self, Agent, Request, ThreadId, ThreadView},
     canvas::{
         annotations::{self, Annotations, PinRef},
         comments::{self, CommentTarget, PopoverParts},
@@ -56,7 +58,7 @@ use crate::{
         viewport::{Projection, View, ViewMotion},
     },
     components::{
-        MentionList, MenuSlot,
+        MenuSlot,
         text_input::{self, TextInput, TextInputEvent},
     },
     keymap::RunCommand,
@@ -75,13 +77,17 @@ const STATS_WINDOW: usize = 60;
 const ANNOTATION_RESCAN_DELAY: Duration = Duration::from_millis(250);
 
 /// What the canvas tells its owner.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CanvasEvent {
     /// A creation tool finished its shape: the toolbar returns to move.
     ToolFinished,
     /// *Open thread* in a comment popover: show this thread in the Agent
     /// tab.
     OpenThread(ThreadId),
+    /// *View in history* in a comment popover.
+    RevealRun(RunId),
+    /// Report a problem from a comment popover in a toast.
+    Notice(SharedString),
 }
 
 /// What happens on the canvas in prototype mode, for the inspector and the
@@ -187,7 +193,7 @@ pub struct CanvasView {
     presence_timer: Option<Task<()>>,
     /// The layer context menu, opened by a right-click on a selection.
     menu: MenuSlot,
-    /// Claude in this project: the comment popover's block and the agent
+    /// Claude in this project: the comment popover's thread and the agent
     /// tags' activity.
     agent: Entity<Agent>,
     _subscriptions: Vec<Subscription>,
@@ -221,7 +227,7 @@ impl CanvasView {
                 | SessionEvent::Selection(_)
                 | SessionEvent::History
                 | SessionEvent::Comments
-                | SessionEvent::Mentioned { .. } => {}
+                | SessionEvent::CommentReply { .. } => {}
                 SessionEvent::Host(_) | SessionEvent::Saved | SessionEvent::GestureEnded => return,
             }
             cx.notify();
@@ -233,10 +239,9 @@ impl CanvasView {
                 .map_or_else(|| editor.document().pages()[0], |you| you.page)
         };
         let agent = Agent::for_session(&session, cx);
-        // Claude's block in the comment popover and the agents' tags follow
-        // the threads.
+        // The comment popover and the agents' tags follow the threads.
         let agent_changes = cx.observe(&agent, |_, _, cx| cx.notify());
-        // The block's status counts seconds while its thread works.
+        // The popover's activity counts seconds while its thread works.
         let ticking = cx.spawn(async move |canvas: gpui::WeakEntity<Self>, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
@@ -723,9 +728,7 @@ impl CanvasView {
             return;
         }
         window.focus(&self.focus_handle, cx);
-        if self.comment.take().is_some() {
-            cx.notify();
-        }
+        self.close_comment(cx);
         self.title_offset = None;
         let mut pointer = self.pointer_at(event.position, event.modifiers, event.click_count);
         self.pointer = Some(pointer);
@@ -1684,6 +1687,7 @@ impl Render for CanvasView {
         }
         let colors = *Theme::of(cx).colors();
         let entity = cx.entity();
+        let comment_composer = self.update_comment(cx);
         let projection = self.projection();
         let annotation_entries = {
             let session = self.session.clone();
@@ -1731,27 +1735,9 @@ impl Render for CanvasView {
                 cx,
             )
         };
-        let weak = cx.entity().downgrade();
-        let opener = cx.entity().downgrade();
-        let claude = self.comment_thread(cx);
-        let comment_popover = self.comment.as_ref().and_then(|comment| {
-            comments::popover(
-                editor,
-                &projection,
-                PopoverParts {
-                    target: comment.target,
-                    field: comment.field.clone(),
-                    on_resolve: Rc::new(move |id, _, cx| {
-                        let _ = weak.update(cx, |this, cx| this.resolve_comment(id, cx));
-                    }),
-                    claude,
-                    on_open_thread: Rc::new(move |id, _, cx| {
-                        let _ = opener.update(cx, |_, cx| cx.emit(CanvasEvent::OpenThread(id)));
-                    }),
-                    covered_right: self.covered_right,
-                },
-                cx,
-            )
+        let comment_popover = comment_composer.and_then(|composer| {
+            let parts = self.popover_parts(composer, cx)?;
+            comments::popover(editor, &projection, parts, cx)
         });
         let following = editor.actor(editor.you()).and_then(|you| {
             let leader = editor.actor(you.following?)?;
@@ -2072,16 +2058,17 @@ impl CanvasView {
         }
     }
 
-    /// The thread with Claude that the open comment started, if any.
-    fn comment_thread(&self, cx: &App) -> Option<ThreadSummary> {
+    /// The thread of the comment whose popover is open, if it has one.
+    fn comment_thread(&self, cx: &App) -> Option<ThreadView> {
         let CommentTarget::Thread(comment) = self.comment.as_ref()?.target else {
             return None;
         };
-        self.agent.read(cx).thread_for_comment(comment, cx)
+        let agent = self.agent.read(cx);
+        agent.thread(agent.comment_thread(comment)?, cx)
     }
 
-    /// Opens the popover of comment thread `id` at its pin (from the
-    /// comments list). The view does not move.
+    /// Opens the popover of comment `id` at its pin (*Show comment*). The
+    /// view does not move.
     pub fn open_comment_thread(
         &mut self,
         id: CommentId,
@@ -2147,100 +2134,215 @@ impl CanvasView {
     }
 }
 
-/// The comment popover's state: what it shows and its field.
+/// The open comment popover.
 struct CommentPopover {
     target: CommentTarget,
-    input: Entity<TextInput>,
-    /// The field with its mention list, drawn in the popover.
-    field: Entity<MentionList>,
+    composer: Entity<Composer>,
+    scroll: ScrollHandle,
+    /// How far its thread reached at the last draw, to keep the messages at
+    /// the newest.
+    seen: (usize, usize),
     _subscription: Subscription,
 }
 
 impl CanvasView {
-    /// Opens the popover of a draft or a thread, with its field focused.
+    /// Opens the popover of a draft or a comment, with its composer focused.
     fn open_comment(&mut self, target: CommentTarget, window: &mut Window, cx: &mut Context<Self>) {
-        let input = cx.new(|cx| {
-            let mut input = TextInput::new(window, cx);
-            input.set_placeholder(match target {
-                CommentTarget::Draft { .. } => "Add a comment",
-                CommentTarget::Thread(_) => "Reply",
-            });
-            input
-        });
-        let subscription =
-            cx.subscribe_in(
-                &input,
-                window,
-                |this, input, event, window, cx| match event {
-                    TextInputEvent::Submitted => {
-                        let body = input.read(cx).text().trim().to_string();
-                        if !body.is_empty() {
-                            this.post_comment(body, cx);
-                            input.update(cx, |input, cx| input.set_text("", cx));
-                        }
-                    }
-                    TextInputEvent::Cancelled => {
-                        this.comment = None;
-                        window.focus(&this.focus_handle, cx);
-                        cx.notify();
-                    }
-                    TextInputEvent::Changed | TextInputEvent::Blurred => {}
-                },
-            );
-        let focus = input.clone();
-        window.on_next_frame(move |window, cx| window.focus(&focus.focus_handle(cx), cx));
+        self.close_comment(cx);
         let session = self.session.clone();
-        let field = cx.new(|cx| {
-            MentionList::new(
-                input.clone(),
-                move |cx| mentionable(session.read(cx).editor()),
-                window,
-                cx,
-            )
+        let choice = agent::new_thread_choice(cx);
+        let composer = cx.new(|cx| Composer::new(session, choice, window, cx));
+        let subscription = cx.subscribe_in(&composer, window, Self::on_comment_composer);
+        let focus = composer.clone();
+        window.on_next_frame(move |window, cx| {
+            focus.update(cx, |composer, cx| composer.focus(window, cx))
         });
         self.comment = Some(CommentPopover {
             target,
-            input,
-            field,
+            composer,
+            scroll: ScrollHandle::new(),
+            seen: (0, 0),
             _subscription: subscription,
         });
         cx.notify();
     }
 
-    /// Posts `body` as a new comment (the draft becomes its thread) or as a
-    /// reply to the open thread.
-    fn post_comment(&mut self, body: String, cx: &mut Context<Self>) {
-        let Some(target) = self.comment.as_ref().map(|comment| comment.target) else {
+    /// Closes the comment popover, if one is open, ending its pick mode.
+    fn close_comment(&mut self, cx: &mut Context<Self>) {
+        let Some(popover) = self.comment.take() else {
             return;
         };
-        let thread = self.session.update(cx, |session, cx| match target {
-            CommentTarget::Draft { at, layer } => session
-                .run(
-                    CommentCreate {
-                        body,
-                        layer,
-                        x: Some(at.x),
-                        y: Some(at.y),
-                    },
-                    cx,
-                )
-                .ok()
-                .map(|created| created.comment),
-            CommentTarget::Thread(id) => session
-                .run(CommentReply { comment: id, body }, cx)
-                .ok()
-                .map(|_| id),
-        });
-        if let (Some(thread), Some(comment)) = (thread, &mut self.comment) {
-            comment.target = CommentTarget::Thread(thread);
-            comment
-                .input
-                .update(cx, |input, _| input.set_placeholder("Reply"));
+        let composer = popover.composer.entity_id();
+        if self.session.read(cx).picking_for() == Some(composer) {
+            self.session
+                .update(cx, |session, cx| session.stop_picking(cx));
         }
         cx.notify();
     }
 
-    /// Resolves an open thread (or reopens a resolved one) and closes it.
+    fn on_comment_composer(
+        &mut self,
+        _: &Entity<Composer>,
+        event: &ComposerEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let thread = self.comment_thread(cx).map(|view| view.id);
+        match event {
+            ComposerEvent::Send(request) => self.post_comment(request.clone(), cx),
+            ComposerEvent::Chose(choice) => match thread {
+                Some(id) => self.agent.update(cx, |agent, cx| {
+                    agent.set_model(id, choice.model, cx);
+                    agent.set_thinking(id, choice.thinking, cx);
+                }),
+                None => agent::choose_for_new_threads(*choice, cx),
+            },
+            ComposerEvent::Stop => {
+                if let Some(id) = thread {
+                    self.agent.update(cx, |agent, cx| agent.stop(id, cx));
+                }
+            }
+            ComposerEvent::Cancelled => {
+                self.close_comment(cx);
+                window.focus(&self.focus_handle, cx);
+            }
+            ComposerEvent::Notice(text) => cx.emit(CanvasEvent::Notice(text.clone())),
+        }
+    }
+
+    /// Sends `request` at the open popover's pin: a draft is pinned and its
+    /// thread started, and a comment's thread continues.
+    fn post_comment(&mut self, request: Request, cx: &mut Context<Self>) {
+        let Some(target) = self.comment.as_ref().map(|comment| comment.target) else {
+            return;
+        };
+        match target {
+            CommentTarget::Draft { at, layer } => {
+                let started = self
+                    .agent
+                    .update(cx, |agent, cx| agent.start_at_pin(at, layer, request, cx));
+                match started {
+                    Ok(id) => {
+                        if let Some(popover) = &mut self.comment {
+                            popover.target = CommentTarget::Thread(id);
+                        }
+                    }
+                    Err(error) => cx.emit(CanvasEvent::Notice(error.to_string().into())),
+                }
+            }
+            CommentTarget::Thread(id) => self
+                .agent
+                .update(cx, |agent, cx| agent.send_at_pin(id, request, cx)),
+        }
+        cx.notify();
+    }
+
+    /// Brings the open popover up to date with its thread, and returns its
+    /// composer as drawn, taking dropped images.
+    fn update_comment(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let view = self.comment_thread(cx);
+        let popover = self.comment.as_mut()?;
+        let placeholder = match popover.target {
+            CommentTarget::Draft { .. } => "Comment for Claude · @ tags a layer",
+            CommentTarget::Thread(_) => "Reply · @ tags a layer",
+        };
+        let extent = view.as_ref().map_or((0, 0), ThreadView::extent);
+        if extent != popover.seen {
+            popover.seen = extent;
+            popover.scroll.set_offset(point(px(0.), px(f32::MIN)));
+        }
+        let (choice, reported, busy) = match view {
+            Some(view) => (view.choice, view.reported_model, view.status.is_working()),
+            None => (agent::new_thread_choice(cx), None, false),
+        };
+        let composer = popover.composer.clone();
+        composer.update(cx, |composer, cx| {
+            composer.set_context(placeholder, choice, busy, cx);
+            composer.set_reported_model(reported, cx);
+        });
+        Some(
+            div()
+                .id("comment-composer")
+                .on_drag_move(
+                    cx.listener(|this, event: &DragMoveEvent<ExternalPaths>, _, cx| {
+                        if let Some(popover) = &this.comment {
+                            let over = event.bounds.contains(&event.event.position);
+                            let paths = event.drag(cx).paths().to_vec();
+                            popover
+                                .composer
+                                .update(cx, |composer, cx| composer.drag_moved(&paths, over, cx));
+                        }
+                    }),
+                )
+                .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                    if let Some(popover) = &this.comment {
+                        let paths = paths.paths().to_vec();
+                        popover
+                            .composer
+                            .update(cx, |composer, cx| composer.drop_files(&paths, cx));
+                    }
+                }))
+                .child(composer)
+                .into_any_element(),
+        )
+    }
+
+    /// What the open popover shows: its thread's messages (or what a comment
+    /// without a thread says) and `composer`.
+    fn popover_parts(&self, composer: AnyElement, cx: &Context<Self>) -> Option<PopoverParts> {
+        let popover = self.comment.as_ref()?;
+        let view = self.comment_thread(cx);
+        let messages = match (&view, popover.target) {
+            (Some(view), _) => {
+                let canvas = cx.entity().downgrade();
+                let transcript = Transcript {
+                    session: self.session.clone(),
+                    agent: self.agent.clone(),
+                    reveal_run: Rc::new(move |run, _, cx| {
+                        let _ = canvas.update(cx, |_, cx| cx.emit(CanvasEvent::RevealRun(run)));
+                    }),
+                };
+                transcript.messages(view, cx)
+            }
+            (None, CommentTarget::Thread(id)) => self
+                .session
+                .read(cx)
+                .editor()
+                .comments()
+                .get(id)
+                .map(|comment| {
+                    comment
+                        .messages
+                        .iter()
+                        .enumerate()
+                        .map(|(index, said)| said_message(index, said, cx))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            (None, CommentTarget::Draft { .. }) => Vec::new(),
+        };
+        let on_open_thread = view.map(|view| {
+            let canvas = cx.entity().downgrade();
+            let open: comments::OpenThreadHandler = Rc::new(move |_, cx| {
+                let _ = canvas.update(cx, |_, cx| cx.emit(CanvasEvent::OpenThread(view.id)));
+            });
+            open
+        });
+        let canvas = cx.entity().downgrade();
+        Some(PopoverParts {
+            target: popover.target,
+            messages,
+            scroll: popover.scroll.clone(),
+            composer,
+            on_resolve: Rc::new(move |id, _, cx| {
+                let _ = canvas.update(cx, |this, cx| this.resolve_comment(id, cx));
+            }),
+            on_open_thread,
+            covered_right: self.covered_right,
+        })
+    }
+
+    /// Resolves an open comment (or reopens a resolved one) and closes it.
     fn resolve_comment(&mut self, id: CommentId, cx: &mut Context<Self>) {
         let resolved = self
             .session
@@ -2258,29 +2360,8 @@ impl CanvasView {
                 cx,
             );
         });
-        self.comment = None;
-        cx.notify();
+        self.close_comment(cx);
     }
-}
-
-/// Who a comment can mention, as its mention list shows them: Claude
-/// first, whether or not an agent actor is in the file, then the other
-/// people in the file in join order (DESIGN.md §8, *Mention list*).
-fn mentionable(editor: &misketch_editor::Editor) -> Vec<Actor> {
-    let you = editor.actor(editor.you()).map(|you| you.name.as_str());
-    let people = editor
-        .mentionable_names()
-        .into_iter()
-        .filter(|name| name != misketch_editor::AGENT_NAME && Some(name.as_str()) != you)
-        .filter_map(|name| {
-            editor
-                .actors()
-                .find(|actor| actor.kind == misketch_editor::ActorKind::Human && actor.name == name)
-                .map(Actor::from_editor)
-        });
-    std::iter::once(Actor::agent(misketch_editor::AGENT_NAME))
-        .chain(people)
-        .collect()
 }
 
 /// A frame title being renamed in place.
