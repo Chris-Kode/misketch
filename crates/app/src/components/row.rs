@@ -405,8 +405,8 @@ impl RenderOnce for Row {
 }
 
 /// The field that replaces a label while it is renamed in place (a row, a
-/// thread's title): the Field treatment, 24px, focused, filling the room
-/// the label had.
+/// thread's title): the Field treatment, 24px, text in `--type-ui`,
+/// focused, filling the room the label had.
 pub fn rename_field(input: Entity<TextInput>, cx: &App) -> impl IntoElement + use<> {
     let theme = Theme::of(cx);
     let colors = theme.colors();
@@ -422,5 +422,6 @@ pub fn rename_field(input: Entity<TextInput>, cx: &App) -> impl IntoElement + us
         .border_1()
         .focus_ring(theme)
         .text_color(colors.text)
+        .type_style(TypeStyle::Ui)
         .child(input)
 }
