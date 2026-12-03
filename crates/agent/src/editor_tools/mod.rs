@@ -16,8 +16,8 @@ use serde_json::{Value, json};
 
 use crate::tools::{Tool, ToolHost, ToolOutput};
 pub use activity::describe_tool_call;
-use presence::Presence;
 pub use presence::RunEnd;
+use presence::{FILE_CLOSED, OutsideRuns, Presence, RUN_OVER};
 use travel::Target;
 
 /// Commands offered as tools of their own: what nearly every request uses.
@@ -61,8 +61,20 @@ const FEATURED: &[&str] = &[
 const BATCH_TRAVEL_LIMIT: usize = 20;
 
 const RUN_COMMANDS: &str = "run_commands";
-const FILE_CLOSED: &str = "The file was closed. Nothing ran.";
 const DESCRIBE_COMMANDS: &str = "describe_commands";
+
+/// A command's tool name: its id with `.` written `_` (`fill.set` is
+/// `fill_set`).
+fn tool_name(id: &str) -> String {
+    id.replace('.', "_")
+}
+
+/// The command `id_or_tool` names in `catalog`, by its id or its tool name.
+fn find_command(catalog: &'static [CommandInfo], id_or_tool: &str) -> Option<&'static CommandInfo> {
+    catalog
+        .iter()
+        .find(|info| info.id == id_or_tool || tool_name(info.id) == id_or_tool)
+}
 
 /// How tool calls reach the editor, which lives on another thread (the
 /// application's UI thread) or behind a lock (headless use). Handles are
@@ -99,17 +111,22 @@ impl EditorAccess for Arc<Mutex<Editor>> {
 /// call waits 120–240 ms so the person sees it arrive; the edit itself runs
 /// as one atomic command, so the person's own work interleaves safely.
 ///
-/// The actor's time in the file:
+/// There are two kinds, by who decides when work starts and ends:
 ///
-/// - [`EditorTools::begin_run`] brings it in where the person is looking
-///   and opens a run for a request; [`EditorTools::end_run`] closes it, and
-///   after the finished tag has shown for 4 s the actor leaves on its own,
-///   unless the run ended with a question.
-/// - A tool call outside a run (an external client such as Claude Code in a
-///   terminal, through `misketch mcp`) brings it in too. Its edits are
-///   grouped into a run named after the client, which ends after 8 quiet
-///   seconds; 4 s after its last call or run, the actor leaves.
-/// - [`EditorTools::leave`], or dropping the tools, takes it out at once.
+/// - [`EditorTools::for_requests`]: the host opens a run for each request.
+///   [`EditorTools::begin_run`] brings the actor in where the person is
+///   looking; [`EditorTools::end_run`] closes the run, and after the
+///   finished tag has shown for 4 s the actor leaves on its own, unless the
+///   run ended with a question. A tool call outside a run (one still on its
+///   way when the run was stopped) is refused and changes nothing.
+/// - [`EditorTools::for_clients`]: an external client such as Claude Code
+///   in a terminal, through `misketch mcp`. A tool call brings the actor
+///   in; its edits are grouped into a run named after the client, which
+///   ends after 8 quiet seconds; 4 s after its last call or run, the actor
+///   leaves.
+///
+/// Either way [`EditorTools::leave`], or dropping the tools, takes the
+/// actor out at once.
 ///
 /// History entries and runs outlive the actor: they keep its name, and its
 /// runs can still be reverted.
@@ -124,11 +141,24 @@ pub struct EditorTools<A> {
 }
 
 impl<A: EditorAccess> EditorTools<A> {
-    /// Tools that act on the editor behind `access`. Nobody joins the file
-    /// until a run begins or a tool is called.
-    pub fn new(access: A) -> Self {
+    /// Tools for a conversation the host drives, such as a thread: they
+    /// act on the editor behind `access` only inside a run opened with
+    /// [`EditorTools::begin_run`]. Nobody joins the file until a run begins.
+    pub fn for_requests(access: A) -> Self {
+        Self::with(access, OutsideRuns::Refused)
+    }
+
+    /// Tools for external MCP clients, which call them whenever they like:
+    /// each call brings the actor into the file behind `access`, and edits
+    /// are grouped into runs named after the client. Nobody joins the file
+    /// until a tool is called.
+    pub fn for_clients(access: A) -> Self {
+        Self::with(access, OutsideRuns::ClientRuns)
+    }
+
+    fn with(access: A, outside_runs: OutsideRuns) -> Self {
         Self {
-            presence: Presence::start(access.clone()),
+            presence: Presence::start(access.clone(), outside_runs),
             access,
             catalog: OnceLock::new(),
         }
@@ -180,9 +210,7 @@ impl<A: EditorAccess> EditorTools<A> {
     }
 
     fn command(&self, id_or_name: &str) -> Option<&'static CommandInfo> {
-        self.catalog()
-            .iter()
-            .find(|info| info.id == id_or_name || info.id.replace('.', "_") == id_or_name)
+        find_command(self.catalog(), id_or_name)
     }
 
     /// Runs one command as `actor`, travelling to its target first unless
@@ -197,8 +225,8 @@ impl<A: EditorAccess> EditorTools<A> {
         if let Some(target) = travel {
             self.travel_to(actor, target);
         }
-        if info.kind == CommandKind::Edit {
-            self.presence.note_edit();
+        if info.kind == CommandKind::Edit && !self.presence.note_edit() {
+            return Err(RUN_OVER.to_owned());
         }
         self.access
             .call(move |editor| editor.run_json(actor, info.id, arguments))
@@ -373,7 +401,7 @@ impl<A: EditorAccess> ToolHost for EditorTools<A> {
             .filter(|info| FEATURED.contains(&info.id))
             .map(|info| {
                 let tool = Tool::new(
-                    info.id.replace('.', "_"),
+                    tool_name(info.id),
                     info.description,
                     schema::compact(&info.arguments),
                 );
@@ -449,8 +477,9 @@ impl<A: EditorAccess> ToolHost for EditorTools<A> {
             },
         };
         // The actor is in the file for the length of the call.
-        let Some(visit) = self.presence.visit() else {
-            return ToolOutput::error(FILE_CLOSED);
+        let visit = match self.presence.visit() {
+            Ok(visit) => visit,
+            Err(refusal) => return ToolOutput::error(refusal),
         };
         match command {
             Some(info) => self.call_command(visit.actor(), info, arguments),

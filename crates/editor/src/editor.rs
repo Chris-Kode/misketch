@@ -106,6 +106,13 @@ impl Editor {
         self
     }
 
+    /// The same editor with `role` as every agent actor's role
+    /// ([`Editor::agent_role`]), such as the one kept with the project.
+    pub fn with_agent_role(mut self, role: Role) -> Self {
+        self.state.agent_role = role;
+        self
+    }
+
     /// The same editor keeping saved versions in `versions`, such as
     /// `misketch_core::Project::versions`. Without it, versions live in
     /// memory for as long as the editor.

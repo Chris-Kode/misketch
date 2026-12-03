@@ -19,7 +19,7 @@
 //!   short.
 //!
 //! ```ignore
-//! let tools = Arc::new(EditorTools::new(access));
+//! let tools = Arc::new(EditorTools::for_requests(access));
 //! let server = ToolServer::start(tools.clone())?;
 //! let claude = ClaudeCode::find()?;
 //! let mut options = SessionOptions::new(project_dir, server.endpoint().clone());
@@ -48,5 +48,5 @@ pub use claude::{
 };
 pub use editor_tools::{EditorAccess, EditorTools, RunEnd, describe_tool_call};
 pub use mcp::{HttpEndpoint, ToolServer, proxy_stdio, serve_stdio};
-pub use mcp_config::{McpConfigError, McpConfigFile, McpServerConfig};
+pub use mcp_config::{MISKETCH_SERVER, McpConfigError, McpConfigFile, McpServerConfig};
 pub use tools::{Content, Tool, ToolHost, ToolOutput};

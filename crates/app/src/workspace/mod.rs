@@ -87,6 +87,12 @@ pub fn open(folder: &Path, cx: &mut App) -> Result<(), ProjectError> {
     Ok(())
 }
 
+/// Reopens the project windows and tabs open when the app last quit
+/// ([`crate::recent_projects::open_at_last_quit`]).
+pub fn reopen(windows: Vec<crate::recent_projects::OpenWindow>, cx: &mut App) {
+    project_window::reopen(windows, cx);
+}
+
 /// Shows `message` (a project or command error) as a dialog in the active
 /// window: the project it shows, or the start screen. With no window open,
 /// the start screen opens to show it.
@@ -352,7 +358,7 @@ impl Workspace {
             transition: None,
             left_width: metrics::LEFT_PANEL_WIDTH,
             layers_share: 0.62,
-            threads_share: 0.42,
+            threads_share: crate::settings::Settings::get(cx).threads_share,
             layers,
             assets,
             libraries,
@@ -572,28 +578,35 @@ impl Workspace {
         }
     }
 
-    /// Asking Claude from the command bar: the request starts a new thread,
-    /// or with `in_open_thread` goes to the thread open in the Threads
-    /// region; either way the region shows it.
-    fn ask_agent(
+    /// Asking Claude from the command bar (`↩`): the request starts a new
+    /// thread, which the Threads region shows.
+    fn ask_in_new_thread(&mut self, request: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let request = crate::agent::Request::new(request);
+        self.show_threads(window, cx).update(cx, |threads, cx| {
+            threads.start_thread(crate::agent::Origin::CommandBar, request, window, cx)
+        });
+    }
+
+    /// Asking Claude from the command bar with `⌘↩`: the request goes to
+    /// the thread open in the Threads region (a new one with none open),
+    /// which the region shows.
+    fn ask_in_open_thread(&mut self, request: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let request = crate::agent::Request::new(request);
+        self.show_threads(window, cx).update(cx, |threads, cx| {
+            threads.continue_open_thread(crate::agent::Origin::CommandBar, request, window, cx)
+        });
+    }
+
+    /// Shows the panels if they are hidden, and returns the Threads region.
+    fn show_threads(
         &mut self,
-        request: &str,
-        in_open_thread: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Entity<ThreadsPanel> {
         if !self.panels_visible {
             self.toggle_panels(window, cx);
         }
-        let request = crate::agent::Request::new(request);
-        let origin = crate::agent::Origin::CommandBar;
-        self.threads.update(cx, |threads, cx| {
-            if in_open_thread {
-                threads.continue_open_thread(origin, request, window, cx)
-            } else {
-                threads.start_thread(origin, request, window, cx)
-            }
-        });
+        self.threads.clone()
     }
 
     fn on_threads_event(
@@ -756,8 +769,8 @@ impl Workspace {
             }
             match event {
                 CommandBarEvent::Run(command) => this.run(command, window, cx),
-                CommandBarEvent::Ask(request) => this.ask_agent(request, false, window, cx),
-                CommandBarEvent::Continue(request) => this.ask_agent(request, true, window, cx),
+                CommandBarEvent::Ask(request) => this.ask_in_new_thread(request, window, cx),
+                CommandBarEvent::Continue(request) => this.ask_in_open_thread(request, window, cx),
                 CommandBarEvent::Dismissed => {}
             }
             cx.notify();
@@ -1059,14 +1072,29 @@ impl Workspace {
                     .children(self.render_region_ring(Region::Inspector, window, cx)),
             )
             .child(
-                Splitter::horizontal("inspector-threads").on_drag(cx.listener(
-                    |this, y: &Pixels, window, cx| {
+                Splitter::horizontal("inspector-threads")
+                    .on_drag(cx.listener(|this, y: &Pixels, window, cx| {
                         let top = metrics::TOP_BAR_HEIGHT;
                         let bottom = window.viewport_size().height;
-                        this.threads_share = ((bottom - *y) / (bottom - top)).clamp(0.15, 0.8);
+                        this.threads_share = ((bottom - *y) / (bottom - top)).clamp(
+                            crate::settings::Settings::THREADS_SHARE_MIN,
+                            crate::settings::Settings::THREADS_SHARE_MAX,
+                        );
                         cx.notify();
-                    },
-                )),
+                    }))
+                    // Kept app-wide, as the window's place is: it suits this
+                    // machine's screen, not one project.
+                    .on_release({
+                        let workspace = cx.weak_entity();
+                        move |_, cx| {
+                            if let Some(workspace) = workspace.upgrade() {
+                                let share = workspace.read(cx).threads_share;
+                                crate::settings::Settings::change(cx, |settings| {
+                                    settings.threads_share = share
+                                });
+                            }
+                        }
+                    }),
             )
             .child(
                 div()

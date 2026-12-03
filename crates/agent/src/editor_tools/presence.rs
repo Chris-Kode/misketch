@@ -24,6 +24,24 @@ const LINGER: Duration = Duration::from_secs(4);
 /// How long without edits before an external client's run ends.
 const CLIENT_QUIET: Duration = Duration::from_secs(8);
 
+/// Why a tool call outside a requested run did nothing.
+pub(super) const RUN_OVER: &str = "The run was stopped. Nothing ran.";
+/// Why a tool call did nothing once the file is gone.
+pub(super) const FILE_CLOSED: &str = "The file was closed. Nothing ran.";
+
+/// What happens to tool calls made outside a run opened with
+/// [`Presence::begin_run`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum OutsideRuns {
+    /// They are refused: the conversation's host opens a run for each
+    /// request, so a call after it ended (one still travelling when the run
+    /// was stopped) must not change the file.
+    Refused,
+    /// They are an external client's work: its edits are grouped into runs
+    /// named after the client, each ending after a quiet period.
+    ClientRuns,
+}
+
 /// How a run ended, which decides what the agent's tag shows and whether it
 /// stays in the file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,9 +84,9 @@ impl Drop for Visit<'_> {
 }
 
 enum Request {
-    Visit(Sender<Option<ActorId>>),
+    Visit(Sender<Result<ActorId, &'static str>>),
     CallEnded,
-    NoteEdit(Sender<()>),
+    NoteEdit(Sender<bool>),
     BeginRun(String, Sender<Option<(ActorId, RunId)>>),
     EndRun(RunEnd),
     Leave,
@@ -76,8 +94,9 @@ enum Request {
 }
 
 impl Presence {
-    /// Starts the worker for the editor behind `access`. Nobody joins yet.
-    pub(super) fn start<A: EditorAccess>(access: A) -> Self {
+    /// Starts the worker for the editor behind `access`, treating calls
+    /// outside requested runs as `outside_runs` says. Nobody joins yet.
+    pub(super) fn start<A: EditorAccess>(access: A, outside_runs: OutsideRuns) -> Self {
         let (requests, receiver) = mpsc::channel();
         let actor = Arc::new(Mutex::new(None));
         let worker = Worker {
@@ -88,6 +107,7 @@ impl Presence {
             needs_answer: false,
             leave_at: None,
             client: None,
+            outside_runs,
         };
         // Without a worker every request finds the channel closed, which
         // reads as a closed file: tool calls fail with a message, nothing
@@ -104,21 +124,28 @@ impl Presence {
     }
 
     /// Starts a tool call: joins the file if needed and keeps the actor
-    /// there until the returned visit is dropped. `None` if the editor is
-    /// gone.
-    pub(super) fn visit(&self) -> Option<Visit<'_>> {
-        let actor = self.ask(Request::Visit)??;
-        Some(Visit {
+    /// there until the returned visit is dropped.
+    ///
+    /// # Errors
+    ///
+    /// Why the call cannot run, as the message the tool returns: the editor
+    /// is gone, or the call came outside a requested run where those are
+    /// refused.
+    pub(super) fn visit(&self) -> Result<Visit<'_>, &'static str> {
+        let actor = self.ask(Request::Visit).unwrap_or(Err(FILE_CLOSED))?;
+        Ok(Visit {
             presence: self,
             actor,
         })
     }
 
-    /// Notes that the visiting actor is about to edit: outside a run opened
-    /// with [`Presence::begin_run`], the edit joins a run named after the
-    /// client, opened now if needed. Returns once the run is open.
-    pub(super) fn note_edit(&self) {
-        let _ = self.ask(Request::NoteEdit);
+    /// Notes that the visiting actor is about to edit, and says whether it
+    /// may: inside a requested run it may; outside one, an external
+    /// client's edit joins a run named after the client (opened now if
+    /// needed, before this returns), and any other edit is refused (the
+    /// run was stopped while the call was on its way).
+    pub(super) fn note_edit(&self) -> bool {
+        self.ask(Request::NoteEdit).unwrap_or(false)
     }
 
     /// See [`super::EditorTools::begin_run`].
@@ -162,6 +189,7 @@ struct Worker<A> {
     leave_at: Option<Instant>,
     /// The external client's name, for the runs opened for its edits.
     client: Option<String>,
+    outside_runs: OutsideRuns,
 }
 
 enum OpenRun {
@@ -200,12 +228,18 @@ impl<A: EditorAccess> Worker<A> {
     fn handle(&mut self, request: Request) {
         match request {
             Request::Visit(reply) => {
+                let refused = self.outside_runs == OutsideRuns::Refused
+                    && !matches!(self.run, Some(OpenRun::Requested));
+                if refused {
+                    let _ = reply.send(Err(RUN_OVER));
+                    return;
+                }
                 self.leave_at = None;
                 let actor = self.join();
                 if actor.is_some() {
                     self.calls += 1;
                 }
-                let _ = reply.send(actor);
+                let _ = reply.send(actor.ok_or(FILE_CLOSED));
             }
             Request::CallEnded => {
                 self.calls = self.calls.saturating_sub(1);
@@ -214,8 +248,8 @@ impl<A: EditorAccess> Worker<A> {
                 }
             }
             Request::NoteEdit(reply) => {
-                self.note_edit();
-                let _ = reply.send(());
+                let allowed = self.note_edit();
+                let _ = reply.send(allowed);
             }
             Request::BeginRun(request, reply) => {
                 let _ = reply.send(self.begin_run(request));
@@ -322,16 +356,20 @@ impl<A: EditorAccess> Worker<A> {
         self.leave_at = (!asks).then(|| Instant::now() + LINGER);
     }
 
-    fn note_edit(&mut self) {
+    /// Whether the visiting actor may edit now; see [`Presence::note_edit`].
+    fn note_edit(&mut self) -> bool {
         match &mut self.run {
-            Some(OpenRun::Requested) => return,
+            Some(OpenRun::Requested) => return true,
             Some(OpenRun::Client { last_edit, .. }) => {
                 *last_edit = Instant::now();
-                return;
+                return true;
             }
+            None if self.outside_runs == OutsideRuns::Refused => return false,
             None => {}
         }
-        let Some(actor) = self.actor() else { return };
+        let Some(actor) = self.actor() else {
+            return false;
+        };
         self.needs_answer = false;
         let request = match &self.client {
             Some(client) => format!("Changes from {client}"),
@@ -348,6 +386,7 @@ impl<A: EditorAccess> Worker<A> {
             run,
             last_edit: Instant::now(),
         });
+        true
     }
 
     /// The actor leaves the file now. A no-op when it is not there.

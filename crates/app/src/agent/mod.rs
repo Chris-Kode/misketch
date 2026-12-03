@@ -32,10 +32,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, AppContext, BorrowAppContext, Context, Entity, EntityId, Global, Subscription, WeakEntity,
+    App, AppContext, BorrowAppContext, Context, Entity, EntityId, EventEmitter, Global,
+    Subscription, Task, WeakEntity,
 };
 use misketch_agent::{
-    ClaudeCode, EditorTools, Event, McpServerStatus, Model, Prompt, Thinking, ToolServer,
+    ClaudeCode, EditorTools, Event, McpServerStatus, Model, Thinking, ToolServer,
     describe_tool_call,
 };
 use misketch_editor::{ActorId, ActorKind, CommentId, Editor, Mention, RunId};
@@ -46,12 +47,13 @@ pub use mcp_settings::dialog as mcp_settings_dialog;
 pub use request::{AttachError, Request};
 pub use store::{Author, Origin, SelectionChip, ThreadId};
 pub use view::{
-    AgentActor, Changes, Choice, ImageView, MessageView, Progress, ThreadStatus, ThreadSummary,
-    ThreadView,
+    AgentActor, Changes, Choice, ImageView, MessageView, Progress, QueuedId, ThreadStatus,
+    ThreadSummary, ThreadView,
 };
 
-use store::{CommentMessage, Message, Outcome, Record};
-use thread::{After, Launch, Observed, Thread};
+use request::Attachment;
+use store::{CommentMessage, Message, Record};
+use thread::{Added, After, Launch, Observed, Thread};
 
 use crate::session::{RemoteEditor, Session, SessionEvent};
 use crate::settings::Settings;
@@ -64,7 +66,17 @@ const WORKING_LIMIT: usize = 4;
 const DOUBLE_ESCAPE: Duration = Duration::from_millis(500);
 
 /// Under a waiting thread's request in the open thread (DESIGN.md §10).
-pub const WAITING_NOTE: &str = "4 threads are working. This one starts when one finishes.";
+pub fn waiting_note() -> String {
+    format!("{WORKING_LIMIT} threads are working. This one starts when one finishes.")
+}
+
+/// What an [`Agent`] tells its observers besides `notify`, which it sends
+/// for every other change.
+pub enum AgentEvent {
+    /// The reply being written in this thread grew by streamed text. Only
+    /// the open thread shows that text, so nothing else needs to redraw.
+    ReplyGrew(ThreadId),
+}
 
 /// Claude in one project. See the module documentation.
 pub struct Agent {
@@ -78,9 +90,25 @@ pub struct Agent {
     waiting: VecDeque<ThreadId>,
     /// The tools `misketch mcp` reaches through the advertised endpoint,
     /// separate from every thread.
-    _advertised: Option<(Arc<EditorTools<RemoteEditor>>, ToolServer)>,
+    advertised: Option<(Arc<EditorTools<RemoteEditor>>, ToolServer)>,
     mcp_servers: Vec<McpServerStatus>,
+    /// Messages with reference images go here to have their images saved
+    /// (off the UI thread), and so does every message sent while one is
+    /// there, so messages keep their order.
+    storing: async_channel::Sender<Unsaved>,
+    /// Messages in `storing`.
+    unsaved: usize,
+    _saving: Task<()>,
     _subscriptions: Vec<Subscription>,
+}
+
+impl EventEmitter<AgentEvent> for Agent {}
+
+/// A person's message whose images are still to be saved.
+struct Unsaved {
+    thread: ThreadId,
+    message: Message,
+    images: Vec<Attachment>,
 }
 
 impl Agent {
@@ -120,8 +148,7 @@ impl Agent {
             return None;
         }
         let id = self.create_thread(origin, &request.text, cx);
-        let message = self.message_from(id, request, cx);
-        self.send_message(id, message, cx);
+        self.submit(id, request, cx);
         Some(id)
     }
 
@@ -132,8 +159,7 @@ impl Agent {
         if request.is_empty() || self.find(id).is_none() {
             return;
         }
-        let message = self.message_from(id, request, cx);
-        self.send_message(id, message, cx);
+        self.submit(id, request, cx);
     }
 
     /// Every thread, in the list's order: working threads (newest start
@@ -146,7 +172,7 @@ impl Agent {
             .map(|thread| {
                 let summary = self.summary(thread, cx);
                 let (group, key) = match &summary.status {
-                    ThreadStatus::Working(_) => (0, u64::MAX - thread.last_run_started),
+                    ThreadStatus::Working(_) => (0, u64::MAX - thread.last_run_started()),
                     ThreadStatus::Waiting => {
                         let place = self.waiting.iter().position(|id| *id == thread.id());
                         (1, place.map_or(u64::MAX, |place| place as u64))
@@ -181,22 +207,24 @@ impl Agent {
             .enumerate()
             .map(|(index, message)| {
                 let mut view = self.message_view(message, editor);
-                if let (Some(turn), ThreadStatus::Working(progress)) = (&thread.turn, &status)
+                if let (Some(turn), ThreadStatus::Working(progress)) = (thread.turn(), &status)
                     && turn.reply == index
                 {
                     view.activity = Some(progress.clone());
                     view.changes = None;
                 }
-                view.waiting = thread.turn.is_none() && thread.pending == Some(index);
+                view.waiting = thread.waiting_request() == Some(index);
                 view.can_dismiss = question == Some(index);
                 view.can_retry = stopped == Some(index);
                 view
             })
             .collect();
         let queued = thread
-            .queue
-            .iter()
-            .map(|message| self.message_view(message, editor))
+            .queued()
+            .map(|(id, message)| MessageView {
+                queued: Some(id),
+                ..self.message_view(message, editor)
+            })
             .collect();
         let record = &thread.record;
         Some(ThreadView {
@@ -214,8 +242,8 @@ impl Agent {
             messages,
             queued,
             can_follow: thread.actor().is_some(),
-            can_stop: thread.turn.is_some() || thread.pending.is_some(),
-            can_delete: thread.turn.is_none(),
+            can_stop: thread.is_working() || thread.waiting_request().is_some(),
+            can_delete: !thread.is_working(),
             status,
         })
     }
@@ -226,23 +254,29 @@ impl Agent {
         let Some(thread) = self.find_mut(id) else {
             return;
         };
-        if thread.turn.is_none() {
-            thread.drop_queue();
-            if thread.pending.take().is_some() {
-                thread.push(Message {
-                    outcome: Some(Outcome::Stopped),
-                    ..Message::new(Author::Claude, "Stopped.")
-                });
-                thread.save();
-            }
+        if !thread.is_working() {
+            thread.cancel_request(None);
             self.waiting.retain(|waiting| *waiting != id);
             cx.notify();
             return;
         }
-        if thread.stop() {
+        if thread.stop(cx) {
             self.after_turn(id, cx);
         }
         cx.notify();
+    }
+
+    /// Thread `id`'s stopped turn `serial` has not ended: its process is
+    /// ended, and the thread's slot goes to the next one.
+    fn stop_overdue(&mut self, id: ThreadId, serial: u64, cx: &mut Context<Self>) {
+        let changes = self.changes_of(id, cx);
+        let Some(thread) = self.find_mut(id) else {
+            return;
+        };
+        if thread.end_overdue(serial, changes) {
+            self.after_turn(id, cx);
+            cx.notify();
+        }
     }
 
     /// Stops every thread of this project, and cancels every waiting
@@ -265,6 +299,15 @@ impl Agent {
         if let Some(id) = owner {
             self.stop(id, cx);
         }
+    }
+
+    /// Whether history run `run` is a thread's working run, so Stop on its
+    /// group applies. A run no thread owns (an MCP client's) cannot be
+    /// stopped from here.
+    pub fn can_stop_run(&self, run: RunId) -> bool {
+        self.threads
+            .iter()
+            .any(|thread| thread.working_run() == Some(run))
     }
 
     /// Sends the request of thread `id`'s latest reply again, with the
@@ -303,22 +346,19 @@ impl Agent {
         }
     }
 
-    /// Removes thread `id`'s queued message at `index` unsent. Nothing
-    /// happens if there is none.
-    pub fn cancel_queued(&mut self, id: ThreadId, index: usize, cx: &mut Context<Self>) {
-        let Some(thread) = self.find_mut(id) else {
-            return;
-        };
-        if index >= thread.queue.len() {
-            return;
+    /// Removes thread `id`'s queued message `queued` unsent, or its last
+    /// queued message with `None`. Nothing happens if that message is no
+    /// longer queued (it was sent meanwhile).
+    pub fn cancel_queued(
+        &mut self,
+        id: ThreadId,
+        queued: Option<QueuedId>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(thread) = self.find_mut(id) {
+            thread.cancel_queued(queued);
+            cx.notify();
         }
-        let message = thread.queue.remove(index);
-        store::forget_images(
-            thread.state_folder(),
-            &message.images,
-            &thread.record.messages,
-        );
-        cx.notify();
     }
 
     /// Renames thread `id`. A blank title is ignored.
@@ -340,7 +380,7 @@ impl Agent {
         let Some(index) = self.threads.iter().position(|thread| thread.id() == id) else {
             return;
         };
-        if self.threads[index].turn.is_some() {
+        if self.threads[index].is_working() {
             return;
         }
         let thread = self.threads.remove(index);
@@ -401,37 +441,49 @@ impl Agent {
     pub fn activity_of(&self, actor: ActorId) -> Option<String> {
         self.threads
             .iter()
-            .filter_map(|thread| thread.turn.as_ref())
+            .filter_map(Thread::turn)
             .find(|turn| turn.actor == Some(actor))
             .map(|turn| turn.activity.clone())
     }
 
-    /// The agent actors in the file, in the order their runs started, each
-    /// with its thread.
+    /// The agent actors in the file, each with its thread: the threads'
+    /// in the order their runs started, then the one an MCP client works
+    /// through (no thread owns it).
     pub fn agent_actors(&self) -> Vec<AgentActor> {
         let mut actors: Vec<(u64, AgentActor)> = self
             .threads
             .iter()
             .filter_map(|thread| {
                 Some((
-                    thread.last_run_started,
+                    thread.last_run_started(),
                     AgentActor {
                         actor: thread.actor()?,
-                        thread: thread.id(),
-                        title: thread.record.title.clone(),
+                        thread: Some((thread.id(), thread.record.title.clone())),
                     },
                 ))
             })
             .collect();
         actors.sort_by_key(|(started, _)| *started);
-        actors.into_iter().map(|(_, actor)| actor).collect()
+        let client = self
+            .advertised
+            .as_ref()
+            .and_then(|(tools, _)| tools.actor())
+            .map(|actor| AgentActor {
+                actor,
+                thread: None,
+            });
+        actors
+            .into_iter()
+            .map(|(_, actor)| actor)
+            .chain(client)
+            .collect()
     }
 
     /// How many threads are working.
     pub fn working_count(&self) -> usize {
         self.threads
             .iter()
-            .filter(|thread| thread.turn.is_some())
+            .filter(|thread| thread.is_working())
             .count()
     }
 
@@ -455,7 +507,7 @@ impl Agent {
                 session.state_folder(),
             )
         };
-        let advertised_tools = Arc::new(EditorTools::new(remote.clone()));
+        let advertised_tools = Arc::new(EditorTools::for_clients(remote.clone()));
         let advertised = match ToolServer::start(advertised_tools.clone()) {
             Ok(mut server) => {
                 if let Err(error) = server.advertise_in(&state_folder) {
@@ -495,6 +547,24 @@ impl Agent {
             .into_iter()
             .map(|record| Thread::new(record, state_folder.clone()))
             .collect();
+        let (storing, unsaved) = async_channel::unbounded::<Unsaved>();
+        let images_folder = state_folder.clone();
+        let saving = cx.spawn(async move |agent: WeakEntity<Agent>, cx| {
+            while let Ok(job) = unsaved.recv().await {
+                let folder = images_folder.clone();
+                let (message, problems) = cx
+                    .background_executor()
+                    .spawn(async move { job.save_images(&folder) })
+                    .await;
+                let delivered = agent.update(cx, |agent, cx| {
+                    agent.unsaved -= 1;
+                    agent.deliver(message, problems, cx);
+                });
+                if delivered.is_err() {
+                    break;
+                }
+            }
+        });
         Self {
             session: session.downgrade(),
             state_folder,
@@ -502,8 +572,11 @@ impl Agent {
             remote,
             threads,
             waiting: VecDeque::new(),
-            _advertised: advertised,
+            advertised,
             mcp_servers: Vec::new(),
+            storing,
+            unsaved: 0,
+            _saving: saving,
             _subscriptions: vec![discovery, session_changes, comments, quitting],
         }
     }
@@ -532,32 +605,50 @@ impl Agent {
         id
     }
 
-    /// The person's message for `request` in thread `id`: the selection
-    /// chip as it is now, and the images kept as files.
-    fn message_from(&self, id: ThreadId, request: Request, cx: &App) -> Message {
+    /// Sends the person's `request` in thread `id`, with the selection
+    /// chip as it is now. Its images are saved as files off the UI thread
+    /// first; a message sent meanwhile waits behind it.
+    fn submit(&mut self, id: ThreadId, mut request: Request, cx: &mut Context<Self>) {
         let selection = self
             .session
             .upgrade()
             .and_then(|session| SelectionChip::of(session.read(cx).editor(), &request.selection));
-        let images = request
-            .images()
-            .iter()
-            .filter_map(|image| {
-                store::store_image(&self.state_folder, id, image.name(), image.bytes())
-                    .map_err(|error| {
-                        eprintln!(
-                            "misketch: could not keep the image {}: {error}",
-                            image.name()
-                        )
-                    })
-                    .ok()
-            })
-            .collect();
-        Message {
+        let images = request.take_images();
+        let message = Message {
             selection,
-            images,
             ..Message::new(Author::You, request.text.trim())
+        };
+        if images.is_empty() && self.unsaved == 0 {
+            self.send_message(id, message, cx);
+            return;
         }
+        let unsaved = Unsaved {
+            thread: id,
+            message,
+            images,
+        };
+        if self.storing.try_send(unsaved).is_ok() {
+            self.unsaved += 1;
+        }
+    }
+
+    /// A message whose images were saved (those in `problems` could not
+    /// be): each problem is noted in the thread, then the message is sent.
+    fn deliver(
+        &mut self,
+        (id, message): (ThreadId, Message),
+        problems: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(thread) = self.find_mut(id)
+            && !problems.is_empty()
+        {
+            for problem in problems {
+                thread.push(thread::notice(problem));
+            }
+            thread.save();
+        }
+        self.send_message(id, message, cx);
     }
 
     /// Sends a person's message in thread `id`: queued while the thread
@@ -567,16 +658,10 @@ impl Agent {
         let Some(thread) = self.find_mut(id) else {
             return;
         };
-        if thread.turn.is_some() || thread.pending.is_some() {
-            thread.queue.push(message);
-            cx.notify();
-            return;
+        if thread.add_request(message) == Added::Waiting {
+            self.waiting.push_back(id);
+            self.start_waiting(cx);
         }
-        thread.push(message);
-        thread.pending = Some(thread.record.messages.len() - 1);
-        thread.save();
-        self.waiting.push_back(id);
-        self.start_waiting(cx);
         cx.notify();
     }
 
@@ -596,32 +681,35 @@ impl Agent {
             Some(Err(problem)) => {
                 for id in std::mem::take(&mut self.waiting) {
                     if let Some(thread) = self.find_mut(id) {
-                        thread.pending = None;
-                        thread.drop_queue();
-                        thread.push(Message::problem(problem.clone()));
-                        thread.save();
+                        thread.cancel_request(Some(problem.clone()));
                     }
                 }
             }
         }
     }
 
-    /// Starts thread `id`'s pending request now.
+    /// Starts thread `id`'s waiting request now. When it cannot start, or
+    /// its run ends at once, the thread's slot goes on: its next queued
+    /// message, or another thread.
     fn start_turn(&mut self, id: ThreadId, cx: &mut Context<Self>) {
+        self.begin_turn(id, cx);
+        if self.find(id).is_some_and(|thread| !thread.is_working()) {
+            self.after_turn(id, cx);
+        }
+        cx.notify();
+    }
+
+    fn begin_turn(&mut self, id: ThreadId, cx: &mut Context<Self>) {
         let Some(Ok(claude)) = Discovery::result(cx) else {
             return;
         };
         let Some(session) = self.session.upgrade() else {
             return;
         };
-        let Some(thread) = self.find(id) else {
+        let Some(message) = self.find(id).and_then(Thread::pending_message).cloned() else {
             return;
         };
-        let Some(index) = thread.pending else {
-            return;
-        };
-        let message = thread.record.messages[index].clone();
-        let prompt = {
+        let (text, comment_mark) = {
             let editor = session.read(cx).editor();
             let mut note = context::describe_view(editor);
             if let Some(selection) = &message.selection {
@@ -630,57 +718,61 @@ impl Agent {
             if let Some(origin) = message.comment {
                 note.push_str(&context::describe_comment(editor, origin));
             }
-            prompt_with_images(
+            let origin = self.find(id).map(|thread| thread.record.origin);
+            (
                 format!("{note}{}", message.text),
-                &message,
-                &self.state_folder,
+                origin.and_then(|origin| latest_in_comment(editor, origin)),
             )
         };
+        let images = message
+            .images
+            .iter()
+            .map(|image| image.path(&self.state_folder))
+            .collect();
         let project_folder = self.project_folder.clone();
         let remote = self.remote.clone();
         let Some(thread) = self.find_mut(id) else {
             return;
-        };
-        thread.pending = None;
-        let prompt = match prompt {
-            Ok(prompt) => prompt,
-            Err(problem) => {
-                thread.push(Message::problem(problem));
-                thread.save();
-                return;
-            }
         };
         thread.begin_turn(
             Launch {
                 claude: &claude,
                 project_folder: &project_folder,
                 remote,
-                prompt,
+                text,
+                images,
                 request: message.text.clone(),
+                comment_mark,
             },
             cx,
         );
-        if thread.turn.is_none() {
-            self.after_turn(id, cx);
-        }
-        cx.notify();
     }
 
-    /// The actor of thread `id`'s turn `serial` joined: send the prompt.
+    /// The actor of thread `id`'s turn `serial` joined and its prompt was
+    /// read: send it.
     fn run_begun(
         &mut self,
         id: ThreadId,
         serial: u64,
         started: Option<(ActorId, RunId)>,
+        prompt: Result<misketch_agent::Prompt, String>,
         cx: &mut Context<Self>,
     ) {
         let Some(thread) = self.find_mut(id) else {
             return;
         };
-        if thread.run_begun(serial, started) == After::TurnEnded {
+        if thread.run_begun(serial, started, prompt) == After::TurnEnded {
             self.after_turn(id, cx);
         }
         cx.notify();
+    }
+
+    /// History entries thread `id`'s working run has made so far.
+    fn changes_of(&self, id: ThreadId, cx: &App) -> usize {
+        let run = self.find(id).and_then(Thread::working_run);
+        self.session
+            .upgrade()
+            .map_or(0, |session| run_changes(session.read(cx).editor(), run))
     }
 
     /// An event from thread `id`'s Claude Code process.
@@ -694,6 +786,7 @@ impl Agent {
         let observed = {
             let editor = session.read(cx).editor();
             let thread = self.find(id);
+            let origin = thread.map(|thread| thread.record.origin);
             Observed {
                 activity: match &event {
                     Event::ToolStarted { name, input, .. } => {
@@ -703,9 +796,13 @@ impl Agent {
                 },
                 changes: run_changes(editor, thread.and_then(Thread::working_run)),
                 asked_in_comment: matches!(event, Event::TurnFinished(_))
-                    && thread.is_some_and(|thread| asked_in_comment(editor, thread.record.origin)),
+                    && thread.is_some_and(|thread| {
+                        asked_in_comment(editor, thread.record.origin, thread.comment_mark())
+                    }),
+                comment_latest: origin.and_then(|origin| latest_in_comment(editor, origin)),
             }
         };
+        let streamed = matches!(event, Event::TextDelta(_));
         let Some(thread) = self.find_mut(id) else {
             return;
         };
@@ -714,23 +811,23 @@ impl Agent {
             After::TurnEnded => self.after_turn(id, cx),
             After::SendAgain => self.start_turn(id, cx),
         }
-        cx.notify();
+        if streamed {
+            cx.emit(AgentEvent::ReplyGrew(id));
+        } else {
+            cx.notify();
+        }
     }
 
     /// Thread `id`'s turn ended: its next queued message goes now (the
     /// thread keeps its slot), or it rests and a waiting thread starts.
     fn after_turn(&mut self, id: ThreadId, cx: &mut Context<Self>) {
         if let Some(thread) = self.find_mut(id)
-            && thread.turn.is_none()
+            && !thread.is_working()
         {
-            if thread.queue.is_empty() {
-                thread.rest(cx);
-            } else {
-                let next = thread.queue.remove(0);
-                thread.push(next);
-                thread.pending = Some(thread.record.messages.len() - 1);
-                thread.save();
+            if thread.take_next_queued() {
                 self.start_turn(id, cx);
+            } else {
+                thread.rest(cx);
             }
         }
         self.start_waiting(cx);
@@ -756,6 +853,7 @@ impl Agent {
         for stop in stopping {
             let _ = stop.join();
         }
+        thread::wait_for_stopping();
     }
 
     /// A person wrote to Claude in a comment (an @Claude, or an answer to
@@ -763,15 +861,33 @@ impl Agent {
     /// A message already handled (a mention re-announced by an edit) is
     /// ignored.
     fn answer_in_comment(&mut self, origin: CommentMessage, cx: &mut Context<Self>) {
-        if self.handled(origin) {
+        self.send_from_comment(&[origin], cx);
+    }
+
+    /// Sends what a person wrote in a comment, one or more messages there
+    /// (several answers to a question go as one message), in the comment's
+    /// thread: started now if it has none. Messages already handled are
+    /// left out.
+    fn send_from_comment(&mut self, messages: &[CommentMessage], cx: &mut Context<Self>) {
+        let messages: Vec<CommentMessage> = messages
+            .iter()
+            .copied()
+            .filter(|message| !self.handled(*message))
+            .collect();
+        let Some(&origin) = messages.last() else {
             return;
-        }
+        };
         let Some(session) = self.session.upgrade() else {
             return;
         };
-        let Some(text) = context::comment_request(session.read(cx).editor(), origin) else {
+        let texts: Vec<String> = messages
+            .iter()
+            .filter_map(|message| context::comment_request(session.read(cx).editor(), *message))
+            .collect();
+        if texts.is_empty() {
             return;
-        };
+        }
+        let text = texts.join("\n\n");
         let message = Message {
             comment: Some(origin),
             ..Message::new(Author::You, text.clone())
@@ -789,13 +905,14 @@ impl Agent {
         self.send_message(id, message, cx);
     }
 
-    /// While a comment's thread needs an answer, a person's new reply in
-    /// that comment reaches Claude without a mention.
+    /// While a comment's thread needs an answer, a person's replies in
+    /// that comment written after the question reach Claude without a
+    /// mention, together as one message.
     fn answer_questions_in_comments(&mut self, cx: &mut Context<Self>) {
         let Some(session) = self.session.upgrade() else {
             return;
         };
-        let mut answers = Vec::new();
+        let mut answers: Vec<Vec<CommentMessage>> = Vec::new();
         {
             let editor = session.read(cx).editor();
             for thread in &self.threads {
@@ -808,6 +925,10 @@ impl Agent {
                 let Some(pinned) = editor.comments().get(comment) else {
                     continue;
                 };
+                // Only what was written after the question answers it:
+                // after the comment's latest message when it was asked
+                // (known until a restart), Claude's latest reply there, and
+                // what the thread already has.
                 let last_handled = thread
                     .record
                     .messages
@@ -815,21 +936,33 @@ impl Agent {
                     .filter_map(|message| message.comment)
                     .map(|origin| origin.message)
                     .max();
-                answers.extend(
-                    pinned
-                        .replies
-                        .iter()
-                        .filter(|reply| reply.author_kind == ActorKind::Human)
-                        .filter(|reply| last_handled.is_none_or(|last| reply.id > last))
-                        .map(|reply| CommentMessage {
-                            comment,
-                            message: reply.id,
-                        }),
-                );
+                let claude_last = pinned
+                    .replies
+                    .iter()
+                    .filter(|reply| reply.author_kind == ActorKind::Agent)
+                    .map(|reply| reply.id)
+                    .max();
+                let after = [thread.question_asked_after(), claude_last, last_handled]
+                    .into_iter()
+                    .flatten()
+                    .max();
+                let replies: Vec<CommentMessage> = pinned
+                    .replies
+                    .iter()
+                    .filter(|reply| reply.author_kind == ActorKind::Human)
+                    .filter(|reply| after.is_none_or(|after| reply.id > after))
+                    .map(|reply| CommentMessage {
+                        comment,
+                        message: reply.id,
+                    })
+                    .collect();
+                if !replies.is_empty() {
+                    answers.push(replies);
+                }
             }
         }
-        for answer in answers {
-            self.answer_in_comment(answer, cx);
+        for replies in answers {
+            self.send_from_comment(&replies, cx);
         }
     }
 
@@ -840,7 +973,7 @@ impl Agent {
                 .record
                 .messages
                 .iter()
-                .chain(&thread.queue)
+                .chain(thread.queued().map(|(_, message)| message))
                 .any(|message| message.comment == Some(origin))
         })
     }
@@ -856,7 +989,7 @@ impl Agent {
     }
 
     fn status(&self, thread: &Thread, cx: &App) -> ThreadStatus {
-        if let Some(turn) = &thread.turn {
+        if let Some(turn) = thread.turn() {
             let changes = self.session.upgrade().map_or(0, |session| {
                 run_changes(session.read(cx).editor(), turn.run)
             });
@@ -866,7 +999,7 @@ impl Agent {
                 seconds: turn.started.elapsed().as_secs(),
             });
         }
-        if thread.pending.is_some() {
+        if thread.waiting_request().is_some() {
             return ThreadStatus::Waiting;
         }
         if thread.open_question().is_some() {
@@ -920,6 +1053,7 @@ impl Agent {
             changes,
             can_dismiss: false,
             can_retry: false,
+            queued: None,
         }
     }
 
@@ -940,10 +1074,11 @@ impl Agent {
     }
 }
 
-/// Whether Claude's latest message in the comment a thread answers asks
-/// the person a question: the comment's last message is Claude's and ends
-/// with a question mark.
-fn asked_in_comment(editor: &Editor, origin: Origin) -> bool {
+/// Whether this run asked the person a question in the comment a thread
+/// answers: the comment's last message is Claude's, written after `since`
+/// (the comment's latest message when the run began), and ends with a
+/// question mark.
+fn asked_in_comment(editor: &Editor, origin: Origin, since: Option<CommentId>) -> bool {
     let Origin::Comment { comment } = origin else {
         return false;
     };
@@ -952,8 +1087,26 @@ fn asked_in_comment(editor: &Editor, origin: Origin) -> bool {
         .get(comment)
         .and_then(|pinned| pinned.replies.last())
         .is_some_and(|last| {
-            last.author_kind == ActorKind::Agent && last.body.trim_end().ends_with('?')
+            last.author_kind == ActorKind::Agent
+                && since.is_none_or(|since| last.id > since)
+                && last.body.trim_end().ends_with('?')
         })
+}
+
+/// The id of the latest message in the comment a thread answers: its last
+/// reply, or the comment itself. `None` for a thread not from a comment, or
+/// a comment that is gone.
+fn latest_in_comment(editor: &Editor, origin: Origin) -> Option<CommentId> {
+    let Origin::Comment { comment } = origin else {
+        return None;
+    };
+    let pinned = editor.comments().get(comment)?;
+    Some(
+        pinned
+            .replies
+            .last()
+            .map_or(pinned.message.id, |last| last.id),
+    )
 }
 
 /// History entries `run` has made so far.
@@ -995,20 +1148,24 @@ impl SelectionChip {
     }
 }
 
-/// Claude's prompt: `text` with the message's images read from their files.
-fn prompt_with_images(
-    text: String,
-    message: &Message,
-    state_folder: &Path,
-) -> Result<Prompt, String> {
-    message
-        .images
-        .iter()
-        .try_fold(Prompt::new(text), |prompt, image| {
-            prompt
-                .with_image_file(image.path(state_folder))
-                .map_err(|error| error.to_string())
-        })
+impl Unsaved {
+    /// Saves the images as files of the thread, off the UI thread. Returns
+    /// the message with the images that were saved, and a notice for each
+    /// one that could not be (the message goes without it).
+    fn save_images(self, state_folder: &Path) -> ((ThreadId, Message), Vec<String>) {
+        let mut message = self.message;
+        let mut problems = Vec::new();
+        for image in &self.images {
+            match store::store_image(state_folder, self.thread, image.name(), image.bytes()) {
+                Ok(stored) => message.images.push(stored),
+                Err(error) => problems.push(format!(
+                    "Could not save {} ({error}), so the message was sent without it.",
+                    image.name()
+                )),
+            }
+        }
+        ((self.thread, message), problems)
+    }
 }
 
 /// The model and thinking level a new thread starts with: the last choice

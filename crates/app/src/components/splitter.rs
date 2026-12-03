@@ -28,6 +28,7 @@ pub struct Splitter {
     id: ElementId,
     orientation: Orientation,
     on_drag: Option<Handler<Pixels>>,
+    on_release: Option<Handler<()>>,
 }
 
 #[derive(Default)]
@@ -51,6 +52,7 @@ impl Splitter {
             id: id.into(),
             orientation,
             on_drag: None,
+            on_release: None,
         }
     }
 
@@ -58,6 +60,14 @@ impl Splitter {
     /// a vertical splitter) or y (horizontal) in window coordinates.
     pub fn on_drag(mut self, handler: impl Fn(&Pixels, &mut Window, &mut App) + 'static) -> Self {
         self.on_drag = Some(Rc::new(handler));
+        self
+    }
+
+    /// Called once when a drag ends, to keep the size it left.
+    pub fn on_release(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_release = Some(Rc::new(move |_: &(), window: &mut Window, cx: &mut App| {
+            handler(window, cx)
+        }));
         self
     }
 }
@@ -119,6 +129,7 @@ impl RenderOnce for Splitter {
             .child(handle)
             .when(dragging, |this| {
                 let on_drag = self.on_drag.clone();
+                let on_release = self.on_release.clone();
                 let end_state = state.clone();
                 this.child(pointer_capture(
                     cursor,
@@ -132,7 +143,12 @@ impl RenderOnce for Splitter {
                             on_drag(&along, window, cx);
                         }
                     },
-                    move |_, _, cx| end_state.update(cx, |state, _| state.dragging = false),
+                    move |_, window, cx| {
+                        end_state.update(cx, |state, _| state.dragging = false);
+                        if let Some(on_release) = on_release.as_ref() {
+                            on_release(&(), window, cx);
+                        }
+                    },
                 ))
             })
     }

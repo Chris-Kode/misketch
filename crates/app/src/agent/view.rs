@@ -131,8 +131,8 @@ pub struct ThreadView {
     pub model_name: String,
     /// Messages, oldest first.
     pub messages: Vec<MessageView>,
-    /// Messages waiting for the working run to end, in sending order; their
-    /// index here is what [`super::Agent::cancel_queued`] takes.
+    /// Messages waiting for the working run to end, in sending order, each
+    /// with its [`MessageView::queued`] id.
     pub queued: Vec<MessageView>,
     /// Whether the thread's actor is in the file, so Follow applies.
     pub can_follow: bool,
@@ -170,7 +170,15 @@ pub struct MessageView {
     pub can_dismiss: bool,
     /// The latest reply, whose run stopped or failed: Retry applies.
     pub can_retry: bool,
+    /// A queued message's id, for Cancel ([`super::Agent::cancel_queued`]);
+    /// `None` for a sent message.
+    pub queued: Option<QueuedId>,
 }
+
+/// Identifies a queued message within its thread for as long as it is
+/// queued, however the queue changes around it; ids are not reused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct QueuedId(pub u64);
 
 /// A finished run's changes, for `N changes · view in history`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -203,15 +211,14 @@ pub struct ImageView {
 }
 
 /// An agent actor in the file and the thread it works for, for the top
-/// bar's avatars (`Follow Claude: <thread title>`).
+/// bar's avatars (`Follow Claude: <thread title>`, or `Follow Claude`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AgentActor {
     /// The actor.
     pub actor: ActorId,
-    /// Its thread.
-    pub thread: ThreadId,
-    /// The thread's title.
-    pub title: String,
+    /// Its thread and the thread's title; `None` for the actor an MCP
+    /// client works through, which no thread owns.
+    pub thread: Option<(ThreadId, String)>,
 }
 
 /// `N changes`, singular for one.

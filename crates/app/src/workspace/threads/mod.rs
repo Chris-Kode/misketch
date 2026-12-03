@@ -31,7 +31,9 @@ use serde_json::Value;
 
 use self::composer::{Composer, ComposerEvent};
 use crate::{
-    agent::{self, Agent, Origin, Request, ThreadId, ThreadStatus, ThreadSummary},
+    agent::{
+        self, Agent, AgentEvent, Origin, QueuedId, Request, ThreadId, ThreadStatus, ThreadSummary,
+    },
     components::{
         ButtonKind, Dialog, IconButton, Menu, MenuSlot, TextInput, TextInputEvent,
         row::rename_field,
@@ -162,6 +164,15 @@ impl ThreadsPanel {
         let composer = cx.new(|cx| Composer::new(session.clone(), choice, window, cx));
         let composing = cx.subscribe_in(&composer, window, Self::on_composer_event);
         let threads = cx.observe(&agent, |this, _, cx| this.agent_changed(cx));
+        // Streamed text shows only in the open thread.
+        let streaming = cx.subscribe(&agent, |this, _, event: &AgentEvent, cx| match event {
+            AgentEvent::ReplyGrew(id) => {
+                if this.open_id() == Some(*id) {
+                    this.follow_newest(cx);
+                    cx.notify();
+                }
+            }
+        });
         // Status lines count seconds while threads work.
         let ticking = cx.spawn(async move |panel: WeakEntity<Self>, cx| {
             loop {
@@ -192,7 +203,7 @@ impl ThreadsPanel {
             list_scroll: ScrollHandle::new(),
             messages_scroll: ScrollHandle::new(),
             seen: (0, 0),
-            _subscriptions: vec![composing, threads],
+            _subscriptions: vec![composing, threads, streaming],
             _ticking: ticking,
         }
     }
@@ -203,7 +214,8 @@ impl ThreadsPanel {
     /// `thread` argument, else the open thread, else the list's selected
     /// row; `thread.rename` renames at once with a `name` argument,
     /// otherwise in place; `thread.cancel_queued` removes the queued message
-    /// at its `index` argument, else the last one. Other ids are ignored.
+    /// its `message` argument names (the id its Cancel button carries),
+    /// else the last one. Other ids are ignored.
     pub fn run_command(
         &mut self,
         command: &RunCommand,
@@ -245,20 +257,13 @@ impl ThreadsPanel {
                 }
             }
             "thread.cancel_queued" => {
-                let Some(id) = target else {
-                    return;
-                };
-                let index = arguments
-                    .get("index")
-                    .and_then(Value::as_u64)
-                    .map(|index| index as usize)
-                    .or_else(|| {
-                        let queued = self.agent.read(cx).thread(id, cx)?.queued.len();
-                        queued.checked_sub(1)
-                    });
-                if let Some(index) = index {
+                if let Some(id) = target {
+                    let queued = arguments
+                        .get("message")
+                        .and_then(Value::as_u64)
+                        .map(QueuedId);
                     self.agent
-                        .update(cx, |agent, cx| agent.cancel_queued(id, index, cx));
+                        .update(cx, |agent, cx| agent.cancel_queued(id, queued, cx));
                 }
             }
             "thread.ask_about_selection" => {
@@ -661,7 +666,12 @@ impl ThreadsPanel {
         let panel = cx.weak_entity();
         let menu = Menu::build(window, cx, move |menu| {
             let settings = panel.clone();
-            let menu = thread_items(menu, &summary, &panel)
+            let mut menu = thread_items(menu, &summary, &panel);
+            if can_stop(&summary) {
+                // `⌘.` stops the open thread: this one.
+                menu = stop_item(menu, &summary, &panel).shortcut("cmd-.");
+            }
+            let menu = menu
                 .separator()
                 .item("MCP servers…", move |_, cx| {
                     let _ = settings.update(cx, |_, cx| cx.emit(ThreadsEvent::OpenMcpSettings));
@@ -708,21 +718,28 @@ impl Render for ThreadsPanel {
         self.composer.update(cx, |composer, cx| {
             composer.set_context(placeholder, choice, cx)
         });
+        // The list's keys belong to the list alone, not to the composer
+        // under it: the list takes the focus handle while it shows.
         let body = match self.shown {
-            Shown::List => self.render_list(cx).into_any_element(),
+            Shown::List => div()
+                .id("thread-list-region")
+                .track_focus(&self.focus_handle)
+                .key_context(list::KEY_CONTEXT)
+                .on_action(cx.listener(Self::select_next))
+                .on_action(cx.listener(Self::select_previous))
+                .on_action(cx.listener(Self::open_selected))
+                .on_action(cx.listener(Self::rename_selected))
+                .on_action(cx.listener(Self::delete_selected))
+                .on_action(cx.listener(Self::open_selected_menu))
+                .size_full()
+                .child(self.render_list(cx))
+                .into_any_element(),
             Shown::Thread(_) | Shown::Draft => self.render_open(cx).into_any_element(),
         };
         div()
             .id("threads")
-            .track_focus(&self.focus_handle)
-            .when(self.shown == Shown::List, |this| {
-                this.key_context(list::KEY_CONTEXT)
-                    .on_action(cx.listener(Self::select_next))
-                    .on_action(cx.listener(Self::select_previous))
-                    .on_action(cx.listener(Self::open_selected))
-                    .on_action(cx.listener(Self::rename_selected))
-                    .on_action(cx.listener(Self::delete_selected))
-                    .on_action(cx.listener(Self::open_selected_menu))
+            .when(self.shown != Shown::List, |this| {
+                this.track_focus(&self.focus_handle)
             })
             .on_mouse_down(
                 MouseButton::Left,
@@ -759,27 +776,33 @@ impl Render for ThreadsPanel {
     }
 }
 
-/// The items every thread menu offers: Rename, Show comment (for a thread
-/// started in a comment) and Stop (while it works or waits), each running
-/// its command for the thread.
+/// The items every thread menu starts with: Rename and Show comment (for a
+/// thread started in a comment), each running its command for the thread.
 fn thread_items(menu: Menu, summary: &ThreadSummary, panel: &WeakEntity<ThreadsPanel>) -> Menu {
     let id = summary.id;
-    let mut menu = menu.item("Rename", run_for(panel, "thread.rename", id));
-    if let Origin::Comment { comment } = summary.origin {
-        let show = panel.clone();
-        menu = menu.item("Show comment", move |_, cx| {
-            let _ = show.update(cx, |_, cx| cx.emit(ThreadsEvent::ShowComment(comment)));
-        });
+    let menu = menu.item("Rename", run_for(panel, "thread.rename", id));
+    match summary.origin {
+        Origin::Comment { comment } => {
+            let show = panel.clone();
+            menu.item("Show comment", move |_, cx| {
+                let _ = show.update(cx, |_, cx| cx.emit(ThreadsEvent::ShowComment(comment)));
+            })
+        }
+        Origin::ThreadPanel | Origin::CommandBar => menu,
     }
-    if matches!(
+}
+
+/// Whether Stop applies to a thread: it works or waits.
+fn can_stop(summary: &ThreadSummary) -> bool {
+    matches!(
         summary.status,
         ThreadStatus::Working(_) | ThreadStatus::Waiting
-    ) {
-        menu = menu
-            .item("Stop", run_for(panel, "thread.stop", id))
-            .shortcut("cmd-.");
-    }
-    menu
+    )
+}
+
+/// Adds *Stop* for the thread. Call only when [`can_stop`].
+fn stop_item(menu: Menu, summary: &ThreadSummary, panel: &WeakEntity<ThreadsPanel>) -> Menu {
+    menu.item("Stop", run_for(panel, "thread.stop", summary.id))
 }
 
 /// Ends a thread menu with *Delete thread…*, disabled while it works.

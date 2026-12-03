@@ -155,6 +155,11 @@ impl Request {
         &self.images
     }
 
+    /// Takes the attached images out of the request, in order.
+    pub(super) fn take_images(&mut self) -> Vec<Attachment> {
+        std::mem::take(&mut self.images)
+    }
+
     /// Whether there is nothing to send: no text and no image.
     pub fn is_empty(&self) -> bool {
         self.text.trim().is_empty() && self.images.is_empty()

@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use gpui::{App, AppContext, Context, Entity, EventEmitter, Subscription, Task};
 use misketch_core::{Document, NodeId, Project, ProjectError, text};
-use misketch_editor::{ActorId, Command, CommandError, CommentId, Editor, Event, HostAction};
+use misketch_editor::{ActorId, Command, CommandError, CommentId, Editor, Event, HostAction, Role};
 use misketch_render::{Canvas, Frame, Renderer, Viewport};
 use serde_json::Value;
 
@@ -74,6 +74,8 @@ pub struct Session {
     comments_unsaved: bool,
     save_error: Option<String>,
     hovered: Option<NodeId>,
+    /// Claude's role as last kept in the state folder.
+    agent_role: AgentRole,
     /// Whether the person at this computer has a gesture open.
     in_gesture: bool,
     _background: Vec<Task<()>>,
@@ -104,8 +106,10 @@ impl Session {
             .ok()
             .and_then(|stored| serde_json::from_value(stored).ok())
             .unwrap_or_default();
+        let agent_role = AgentRole::load(&project.state_folder());
         let editor = Editor::new(project.document().clone(), project.assets().clone())
             .with_comments(comments)
+            .with_agent_role(agent_role.0)
             .with_versions(project.versions())
             .with_project_folder(project.folder());
         let renderer = Renderer::new(project.assets().clone());
@@ -161,6 +165,7 @@ impl Session {
             comments_unsaved: false,
             save_error: None,
             hovered: None,
+            agent_role,
             _background: vec![repaint, remote_calls],
             _on_quit: on_quit,
         }
@@ -352,7 +357,10 @@ impl Session {
                     cx.emit(SessionEvent::Document);
                 }
                 Event::Selection(actor) => cx.emit(SessionEvent::Selection(actor)),
-                Event::Actor(actor) => cx.emit(SessionEvent::Actor(actor)),
+                Event::Actor(actor) => {
+                    self.keep_agent_role();
+                    cx.emit(SessionEvent::Actor(actor));
+                }
                 Event::History => cx.emit(SessionEvent::History),
                 Event::Comments => {
                     self.comments_unsaved = true;
@@ -424,6 +432,61 @@ impl Session {
                 cx.emit(SessionEvent::Saved);
             });
         }));
+    }
+}
+
+/// The role every agent actor has in this project, kept in the project's
+/// state folder so a Claude made a Viewer or Commenter stays one after the
+/// project is opened again. It is this computer's sharing setting, not part
+/// of the file, so it is not versioned with it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct AgentRole(Role);
+
+/// Claude's role, inside the state folder.
+const AGENT_ROLE_FILE: &str = "agent/role.json";
+
+impl AgentRole {
+    /// The kept role; Editor when none is kept or it cannot be read.
+    fn load(state_folder: &Path) -> Self {
+        let role = std::fs::read_to_string(state_folder.join(AGENT_ROLE_FILE))
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or(Role::Editor);
+        Self(role)
+    }
+
+    /// Keeps the role, atomically. A failure is reported and otherwise
+    /// ignored: the role holds for this session, it only will not survive
+    /// a restart.
+    fn save(self, state_folder: &Path) {
+        let path = state_folder.join(AGENT_ROLE_FILE);
+        let result = (|| {
+            if let Some(folder) = path.parent() {
+                std::fs::create_dir_all(folder)?;
+            }
+            let text = serde_json::to_string(&self.0).map_err(std::io::Error::other)?;
+            let temporary = path.with_extension("json.tmp");
+            std::fs::write(&temporary, text)?;
+            std::fs::rename(&temporary, &path)
+        })();
+        if let Err(error) = result {
+            eprintln!(
+                "misketch: could not keep Claude's role in {}: {error}",
+                path.display()
+            );
+        }
+    }
+}
+
+impl Session {
+    /// Keeps Claude's role when it changed (roles change rarely, and the
+    /// file is tiny, so this writes at once).
+    fn keep_agent_role(&mut self) {
+        let role = AgentRole(self.editor.agent_role());
+        if role != self.agent_role {
+            role.save(&self.state_folder());
+            self.agent_role = role;
+        }
     }
 }
 

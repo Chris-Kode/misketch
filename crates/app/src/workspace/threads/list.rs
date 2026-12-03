@@ -11,7 +11,7 @@ use gpui::{
     SharedString, Window, actions, div, prelude::*,
 };
 
-use super::{Shown, ThreadsPanel, delete_item, thread_items};
+use super::{Shown, ThreadsPanel, can_stop, delete_item, stop_item, thread_items};
 use crate::{
     agent::{self, ThreadId, ThreadStatus, ThreadSummary},
     components::{EmptyState, IconButton, Menu, Row, ScrollArea, row::rename_field},
@@ -77,9 +77,14 @@ impl ThreadsPanel {
             .on_click(cx.listener(|this, _, window, cx| {
                 this.run_command(&RunCommand::new("thread.new"), window, cx)
             }));
+        let problem = agent::claude_problem(cx);
+        // With threads, what is wrong still shows, above them.
+        let problem_line = problem
+            .clone()
+            .filter(|_| !rows.is_empty())
+            .map(|text| problem_line(text, cx));
         let content = if rows.is_empty() {
-            let text = agent::claude_problem(cx).unwrap_or_else(|| EMPTY.to_owned());
-            EmptyState::new(text).into_any_element()
+            EmptyState::new(problem.unwrap_or_else(|| EMPTY.to_owned())).into_any_element()
         } else {
             let rows: Vec<AnyElement> = rows.iter().map(|row| self.render_row(row, cx)).collect();
             ScrollArea::new("thread-list")
@@ -92,6 +97,7 @@ impl ThreadsPanel {
             .flex_col()
             .size_full()
             .child(new_thread)
+            .children(problem_line)
             .child(div().flex_1().min_h_0().child(content))
     }
 
@@ -208,8 +214,12 @@ impl ThreadsPanel {
             let menu = menu.item("Open", move |window, cx| {
                 let _ = open.update(cx, |this, cx| this.show(id, window, cx));
             });
-            let menu = thread_items(menu, &summary, &panel).separator();
-            delete_item(menu, &summary, &panel)
+            let mut menu = thread_items(menu, &summary, &panel);
+            if can_stop(&summary) {
+                // No shortcut: `⌘.` stops the open thread, not this row's.
+                menu = stop_item(menu, &summary, &panel);
+            }
+            delete_item(menu.separator(), &summary, &panel)
         });
         self.open_menu(id, menu, position, window, cx);
     }
@@ -288,6 +298,30 @@ impl ThreadsPanel {
             self.open_row_menu(id, None, window, cx);
         }
     }
+}
+
+/// Why Claude cannot work, over the rows: the warning icon and the text in
+/// `--danger` (DESIGN.md §8, *Thread row*).
+fn problem_line(text: String, cx: &App) -> impl IntoElement + use<> {
+    let colors = Theme::of(cx).colors();
+    div()
+        .flex()
+        .flex_none()
+        .gap(metrics::SPACE_1)
+        .px(metrics::PANEL_PADDING)
+        .py(metrics::SPACE_2)
+        .type_style(TypeStyle::Body)
+        .text_color(colors.danger)
+        .child(
+            // Centered on the first line of text.
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .h(TypeStyle::Body.font().line_height)
+                .child(Icon::Warning),
+        )
+        .child(div().flex_1().min_w_0().child(text))
 }
 
 /// A row's status line in mono (DESIGN.md §8, *Thread row*). While the

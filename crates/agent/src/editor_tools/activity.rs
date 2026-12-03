@@ -415,8 +415,5 @@ fn created(arguments: &Value) -> usize {
 }
 
 fn command(editor: &Editor, id_or_tool: &str) -> Option<&'static CommandInfo> {
-    editor
-        .commands()
-        .iter()
-        .find(|info| info.id == id_or_tool || info.id.replace('.', "_") == id_or_tool)
+    super::find_command(editor.commands(), id_or_tool)
 }

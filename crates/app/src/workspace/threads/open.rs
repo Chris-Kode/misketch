@@ -17,7 +17,7 @@ use super::{
 };
 use crate::{
     actor::{Actor, Avatar},
-    agent::{self, Author, Changes, MessageView, Progress, ThreadView},
+    agent::{self, Author, Changes, MessageView, Progress, QueuedId, ThreadView},
     components::{Button, ButtonKind, EmptyState, ScrollArea},
     icons::Icon,
     keymap::RunCommand,
@@ -25,11 +25,11 @@ use crate::{
 };
 
 /// Where a message sits in its thread: sent (with its index), or queued
-/// (with its place in the queue).
+/// (with its id).
 #[derive(Clone, Copy)]
 enum Place {
     Sent(usize),
-    Queued(usize),
+    Queued(QueuedId),
 }
 
 impl ThreadsPanel {
@@ -44,24 +44,22 @@ impl ThreadsPanel {
             Some(view) => view.model_name.clone(),
             None => agent::new_thread_choice(cx).model.label().to_lowercase(),
         };
-        let messages: Vec<AnyElement> = view
-            .iter()
-            .flat_map(|view| {
-                let sent = view
-                    .messages
-                    .iter()
-                    .enumerate()
-                    .map(|(index, message)| (Place::Sent(index), message));
-                let queued = view
-                    .queued
-                    .iter()
-                    .enumerate()
-                    .map(|(index, message)| (Place::Queued(index), message));
-                sent.chain(queued)
-                    .map(|(place, message)| self.render_message(view, message, place, cx))
-                    .collect::<Vec<_>>()
-            })
-            .collect();
+        let messages: Vec<AnyElement> =
+            view.iter()
+                .flat_map(|view| {
+                    let sent = view
+                        .messages
+                        .iter()
+                        .enumerate()
+                        .map(|(index, message)| (Place::Sent(index), message));
+                    let queued = view.queued.iter().filter_map(|message| {
+                        message.queued.map(|id| (Place::Queued(id), message))
+                    });
+                    sent.chain(queued)
+                        .map(|(place, message)| self.render_message(view, message, place, cx))
+                        .collect::<Vec<_>>()
+                })
+                .collect();
         let content = if messages.is_empty() {
             let text = agent::claude_problem(cx).unwrap_or_else(|| EMPTY.to_owned());
             EmptyState::new(text).into_any_element()
@@ -208,7 +206,7 @@ impl ThreadsPanel {
                 div()
                     .type_style(TypeStyle::Body)
                     .text_color(colors.text_2)
-                    .child(agent::WAITING_NOTE)
+                    .child(agent::waiting_note())
                     .into_any_element(),
             );
             parts.push(controls().child(self.stop_button(cx)).into_any_element());
@@ -241,9 +239,12 @@ impl ThreadsPanel {
             );
         }
         if message.can_retry {
+            // Retry cannot succeed while Claude Code cannot be found.
+            let claude_missing = agent::claude_problem(cx).is_some();
             buttons.push(
                 Button::new("retry", "Retry")
                     .kind(ButtonKind::Quiet)
+                    .disabled(claude_missing)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         let retry =
                             RunCommand::with_arguments("thread.retry", json!({ "thread": id.0 }));
@@ -252,14 +253,14 @@ impl ThreadsPanel {
                     .into_any_element(),
             );
         }
-        if let Place::Queued(index) = place {
+        if let Place::Queued(queued) = place {
             buttons.push(
-                Button::new("cancel-queued", "Cancel")
+                Button::new(("cancel-queued", queued.0), "Cancel")
                     .kind(ButtonKind::Quiet)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         let cancel = RunCommand::with_arguments(
                             "thread.cancel_queued",
-                            json!({ "thread": id.0, "index": index }),
+                            json!({ "thread": id.0, "message": queued.0 }),
                         );
                         this.run_command(&cancel, window, cx)
                     }))
@@ -308,7 +309,7 @@ impl ThreadsPanel {
         }
         let key: SharedString = match place {
             Place::Sent(index) => format!("message-{index}").into(),
-            Place::Queued(index) => format!("queued-{index}").into(),
+            Place::Queued(queued) => format!("queued-{}", queued.0).into(),
         };
         div()
             .id(key)

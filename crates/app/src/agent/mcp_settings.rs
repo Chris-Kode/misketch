@@ -282,7 +282,7 @@ impl McpSettings {
             };
             // The project's own misketch entry is for Claude Code started by
             // hand; in this window, Claude reaches the window instead.
-            let status = if scope == Scope::Project && name == "misketch" {
+            let status = if scope == Scope::Project && name == misketch_agent::MISKETCH_SERVER {
                 "this window instead".to_owned()
             } else {
                 statuses
@@ -413,7 +413,11 @@ impl Render for McpSettings {
         let colors = *Theme::of(cx).colors();
         let has_misketch = McpConfigFile::project(&self.project)
             .servers()
-            .is_ok_and(|servers| servers.iter().any(|(name, _)| name == "misketch"));
+            .is_ok_and(|servers| {
+                servers
+                    .iter()
+                    .any(|(name, _)| name == misketch_agent::MISKETCH_SERVER)
+            });
         let form = self
             .form
             .as_ref()

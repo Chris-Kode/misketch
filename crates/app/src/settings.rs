@@ -38,6 +38,10 @@ pub struct Settings {
     /// The thinking level a new thread with Claude starts with: the last
     /// one chosen anywhere.
     pub thread_thinking: Thinking,
+    /// The Threads region's share of the right panel's height, where the
+    /// person last dragged the hairline above it (DESIGN.md §6), between
+    /// [`Settings::THREADS_SHARE_MIN`] and [`Settings::THREADS_SHARE_MAX`].
+    pub threads_share: f32,
 }
 
 impl Default for Settings {
@@ -50,6 +54,7 @@ impl Default for Settings {
             snap_to_pixels: true,
             thread_model: Model::Opus,
             thread_thinking: Thinking::Medium,
+            threads_share: 0.42,
         }
     }
 }
@@ -57,6 +62,11 @@ impl Default for Settings {
 impl Global for Settings {}
 
 impl Settings {
+    /// The least share of the right panel's height the Threads region takes.
+    pub const THREADS_SHARE_MIN: f32 = 0.15;
+    /// The most share of the right panel's height the Threads region takes.
+    pub const THREADS_SHARE_MAX: f32 = 0.8;
+
     /// Loads the saved preferences and applies the appearance. Call once at
     /// startup, after the theme is installed.
     pub fn init(cx: &mut App) {
@@ -78,6 +88,9 @@ impl Settings {
         change(&mut settings);
         settings.nudge = settings.nudge.max(0.);
         settings.big_nudge = settings.big_nudge.max(0.);
+        settings.threads_share = settings
+            .threads_share
+            .clamp(Self::THREADS_SHARE_MIN, Self::THREADS_SHARE_MAX);
         if settings == *Self::get(cx) {
             return;
         }
@@ -128,6 +141,8 @@ impl Settings {
                 .get("thread_thinking")
                 .and_then(|value| serde_json::from_value(value.clone()).ok())
                 .unwrap_or(defaults.thread_thinking),
+            threads_share: (number("threads_share", f64::from(defaults.threads_share)) as f32)
+                .clamp(Self::THREADS_SHARE_MIN, Self::THREADS_SHARE_MAX),
         }
     }
 
@@ -143,6 +158,7 @@ impl Settings {
             "snap_to_pixels": self.snap_to_pixels,
             "thread_model": self.thread_model,
             "thread_thinking": self.thread_thinking,
+            "threads_share": self.threads_share,
         });
         // Preferences are a convenience: if the folder is not writable the
         // change still holds until the app quits.

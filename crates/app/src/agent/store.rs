@@ -127,6 +127,16 @@ impl StoredImage {
     pub fn path(&self, state_folder: &Path) -> PathBuf {
         state_folder.join(IMAGES).join(&self.file)
     }
+
+    /// Whether the file name stays inside the images folder: a plain name,
+    /// with no path separator and not `.` or `..`. A thread file someone
+    /// edited could name any file otherwise.
+    fn stays_in_folder(&self) -> bool {
+        !self.file.is_empty()
+            && !self.file.contains(['/', '\\'])
+            && self.file != "."
+            && self.file != ".."
+    }
 }
 
 /// A message in a comment: the comment and the message (the comment itself
@@ -290,9 +300,12 @@ impl Record {
 }
 
 /// Every thread kept in `state_folder`, after moving the old single
-/// conversation into a thread of its own. Unreadable files are skipped. A
-/// request whose run was cut off by quitting gets an answer that says so.
-/// `model` and `thinking` go to a migrated conversation.
+/// conversation into a thread of its own. A thread's id is its file's name,
+/// whatever the file says, so a copied file is a thread of its own;
+/// unreadable files, and files not named by an id, are skipped. Images
+/// that name a file outside the images folder are dropped. A request whose
+/// run was cut off by quitting gets an answer that says so. `model` and
+/// `thinking` go to a migrated conversation.
 pub fn load_all(state_folder: &Path, model: Model, thinking: Thinking) -> Vec<Record> {
     migrate_old_conversation(state_folder, model, thinking);
     let Ok(entries) = fs::read_dir(state_folder.join(THREADS)) else {
@@ -305,9 +318,17 @@ pub fn load_all(state_folder: &Path, model: Model, thinking: Thinking) -> Vec<Re
             path.extension()
                 .is_some_and(|extension| extension == "json")
         })
-        .filter_map(|path| fs::read_to_string(path).ok())
-        .filter_map(|text| serde_json::from_str::<Record>(&text).ok())
+        .filter_map(|path| {
+            let id = path.file_stem()?.to_str()?.parse::<u64>().ok()?;
+            let text = fs::read_to_string(&path).ok()?;
+            let mut record = serde_json::from_str::<Record>(&text).ok()?;
+            record.id = ThreadId(id);
+            Some(record)
+        })
         .map(|mut record| {
+            for message in &mut record.messages {
+                message.images.retain(StoredImage::stays_in_folder);
+            }
             answer_cut_off_requests(&mut record.messages);
             record
         })
@@ -436,7 +457,9 @@ struct OldMessage {
 }
 
 /// Moves `agent/conversation.json` into the first thread and removes it.
-/// An empty or unreadable one is removed without a thread.
+/// An empty or unreadable one is removed without a thread. If the thread
+/// is there already (an earlier launch moved it but could not remove the
+/// old file), it is kept as it is, with what was added to it since.
 fn migrate_old_conversation(state_folder: &Path, model: Model, thinking: Thinking) {
     let path = state_folder.join(OLD_CONVERSATION);
     let Ok(text) = fs::read_to_string(&path) else {
@@ -445,7 +468,12 @@ fn migrate_old_conversation(state_folder: &Path, model: Model, thinking: Thinkin
     if let Ok(old) = serde_json::from_str::<OldConversation>(&text)
         && let Some(first) = old.messages.first()
     {
-        let mut record = Record::new(ThreadId(first.time), Origin::ThreadPanel, model, thinking);
+        let id = ThreadId(first.time);
+        if thread_path(state_folder, id).exists() {
+            let _ = fs::remove_file(path);
+            return;
+        }
+        let mut record = Record::new(id, Origin::ThreadPanel, model, thinking);
         record.created = first.time;
         record.last_activity = old.messages.last().map_or(first.time, |last| last.time);
         record.claude_session = old.claude_session;

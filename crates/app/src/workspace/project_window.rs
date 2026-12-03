@@ -9,12 +9,16 @@
 //!
 //! Everything here reaches the window through its root view, so callers
 //! only name a window (or nothing) and never see the tabs.
+//!
+//! Whenever the tabs change, the windows and their tabs are kept
+//! ([`recent_projects::remember_open`]), so the next launch reopens them
+//! ([`reopen`]).
 
 use std::path::Path;
 
 use gpui::{
     AnyElement, App, Context, Entity, EntityId, MouseButton, SharedString, Subscription, Window,
-    WindowHandle, div, prelude::*,
+    WindowHandle, WindowId, div, prelude::*,
 };
 
 use super::Workspace;
@@ -23,6 +27,7 @@ use crate::{
     app,
     components::IconButton,
     icons::Icon,
+    recent_projects::{self, OpenWindow},
     session::Session,
     theme::{PresenceColor, Theme, ThemeStyled, TypeStyle, metrics},
     window_state,
@@ -279,8 +284,70 @@ pub(super) fn tab_strip(window: &Window, cx: &App) -> Option<AnyElement> {
     )
 }
 
+/// Reopens the project windows the app had when it last quit, each with
+/// its tabs and its shown tab. A project that cannot be opened now is left
+/// out, and its problem shown once the others are open.
+pub(super) fn reopen(windows: Vec<OpenWindow>, cx: &mut App) {
+    let mut problems = Vec::new();
+    for kept in windows {
+        let mut handle: Option<WindowHandle<ProjectWindow>> = None;
+        let mut opened = 0;
+        let mut shown = 0;
+        for (index, folder) in kept.tabs.iter().enumerate() {
+            let session = match Session::open(folder, cx) {
+                Ok(session) => session,
+                Err(error) => {
+                    problems.push(error.to_string());
+                    continue;
+                }
+            };
+            if index <= kept.shown {
+                shown = opened;
+            }
+            opened += 1;
+            match handle {
+                Some(window) => {
+                    let _ = window.update(cx, |root, window, cx| root.add(session, window, cx));
+                }
+                None => handle = Some(open_window(session, cx)),
+            }
+        }
+        if let Some(window) = handle {
+            let _ = window.update(cx, |root, window, cx| root.show(shown, window, cx));
+        }
+    }
+    for problem in problems {
+        super::show_error(problem, cx);
+    }
+}
+
+/// Keeps every project window's tabs for the next launch, leaving out the
+/// window `closing` (it is going away). Runs after the current update, so
+/// the window being changed is read as it ends up.
+fn remember_open_tabs(closing: Option<WindowId>, cx: &mut App) {
+    cx.defer(move |cx| {
+        let windows: Vec<OpenWindow> = project_windows(cx)
+            .into_iter()
+            .filter(|window| Some(window.window_id()) != closing)
+            .filter_map(|window| {
+                let root = window.read(cx).ok()?;
+                let tabs: Vec<std::path::PathBuf> = root
+                    .tabs
+                    .iter()
+                    .map(|tab| canonical(tab.session.read(cx).folder()))
+                    .collect();
+                (!tabs.is_empty()).then_some(OpenWindow {
+                    tabs,
+                    shown: root.shown,
+                })
+            })
+            .collect();
+        recent_projects::remember_open(&windows);
+    });
+}
+
 /// Opens a new project window showing `session`.
-fn open_window(session: Entity<Session>, cx: &mut App) {
+fn open_window(session: Entity<Session>, cx: &mut App) -> WindowHandle<ProjectWindow> {
     let title = session.read(cx).name().to_string();
     let bounds = window_state::restore(
         gpui::size(
@@ -294,7 +361,7 @@ fn open_window(session: Entity<Session>, cx: &mut App) {
         Theme::follow_system(window, cx);
         cx.new(|cx| ProjectWindow::new(session, window, cx))
     })
-    .expect("the project window should open");
+    .expect("the project window should open")
 }
 
 /// Every open project window.
@@ -335,7 +402,7 @@ impl ProjectWindow {
     fn new(session: Entity<Session>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         // Closing the window keeps unsaved work: every project saves now.
         let root = cx.weak_entity();
-        window.on_window_should_close(cx, move |_, cx| {
+        window.on_window_should_close(cx, move |window, cx| {
             if let Some(root) = root.upgrade() {
                 let sessions: Vec<Entity<Session>> = root
                     .read(cx)
@@ -347,6 +414,7 @@ impl ProjectWindow {
                     session.update(cx, |session, _| session.save_now());
                 }
             }
+            remember_open_tabs(Some(window.window_handle().window_id()), cx);
             true
         });
         let tab = Tab::new(session, window, cx);
@@ -375,6 +443,7 @@ impl ProjectWindow {
         window.set_window_title(tab.session.read(cx).name());
         tab.workspace
             .update(cx, |workspace, cx| workspace.bring_forward(window, cx));
+        remember_open_tabs(None, cx);
         cx.notify();
     }
 
@@ -393,6 +462,7 @@ impl ProjectWindow {
     fn remove(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) -> Tab {
         let tab = self.tabs.remove(index);
         if self.tabs.is_empty() {
+            remember_open_tabs(Some(window.window_handle().window_id()), cx);
             window.remove_window();
             return tab;
         }

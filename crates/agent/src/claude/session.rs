@@ -5,6 +5,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -141,7 +142,10 @@ pub struct SessionOptions {
     /// How hard Claude thinks; `None` uses Claude Code's default.
     pub thinking: Option<Thinking>,
     /// A session id from [`crate::SessionInfo::session_id`] to continue that
-    /// conversation; `None` starts a new one.
+    /// conversation; `None` starts a new one. Claude Code's session ids are
+    /// UUIDs; anything else (such as a value read from a file someone
+    /// edited) is ignored and a new conversation starts, so it can never
+    /// reach the command line as an option.
     pub resume: Option<String>,
 }
 
@@ -176,7 +180,8 @@ pub enum StartError {
     McpConfig(#[from] McpConfigError),
 }
 
-/// [`Session::send`] failed because the process has ended.
+/// [`Session::send`] failed because the session is stopping or its process
+/// has ended.
 #[derive(Debug, Error)]
 #[error("Claude Code has stopped. Start a new session to continue the conversation.")]
 pub struct SessionEnded;
@@ -185,15 +190,30 @@ pub struct SessionEnded;
 /// turns: [`Session::send`] starts a turn, [`Session::events`] reports it,
 /// [`Session::interrupt`] cuts it short.
 ///
+/// Nothing a caller does waits on the process: messages go to Claude Code
+/// from a thread of the session's own, so a large message (reference images
+/// are megabytes of base64) or a process that stopped reading never blocks
+/// the caller. A message that cannot be delivered ends the process, which
+/// [`Event::Exited`] reports.
+///
 /// Dropping the session stops the process.
 pub struct Session {
     child: Arc<Mutex<Child>>,
-    /// Shared with the reader, which answers Claude Code's control requests;
-    /// `None` once the session is stopping.
-    stdin: Arc<Mutex<Option<ChildStdin>>>,
+    /// The writer's queue; `None` once the session is stopping.
+    writer: Mutex<Option<Sender<Outgoing>>>,
     events: Events,
     interrupted: Arc<AtomicBool>,
     next_request: AtomicU64,
+}
+
+/// What the writer thread sends to Claude Code, encoded there.
+enum Outgoing {
+    /// A person's message.
+    Prompt(Prompt),
+    /// Any other line, such as a control request or response.
+    Line(Value),
+    /// Close Claude Code's input after what is queued before it.
+    Close,
 }
 
 impl ClaudeCode {
@@ -230,24 +250,29 @@ impl ClaudeCode {
             };
 
         let child = Arc::new(Mutex::new(child));
-        let stdin = Arc::new(Mutex::new(Some(stdin)));
         let interrupted = Arc::new(AtomicBool::new(false));
         let (sender, receiver) = async_channel::unbounded();
+        let (writer, outgoing) = mpsc::channel();
         let stderr_tail = collect_stderr(stderr);
         let reader = Reader {
             child: child.clone(),
-            stdin: stdin.clone(),
+            writer: writer.clone(),
             interrupted: interrupted.clone(),
             sender,
             stderr_tail,
         };
+        let kill_on_failure = child.clone();
+        thread::Builder::new()
+            .name("claude-code-input".into())
+            .spawn(move || write_input(stdin, &outgoing, &kill_on_failure))
+            .map_err(launch_error)?;
         thread::Builder::new()
             .name("claude-code-output".into())
             .spawn(move || reader.run(stdout))
             .map_err(launch_error)?;
         Ok(Session {
             child,
-            stdin,
+            writer: Mutex::new(Some(writer)),
             events: Events { receiver },
             interrupted,
             next_request: AtomicU64::new(1),
@@ -289,10 +314,52 @@ fn arguments(options: &SessionOptions, mcp_config: &str, server_names: &[String]
     if let Some(thinking) = options.thinking {
         arguments.extend(["--effort".into(), thinking.effort().into()]);
     }
-    if let Some(session_id) = &options.resume {
-        arguments.extend(["--resume".into(), session_id.into()]);
+    // One argument, so the id is a value whatever it holds; and only a
+    // UUID, which is what Claude Code's ids are.
+    if let Some(session_id) = options.resume.as_deref().filter(|id| is_session_id(id)) {
+        arguments.push(format!("--resume={session_id}").into());
     }
     arguments
+}
+
+/// Whether `id` has the form of a Claude Code session id: a UUID, 36
+/// characters of hex digits and dashes in the 8-4-4-4-12 groups.
+fn is_session_id(id: &str) -> bool {
+    let groups: Vec<&str> = id.split('-').collect();
+    groups.len() == 5
+        && groups.iter().zip([8, 4, 4, 4, 12]).all(|(group, length)| {
+            group.len() == length && group.chars().all(|c| c.is_ascii_hexdigit())
+        })
+}
+
+/// Writes queued messages to Claude Code's input until the session stops. A write that fails means the process cannot take
+/// input any more: it is killed, so the session ends with
+/// [`Event::Exited`] rather than wait for an answer that cannot come.
+fn write_input(stdin: ChildStdin, outgoing: &mpsc::Receiver<Outgoing>, child: &Mutex<Child>) {
+    let mut stdin = stdin;
+    while let Ok(message) = outgoing.recv() {
+        let value = match message {
+            Outgoing::Prompt(prompt) => json!({
+                "type": "user",
+                "session_id": "",
+                "parent_tool_use_id": null,
+                "message": { "role": "user", "content": prompt.content() },
+            }),
+            Outgoing::Line(value) => value,
+            Outgoing::Close => return,
+        };
+        let mut line = value.to_string();
+        line.push('\n');
+        if stdin
+            .write_all(line.as_bytes())
+            .and_then(|()| stdin.flush())
+            .is_err()
+        {
+            let _ = lock(child).kill();
+            return;
+        }
+    }
+    // Dropping the pipe closes Claude Code's input, so it exits on its own.
 }
 
 impl Session {
@@ -303,14 +370,12 @@ impl Session {
     /// # Errors
     ///
     /// [`SessionEnded`] if the process is gone; [`Event::Exited`] says why.
+    ///
+    /// Returns at once: the message is encoded and written by the session's
+    /// own thread.
     pub fn send(&self, prompt: impl Into<Prompt>) -> Result<(), SessionEnded> {
         self.interrupted.store(false, Ordering::SeqCst);
-        self.write(&json!({
-            "type": "user",
-            "session_id": "",
-            "parent_tool_use_id": null,
-            "message": { "role": "user", "content": prompt.into().content() },
-        }))
+        self.queue(Outgoing::Prompt(prompt.into()))
     }
 
     /// The session's events. Every call returns a handle to the same stream;
@@ -322,18 +387,20 @@ impl Session {
     /// Stops the current turn and keeps the session: the turn ends with
     /// [`crate::TurnOutcome::Interrupted`] and the next [`Session::send`]
     /// continues the conversation. Does nothing when no turn is running or
-    /// the process has ended.
+    /// the process has ended. Returns at once; a process that does not
+    /// answer keeps its turn, so a caller that must end it stops the
+    /// session.
     pub fn interrupt(&self) {
         self.interrupted.store(true, Ordering::SeqCst);
         let request_id = format!(
             "misketch-{}",
             self.next_request.fetch_add(1, Ordering::SeqCst)
         );
-        let _ = self.write(&json!({
+        let _ = self.queue(Outgoing::Line(json!({
             "type": "control_request",
             "request_id": request_id,
             "request": { "subtype": "interrupt" },
-        }));
+        })));
     }
 
     /// Ends the session and its process: interrupts any turn, closes the
@@ -344,9 +411,12 @@ impl Session {
     /// nothing more.
     pub fn stop(&self) {
         self.interrupt();
-        if lock(&self.stdin).take().is_none() {
+        // The writer finishes what it holds, then closes Claude Code's
+        // input so it exits on its own.
+        let Some(writer) = lock(&self.writer).take() else {
             return;
-        }
+        };
+        let _ = writer.send(Outgoing::Close);
         if self.exits_within(STOP_GRACE) {
             return;
         }
@@ -380,13 +450,11 @@ impl Session {
         }
     }
 
-    fn write(&self, message: &Value) -> Result<(), SessionEnded> {
-        let mut stdin = lock(&self.stdin);
-        let pipe = stdin.as_mut().ok_or(SessionEnded)?;
-        let mut line = message.to_string();
-        line.push('\n');
-        pipe.write_all(line.as_bytes())
-            .and_then(|()| pipe.flush())
+    fn queue(&self, message: Outgoing) -> Result<(), SessionEnded> {
+        lock(&self.writer)
+            .as_ref()
+            .ok_or(SessionEnded)?
+            .send(message)
             .map_err(|_| SessionEnded)
     }
 }
@@ -427,7 +495,7 @@ impl Events {
 /// Reads Claude Code's output on its own thread and turns it into events.
 struct Reader {
     child: Arc<Mutex<Child>>,
-    stdin: Arc<Mutex<Option<ChildStdin>>>,
+    writer: Sender<Outgoing>,
     interrupted: Arc<AtomicBool>,
     sender: async_channel::Sender<Event>,
     stderr_tail: Arc<Mutex<Vec<u8>>>,
@@ -473,9 +541,7 @@ impl Reader {
                 "error": "misketch does not answer this request",
             },
         });
-        if let Some(pipe) = lock(&self.stdin).as_mut() {
-            let _ = writeln!(pipe, "{reply}").and_then(|()| pipe.flush());
-        }
+        let _ = self.writer.send(Outgoing::Line(reply));
     }
 
     fn wait(&self) -> Option<i32> {

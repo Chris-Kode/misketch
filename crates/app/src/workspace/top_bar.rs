@@ -50,11 +50,11 @@ impl Workspace {
                 (actor.id, shown, tooltip)
             });
         let agents = agent.read(cx).agent_actors().into_iter().map(|agent| {
-            (
-                agent.actor,
-                Actor::agent(AGENT_NAME),
-                format!("Follow {AGENT_NAME}: {}", agent.title),
-            )
+            let tooltip = match agent.thread {
+                Some((_, title)) => format!("Follow {AGENT_NAME}: {title}"),
+                None => format!("Follow {AGENT_NAME}"),
+            };
+            (agent.actor, Actor::agent(AGENT_NAME), tooltip)
         });
         let everyone: Vec<(ActorId, Actor, String)> = humans.chain(agents).collect();
         let zoom = self.zoom_label(cx);
