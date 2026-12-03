@@ -363,6 +363,12 @@ jobs:
           "$input" zoom 12 30; mark 05-zoomed-in
           "$input" zoom -12 30; mark 06-zoomed-out
           "$input" fit; sleep 1
+          # Far in on a card with a soft shadow: memory must stay flat and
+          # the shadow smooth.
+          ps -o rss= -p "$(pgrep -x misketch | head -1)" | awk '{print "before the far zoom: " int($1 / 1024) " MB"}' | tee "$OUT/memory.txt"
+          "$input" zoom 12 150; sleep 4; mark 06b-zoomed-far
+          ps -o rss= -p "$(pgrep -x misketch | head -1)" | awk '{print "zoomed far in: " int($1 / 1024) " MB"}' | tee -a "$OUT/memory.txt"
+          "$input" fit; sleep 2
           # One card, by its middle.
           "$input" drag "$cx" "$cy" 160 100 120; mark 07-drag-one
           "$input" undo; "$input" escape
