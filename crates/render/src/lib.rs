@@ -85,7 +85,7 @@ impl Renderer {
             return Image::default();
         };
         // Backdrop effects inside the layer read around each band.
-        let apron = (scene.backdrop_reach(document, node) * scale).ceil() as i32;
+        let apron = self.painter(document, &scene, scale).backdrop_apron(node);
         let pixmap = in_bands(rect, |band| {
             let mut surface = Surface::new(outset(band, apron))?;
             self.painter(document, &scene, scale).draw_root(
@@ -231,14 +231,7 @@ fn render_region(
     page_to_device: Affine,
     rect: tiny_skia::IntRect,
 ) -> Option<tiny_skia::Pixmap> {
-    // Reaches too wide to draw at this zoom are left out, as the nodes
-    // that have them leave out their backdrop effects.
-    let backdrop = painter.scene.backdrop_reach_within(
-        painter.document,
-        page,
-        draw::WIDEST_REACH / painter.zoom,
-    );
-    let apron = (backdrop * painter.zoom).ceil() as i32;
+    let apron = painter.backdrop_apron(page);
     let drawn = outset(rect, apron);
     let mut surface = Surface::new(drawn)?;
     painter.draw_background(page, &mut surface);

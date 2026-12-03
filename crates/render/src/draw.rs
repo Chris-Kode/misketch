@@ -18,8 +18,8 @@ use crate::geometry::{max_scale, to_skia_fill_rule, to_skia_path, to_skia_transf
 use crate::images::{ImageCache, LayerKey};
 use crate::paint::{Placement, plus_darker, skia_blend, skia_color, source};
 use crate::scene::{
-    Entry, Region, Scene, Shape, blur_extent, blur_sigma, drawing_order, draws_children,
-    effect_reach, inner_reach, paint_groups,
+    Entry, Region, Scene, Shape, backdrop_effect_reach, blur_sigma, drawing_order, draws_children,
+    effect_reach, inner_reach, own_backdrop_reach, paint_groups,
 };
 use misketch_core::shape::StrokeClip;
 
@@ -82,19 +82,15 @@ pub(crate) fn round_out(rect: Rect) -> Option<IntRect> {
     IntRect::from_ltrb(x0 as i32, y0 as i32, x1 as i32, y1 as i32)
 }
 
-/// The widest reach of a backdrop effect (background blur, glass), in
-/// device pixels, for which the surface being drawn is made large enough
-/// to hold what the effect reads around it. Zoomed far in that reach is
-/// thousands of pixels each way, hundreds of megabytes a tile: past this
-/// the effect reads a reduced drawing of what is beneath its layer instead
-/// ([`Painter::reduced_backdrop`]).
-pub(crate) const WIDEST_REACH: f64 = 896.0;
-
-/// The reach of a node's own effects (shadows, layer blur), in device
-/// pixels, up to which its layer is drawn whole at full resolution. Past
-/// it the far-reaching parts are drawn smaller and scaled up
-/// ([`Painter::draw_reduced`]): a blur that wide shows no detail finer
-/// than the reduction.
+/// The reach of a node's effects, in device pixels, up to which they work
+/// at full resolution: the node's layer is drawn whole for its shadows and
+/// layer blur, and the surface being drawn is made larger by the reach of
+/// its backdrop effects (background blur, glass; see
+/// [`Painter::backdrop_apron`]). Zoomed far in, a reach is thousands of
+/// pixels each way, hundreds of megabytes a tile, so past this the
+/// far-reaching parts are drawn smaller and scaled up
+/// ([`Painter::draw_reduced`], [`Painter::reduced_backdrop`]): a blur that
+/// wide shows no detail finer than the reduction.
 const FULL_REACH: f64 = 256.0;
 
 /// `rect` grown by `amount` pixels on every side.
@@ -125,6 +121,9 @@ pub(crate) struct Painter<'a> {
     shares_layers: bool,
     /// Whether drawing has reached the lifted layers.
     passed: Cell<bool>,
+    /// The node being drawn by itself ([`Painter::draw_root`]), with
+    /// nothing beneath it; `None` while a page is drawn.
+    alone: Cell<Option<NodeId>>,
 }
 
 /// Divides a page into what is drawn beneath a set of lifted sibling layers
@@ -151,6 +150,18 @@ pub(crate) enum Side {
     Above,
 }
 
+/// What holds the pixels a node's backdrop effects read: where the node is
+/// composited.
+enum Backdrop {
+    /// The page, over its canvas color.
+    Page(NodeId),
+    /// The layer of the nearest ancestor drawn on a layer of its own
+    /// (opacity, effects, a blend mode): that ancestor's content.
+    Layer(NodeId),
+    /// A node drawn by itself ([`Painter::draw_root`]), over nothing.
+    Alone(NodeId),
+}
+
 impl<'a> Painter<'a> {
     /// A painter for one snapshot at `zoom` device pixels per page pixel.
     pub(crate) fn new(
@@ -167,10 +178,10 @@ impl<'a> Painter<'a> {
             split: None,
             shares_layers: false,
             passed: Cell::new(false),
+            alone: Cell::new(None),
         }
     }
 
-    /// The same painter drawing only one side of `split`.
     /// The same painter keeping layers with effects for reuse by the other
     /// tiles drawn from the same snapshot.
     pub(crate) fn sharing_layers(self) -> Self {
@@ -180,6 +191,7 @@ impl<'a> Painter<'a> {
         }
     }
 
+    /// The same painter drawing only one side of `split`.
     pub(crate) fn split(self, split: &'a Split) -> Self {
         Self {
             split: Some(split),
@@ -192,6 +204,7 @@ impl Painter<'_> {
     /// Draws a page's layers.
     pub(crate) fn draw_page(&self, page: NodeId, page_to_device: Affine, surface: &mut Surface) {
         self.passed.set(false);
+        self.alone.set(None);
         self.draw_children(page, page_to_device, surface, None);
     }
 
@@ -233,8 +246,32 @@ impl Painter<'_> {
         }
     }
 
-    /// Draws one node and its subtree at its place on the page.
+    /// How much larger than what is asked for, in device pixels on every
+    /// side, a surface must be drawn for the backdrop effects (background
+    /// blur, glass) in `root`'s subtree that work at full resolution:
+    /// they read that far around each pixel. Effects reaching farther
+    /// need nothing: they draw what is beneath them again, reduced
+    /// ([`Painter::reduced_backdrop`]).
+    pub(crate) fn backdrop_apron(&self, root: NodeId) -> i32 {
+        let reach = self
+            .scene
+            .backdrop_reach_within(self.document, root, self.full_reach());
+        if reach > 0.0 {
+            (reach * self.zoom).ceil() as i32 + 1
+        } else {
+            0
+        }
+    }
+
+    /// [`FULL_REACH`] in page pixels.
+    fn full_reach(&self) -> f64 {
+        FULL_REACH / self.zoom
+    }
+
+    /// Draws one node and its subtree at its place on the page, by itself:
+    /// with nothing beneath it.
     pub(crate) fn draw_root(&self, id: NodeId, page_to_device: Affine, surface: &mut Surface) {
+        self.alone.set(Some(id));
         let parent = self
             .document
             .parent(id)
@@ -1027,6 +1064,7 @@ impl Painter<'_> {
         let reduced = Painter {
             zoom: self.zoom / factor,
             passed: Cell::new(self.passed.get()),
+            alone: Cell::new(self.alone.get()),
             ..*self
         };
         let to_reduced = Affine::scale(1.0 / factor) * to_device;
@@ -1203,13 +1241,10 @@ impl Painter<'_> {
         let Some(inside) = inside else {
             return;
         };
-        let widest = effects
-            .iter()
-            .map(|effect| backdrop_reach(effect))
-            .fold(0.0, f64::max)
-            * scale;
-        if widest > WIDEST_REACH {
-            let made = self.reduced_backdrop(id, entry, to_device, region, widest);
+        // The same measure decides how large the surface was made
+        // (`backdrop_apron`), so what is read here is always there.
+        if own_backdrop_reach(node) > self.full_reach() {
+            let made = self.reduced_backdrop(id, entry, to_device, region);
             if let (Some(made), Some(local)) = (made, surface.local_area(region)) {
                 replace_beneath(surface, local, &made, inside.data());
             }
@@ -1217,7 +1252,7 @@ impl Painter<'_> {
         }
         let surface_to_local = surface.to_surface(to_device).inverse();
         for effect in effects {
-            let pad = (backdrop_reach(effect) * scale).ceil() as i32 + 1;
+            let pad = (backdrop_effect_reach(effect) * scale).ceil() as i32 + 1;
             let Some(sample) = outset(region, pad).intersect(&surface.rect()) else {
                 continue;
             };
@@ -1251,44 +1286,30 @@ impl Painter<'_> {
 
     /// What the node's backdrop effects make of what is beneath it over
     /// `region` (device pixels), as premultiplied RGBA, when they reach
-    /// `reach` device pixels: farther than the surface being drawn holds.
+    /// more than [`FULL_REACH`] device pixels: farther than the surface
+    /// being drawn holds.
     ///
-    /// Everything on the page beneath the node is drawn again, reduced by a
-    /// power of two, over the region and the reach around it; the effects
-    /// work on that and the result is scaled up. `None` when what is
-    /// beneath cannot be drawn apart: while layers are lifted, or when an
-    /// ancestor of the node is itself drawn on a layer of its own.
+    /// What is beneath the node, where the node is composited
+    /// ([`Backdrop`]), is drawn again, reduced by a power of two, over the
+    /// region and the reach around it; the effects work on that and the
+    /// result is scaled up. `None` when nothing is beneath the node, or
+    /// when what is beneath it cannot be told apart (above lifted layers).
     fn reduced_backdrop(
         &self,
         id: NodeId,
         entry: &Entry,
         to_device: Affine,
         region: IntRect,
-        reach: f64,
     ) -> Option<Vec<u8>> {
-        if self.split.is_some() {
-            return None;
-        }
         let node = self.document.node(id)?;
-        let page = self.document.page_of(id)?;
-        let path: HashSet<NodeId> = self
-            .document
-            .ancestors(id)
-            .take_while(|ancestor| *ancestor != page)
-            .collect();
-        if !path.iter().all(|ancestor| self.draws_directly(*ancestor)) {
-            return None;
-        }
-        let split = Split {
-            lifted: HashSet::from([id]),
-            path,
-            side: Side::Beneath,
-        };
-        let factor = 2f64.powf((reach / FULL_REACH).log2().ceil());
+        let (backdrop, split) = self.backdrop_of(id)?;
+        let reach = own_backdrop_reach(node) * max_scale(to_device);
+        let factor = 2f64.powf((reach / FULL_REACH).log2().ceil()).max(1.0);
         let reduced = Painter {
             zoom: self.zoom / factor,
             split: Some(&split),
             passed: Cell::new(false),
+            alone: Cell::new(self.alone.get()),
             ..*self
         };
         let to_reduced = Affine::scale(1.0 / factor) * to_device;
@@ -1301,16 +1322,48 @@ impl Painter<'_> {
         ))?;
         let margin = (reach / factor).ceil() as i32 + 2;
         let mut small = Surface::new(outset(reduced_region, margin))?;
-        reduced.draw_background(page, &mut small);
-        reduced.draw_page(page, page_to_reduced, &mut small);
+        match backdrop {
+            Backdrop::Page(page) => {
+                reduced.draw_background(page, &mut small);
+                reduced.draw_page(page, page_to_reduced, &mut small);
+            }
+            Backdrop::Layer(layer) => {
+                let (layer_node, layer_entry) =
+                    (self.document.node(layer)?, self.scene.get(layer)?);
+                let layer_to_reduced = page_to_reduced * self.document.world_transform(layer);
+                reduced.draw_content(
+                    layer,
+                    layer_node,
+                    layer_entry,
+                    layer_to_reduced,
+                    &mut small,
+                    None,
+                    1.0,
+                );
+            }
+            Backdrop::Alone(root) => reduced.draw_root(root, page_to_reduced, &mut small),
+        }
 
         let to_small = small.to_surface(to_reduced);
         let scale = max_scale(to_reduced);
         for effect in backdrop_effects(node) {
             let coverage = || {
                 let transform = to_skia_transform(to_small);
-                shape_mask(&small, None, &entry.shape.regions, transform, false)
-                    .map(|mask| mask.data().to_vec())
+                match shape_mask(&small, None, &entry.shape.regions, transform, false) {
+                    Some(mask) => Some(mask.data().to_vec()),
+                    // No outline of its own (text): what it paints.
+                    None => {
+                        let content = Painter {
+                            split: None,
+                            passed: Cell::new(false),
+                            alone: Cell::new(Some(id)),
+                            ..reduced
+                        };
+                        let mut painted = Surface::new(small.rect())?;
+                        content.draw_content(id, node, entry, to_reduced, &mut painted, None, 1.0);
+                        Some(alpha_plane(&painted.pixmap))
+                    }
+                }
             };
             let made = backdrop_effect(
                 effect,
@@ -1330,6 +1383,43 @@ impl Painter<'_> {
             factor,
         ))
     }
+
+    /// What holds the pixels the node's backdrop effects read, and the
+    /// split that draws only what is beneath the node there. `None` when
+    /// nothing is beneath the node (it is the node drawn by itself), or
+    /// when this painter draws what is above lifted layers, which leaves
+    /// out some of what is beneath the node.
+    fn backdrop_of(&self, id: NodeId) -> Option<(Backdrop, Split)> {
+        let above = self.split.is_some_and(|split| split.side == Side::Above);
+        if above || self.alone.get() == Some(id) {
+            return None;
+        }
+        let page = self.document.page_of(id)?;
+        // The ancestors that draw straight onto the backdrop.
+        let mut path = HashSet::new();
+        let mut backdrop = Backdrop::Page(page);
+        for ancestor in self.document.ancestors(id) {
+            if ancestor == page {
+                break;
+            }
+            // Ancestors of lifted layers draw directly whatever they are.
+            if !self.on_path(ancestor) && !self.draws_directly(ancestor) {
+                backdrop = Backdrop::Layer(ancestor);
+                break;
+            }
+            path.insert(ancestor);
+            if self.alone.get() == Some(ancestor) {
+                backdrop = Backdrop::Alone(ancestor);
+                break;
+            }
+        }
+        let split = Split {
+            lifted: HashSet::from([id]),
+            path,
+            side: Side::Beneath,
+        };
+        Some((backdrop, split))
+    }
 }
 
 /// The node's visible effects that read what is beneath it.
@@ -1337,15 +1427,6 @@ fn backdrop_effects(node: &Node) -> impl Iterator<Item = &Effect> {
     node.effects
         .iter()
         .filter(|effect| effect.is_visible() && effect.reads_backdrop())
-}
-
-/// How far around a pixel a backdrop effect reads, in the node's pixels.
-fn backdrop_reach(effect: &Effect) -> f64 {
-    match effect {
-        Effect::BackgroundBlur(blur) => blur_extent(blur.largest_radius()),
-        Effect::Glass(glass) => blur_extent(glass.frost) + glass.depth.max(0.0) * 2.0,
-        _ => 0.0,
-    }
 }
 
 /// What a backdrop effect of `node` makes of `backdrop`, as premultiplied

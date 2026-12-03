@@ -913,18 +913,25 @@ fn with_effects(node: &Node, content: Rect) -> Rect {
     bounds
 }
 
-/// How far beyond itself a node reads what is behind it, in pixels: the
-/// spread of its background blurs and of its glass (frost and refraction).
-fn own_backdrop_reach(node: &Node) -> f64 {
+/// How far beyond itself a node reads what is behind it, in its own
+/// pixels: the widest reach of its visible backdrop effects.
+pub(crate) fn own_backdrop_reach(node: &Node) -> f64 {
     node.effects
         .iter()
         .filter(|effect| effect.is_visible())
-        .map(|effect| match effect {
-            Effect::BackgroundBlur(blur) => blur_extent(blur.largest_radius()) + 1.0,
-            Effect::Glass(glass) => blur_extent(glass.frost) + glass.depth.max(0.0) * 2.0 + 1.0,
-            _ => 0.0,
-        })
+        .map(backdrop_effect_reach)
         .fold(0.0, f64::max)
+}
+
+/// How far around a pixel a backdrop effect reads what is behind its
+/// node, in the node's pixels: the spread of a background blur, or of
+/// glass (frost and refraction). 0.0 for the other effects.
+pub(crate) fn backdrop_effect_reach(effect: &Effect) -> f64 {
+    match effect {
+        Effect::BackgroundBlur(blur) => blur_extent(blur.largest_radius()),
+        Effect::Glass(glass) => blur_extent(glass.frost) + glass.depth.max(0.0) * 2.0,
+        _ => 0.0,
+    }
 }
 
 /// The Gaussian standard deviation of a blur with Figma's `radius`.

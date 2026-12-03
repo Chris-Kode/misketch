@@ -294,7 +294,8 @@ pub(crate) fn ramp_radius(blur: &Blur, size: Size, point: Point) -> f64 {
 /// byte per pixel, same size), split into colors and lit. `scale` is device
 /// pixels per layer pixel; `light` is the direction light comes from, in
 /// pixel space. Returns the glass pixels for the whole buffer; callers keep
-/// them only inside the shape.
+/// them only inside the shape. Around the shape the glass carries on as its
+/// edge would, so a result scaled up stays true right up to the edge.
 pub(crate) fn glass(
     backdrop: &[u8],
     coverage: &[u8],
@@ -331,9 +332,6 @@ pub(crate) fn glass(
     for y in 0..height {
         for x in 0..width {
             let at = y * width + x;
-            if coverage[at] == 0 {
-                continue;
-            }
             // Slope of the edge, pointing into the glass.
             let slope = Vec2::new(
                 level(x + 1, y) - level(x.saturating_sub(1), y),
