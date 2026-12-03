@@ -61,9 +61,6 @@ pub enum TextAreaEvent {
     Submitted,
     /// Escape was pressed.
     Cancelled,
-    /// Backspace was pressed with no text to delete (the owner may remove
-    /// what sits before the text, such as an attached chip).
-    BackspaceWhenEmpty,
     /// An encoded image (PNG, JPEG, GIF, WebP, ...) was pasted; the owner
     /// decides whether to take it. Text pasted with it is inserted as usual.
     PastedImage(Vec<u8>),
@@ -389,8 +386,8 @@ impl TextArea {
     }
 
     fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
+        // Nothing to delete, so nothing changed either.
         if self.content.is_empty() {
-            cx.emit(TextAreaEvent::BackspaceWhenEmpty);
             return;
         }
         if self.selected_range.is_empty() {

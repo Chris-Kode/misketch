@@ -6,7 +6,11 @@ use std::rc::Rc;
 
 use gpui::{AnyElement, Context, IntoElement, div, point, prelude::*, px};
 
-use super::{ThreadsEvent, ThreadsPanel, list::EMPTY, transcript::Transcript};
+use super::{
+    ThreadsEvent, ThreadsPanel,
+    list::EMPTY,
+    transcript::{Ground, Transcript},
+};
 use crate::{
     agent,
     components::{EmptyState, ScrollArea},
@@ -27,6 +31,7 @@ impl ThreadsPanel {
             reveal_run: Rc::new(move |run, _, cx| {
                 let _ = panel.update(cx, |_, cx| cx.emit(ThreadsEvent::RevealRun(run)));
             }),
+            ground: Ground::Panel,
         };
         let messages: Vec<AnyElement> = view
             .iter()

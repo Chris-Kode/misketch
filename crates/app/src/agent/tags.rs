@@ -79,10 +79,28 @@ pub fn offered(selection: &[NodeId]) -> Vec<Vec<NodeId>> {
     }
 }
 
-/// `text` with its tags' spaces as ordinary ones, for what reads it as
-/// words: a title, or Claude.
+/// `text` as words, for what reads it that way: a title, a run's label, or
+/// Claude. The spaces that pad a tag go, so a tag reads as its name with one
+/// space beside it and none at the end of a line; other spacing is kept.
 pub fn plain(text: &str) -> String {
-    text.replace(HELD_SPACE, " ")
+    let space = |character: char| character == ' ' || character == HELD_SPACE;
+    let mut plain = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find(space) {
+        plain.push_str(&rest[..start]);
+        let from = &rest[start..];
+        let (run, after) = from.split_at(from.find(|c| !space(c)).unwrap_or(from.len()));
+        if !run.contains(HELD_SPACE) {
+            plain.push_str(run);
+        } else if !(plain.is_empty() || plain.ends_with('\n'))
+            && !(after.is_empty() || after.starts_with('\n'))
+        {
+            plain.push(' ');
+        }
+        rest = after;
+    }
+    plain.push_str(rest);
+    plain
 }
 
 /// Takes the blank space off both ends of a message, keeping `tags` on

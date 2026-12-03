@@ -34,7 +34,7 @@ use misketch_editor::{CommentId, RunId, Targets};
 use serde_json::json;
 
 use super::assets::DraggedComponent;
-use super::threads::{Composer, ComposerEvent, Transcript, said_message};
+use super::threads::{Composer, ComposerEvent, Ground, Transcript, said_message};
 use crate::{
     actor::Actor,
     agent::{self, Agent, Request, ThreadId, ThreadView},
@@ -2441,6 +2441,7 @@ impl CanvasView {
                     reveal_run: Rc::new(move |run, _, cx| {
                         let _ = canvas.update(cx, |_, cx| cx.emit(CanvasEvent::RevealRun(run)));
                     }),
+                    ground: Ground::Floating,
                 };
                 transcript.messages(view, cx)
             }

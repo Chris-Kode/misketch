@@ -289,7 +289,6 @@ impl Composer {
                     cx.emit(ComposerEvent::Cancelled);
                 }
             }
-            TextAreaEvent::BackspaceWhenEmpty => {}
         }
     }
 

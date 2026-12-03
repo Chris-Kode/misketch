@@ -38,6 +38,15 @@ enum Place {
     Queued(QueuedId),
 }
 
+/// What a thread's messages stand on, which sets how your block is filled.
+#[derive(Clone, Copy)]
+pub(crate) enum Ground {
+    /// A docked panel.
+    Panel,
+    /// A floating surface, as the comment popover.
+    Floating,
+}
+
 /// Draws a thread's messages. Their controls run the thread commands and
 /// reach the agent directly, so they work wherever they are drawn.
 pub(crate) struct Transcript {
@@ -47,6 +56,8 @@ pub(crate) struct Transcript {
     pub agent: Entity<Agent>,
     /// Shows a run in the history panel.
     pub reveal_run: RevealRun,
+    /// What the messages are drawn on.
+    pub ground: Ground,
 }
 
 impl Transcript {
@@ -149,7 +160,7 @@ impl Transcript {
                 .gap(metrics::SPACE_1)
                 .children(thumbnails)
         });
-        your_block(timed("yours", message.time), cx)
+        your_block(timed("yours", message.time), self.ground, cx)
             .children(text)
             .children(images)
             .into_any_element()
@@ -335,7 +346,8 @@ pub(crate) fn said_message(index: usize, said: &Said, cx: &App) -> AnyElement {
         .child(said.body.clone());
     let message = timed("said", said.time);
     let message = match said.author_kind {
-        ActorKind::Human => your_block(message, cx),
+        // Only the comment popover shows what was said without a thread.
+        ActorKind::Human => your_block(message, Ground::Floating, cx),
         ActorKind::Agent => message,
     };
     div()
@@ -345,14 +357,18 @@ pub(crate) fn said_message(index: usize, said: &Said, cx: &App) -> AnyElement {
 }
 
 /// `message` as one of yours: a quiet filled block.
-fn your_block(message: Stateful<gpui::Div>, cx: &App) -> Stateful<gpui::Div> {
+fn your_block(message: Stateful<gpui::Div>, ground: Ground, cx: &App) -> Stateful<gpui::Div> {
+    let colors = Theme::of(cx).colors();
     message
         .flex()
         .flex_col()
         .gap(metrics::SPACE_2)
         .p(metrics::SPACE_2)
         .rounded(radius::R2)
-        .bg(Theme::of(cx).colors().surface_raised)
+        .bg(match ground {
+            Ground::Panel => colors.surface_raised,
+            Ground::Floating => colors.surface_hover,
+        })
 }
 
 /// Stop for thread `id`'s working run or waiting request.

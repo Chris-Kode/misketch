@@ -43,7 +43,7 @@ impl RenderOnce for Steps {
             .flex()
             .items_center()
             .min_w_0()
-            .h(metrics::CONTROL_HEIGHT)
+            .min_h(metrics::CONTROL_HEIGHT)
             .mx(-metrics::SPACE_1)
             .px(metrics::SPACE_1)
             .rounded(radius::R2)
@@ -78,7 +78,14 @@ impl RenderOnce for Steps {
             .when_some(line.count, |this, count| {
                 this.child(div().flex_none().whitespace_nowrap().child(count))
             })
-            .child(div().min_w_0().truncate().child(line.words))
+            // A step's label gives way to its time; a finished line's
+            // words are all worth reading, so they wrap.
+            .child(
+                div()
+                    .min_w_0()
+                    .when(line.working, |this| this.truncate())
+                    .child(line.words),
+            )
             .when_some(line.time, |this, time| {
                 this.child(div().flex_none().whitespace_nowrap().child(time))
             });

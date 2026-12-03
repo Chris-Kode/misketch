@@ -133,6 +133,7 @@ A 4px base: `4 / 8 / 12 / 16 / 24 / 32 / 48`.
 | Your message in a thread | A block with 8px padding |
 | Step row | 24px |
 | Comment popover | 264px wide; its messages at most 320px tall |
+| *Jump to Claude* | 24px tall, as wide as its words; 96px of canvas is kept for it when it is placed |
 
 ### 5.2 Radius
 
@@ -298,7 +299,7 @@ Hover `--surface-hover`, and the time gives way to a quiet *More* icon button wi
 
 **Open thread.** Messages 16px apart, 12px side padding, kept scrolled to the newest while a reply streams. No avatar, name or header: the shape says who wrote. Hovering a message shows its time as a tooltip (`14:05`, with the date before today).
 
-- *Your message*: a block filled `--surface-raised`, `--radius-2`, 8px padding: the text in `--type-body` `--text` with its layer tags, and 8px under it the reference images it carried.
+- *Your message*: a block filled `--surface-raised` (in the comment popover, whose ground is that already, `--surface-hover`), `--radius-2`, 8px padding: the text in `--type-body` `--text` with its layer tags, and 8px under it the reference images it carried.
 - *Claude's reply*: plain text in `--type-body` `--text`, no fill and no border, with light formatting only: paragraphs 8px apart; bulleted and numbered lists, items 4px apart with the marker in `--text-2` in a 16px column; bold in weight 500; inline code in `--type-code` on `--surface-active` with `--radius-1`. No headings, tables, quotes or images; anything else shows as written. A problem is `--danger` text after a 16px warning icon.
 
 Under a reply, 4px apart, whichever apply:
@@ -314,7 +315,7 @@ Controls are quiet buttons 4px apart, shifted 8px left so their labels line up w
 **Steps line.** Under each reply of Claude's whose run called a tool or changed the file, in the open thread and the comment popover. A step is one tool call. It is one line of mono `--type-label` `--text-2`.
 
 - While the run works: the agent's 6px square marker, 4px, then the current step's label and its running time (`creating Header · 12s`); once there is more than one step, `N steps · ` comes before the label. The label truncates first. Before the first step the label is `working`.
-- When the run is over: `N steps · M changes · 48s` (`no changes` for none, `· reverted` after a revert).
+- When the run is over: `N steps · M changes · 48s` (`no changes` for none, `· reverted` after a revert). Where the panel is too narrow for it, it wraps onto a second line rather than cut a word.
 - Pressing the line expands or collapses the steps (collapsed at first); a 16px chevron leads it (right collapsed, down expanded) while there are steps to show. Hover `--surface-hover`, `--radius-2`.
 - Each step is a 24px row: a 16px state mark (the agent's 6px square while it runs, a check in `--text-2` when done, the warning icon in `--danger` when failed), 4px, the label in `--text`, truncated, and its duration at the right (`0.4s`, `12s`, `1m 12s`). A failed step adds its error under the row in `--danger`, at most two lines.
 - When the run's cost and tokens are known, a last line under the open list reads `$0.12 · 18.2k tokens`.
