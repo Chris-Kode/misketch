@@ -8,17 +8,18 @@ use gpui::{
     AnyElement, App, Context, Hsla, ImageSource, IntoElement, SharedString, Stateful, div, point,
     prelude::*, px,
 };
+use misketch_core::NodeId;
 use misketch_editor::RunId;
 use serde_json::json;
 
 use super::{
     ThreadsEvent, ThreadsPanel,
-    composer::{ChipView, Thumbnail, image_tooltip},
+    composer::{Thumbnail, image_tooltip},
     list::EMPTY,
 };
 use crate::{
-    agent::{self, Author, MessageView, Progress, QueuedId, SelectionChip, ThreadView},
-    components::{Button, ButtonKind, EmptyState, ScrollArea, tooltip::Tooltip},
+    agent::{self, Author, MessageView, Progress, QueuedId, ThreadView},
+    components::{Button, ButtonKind, EmptyState, RichText, ScrollArea, Span, tooltip::Tooltip},
     icons::Icon,
     keymap::RunCommand,
     theme::{Theme, ThemeStyled, TypeStyle, metrics, motion, radius},
@@ -140,8 +141,8 @@ impl ThreadsPanel {
             .into_any_element()
     }
 
-    /// Your message: a filled block with the selection it carried, its text
-    /// in `color` and its images.
+    /// Your message: a filled block with its text in `color`, layer tags
+    /// and all, and its images.
     fn render_your_block(
         &self,
         message: &MessageView,
@@ -149,11 +150,12 @@ impl ThreadsPanel {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let colors = *Theme::of(cx).colors();
-        let chip = message
-            .selection
-            .as_ref()
-            .map(|chip| div().flex().min_w_0().child(self.sent_chip(chip, cx)));
-        let text = (!message.text.is_empty()).then(|| message_text(message, color, cx));
+        let text = (!message.text.is_empty()).then(|| {
+            div()
+                .type_style(TypeStyle::Body)
+                .text_color(color)
+                .child(self.tagged_text(message, cx))
+        });
         let images = (!message.images.is_empty()).then(|| {
             let thumbnails = message.images.iter().enumerate().map(|(index, image)| {
                 Thumbnail::new(
@@ -175,31 +177,53 @@ impl ThreadsPanel {
             .p(metrics::SPACE_2)
             .rounded(radius::R2)
             .bg(colors.surface_raised)
-            .children(chip)
             .children(text)
             .children(images)
             .into_any_element()
     }
 
-    /// The selection a sent message carried; pressing it selects the layers
-    /// that still exist.
-    fn sent_chip(&self, chip: &SelectionChip, cx: &mut Context<Self>) -> ChipView {
-        let layers = chip.layers();
-        ChipView::new(chip, self.session.read(cx).editor()).on_press(cx.listener(
-            move |this, _, window, cx| {
-                let document = this.session.read(cx).editor().document();
-                let existing: Vec<_> = layers
+    /// A sent message's text with its layer tags: pressing one selects its
+    /// layers that still exist, hovering outlines them on the canvas. A tag
+    /// whose layers are all gone is `--text-2` and does nothing.
+    fn tagged_text(&self, message: &MessageView, cx: &mut Context<Self>) -> RichText {
+        let colors = *Theme::of(cx).colors();
+        let document = self.session.read(cx).editor().document();
+        let layers: Vec<Vec<NodeId>> = message
+            .tags
+            .iter()
+            .map(|tag| {
+                tag.layers
                     .iter()
                     .copied()
                     .filter(|layer| document.node(*layer).is_some())
-                    .collect();
-                if !existing.is_empty() {
-                    let select =
-                        RunCommand::with_arguments("selection.set", json!({ "layers": existing }));
-                    window.dispatch_action(Box::new(select), cx);
-                }
-            },
-        ))
+                    .collect()
+            })
+            .collect();
+        let spans = message
+            .tags
+            .iter()
+            .zip(&layers)
+            .map(|(tag, existing)| Span {
+                range: tag.range(),
+                color: existing.is_empty().then_some(colors.text_2),
+                filled: true,
+                pressable: !existing.is_empty(),
+                ..Span::default()
+            })
+            .collect();
+        let pressed = layers.clone();
+        let session = self.session.clone();
+        RichText::new("tagged", message.text.clone())
+            .spans(spans)
+            .on_press(move |tag, window, cx| {
+                let select =
+                    RunCommand::with_arguments("selection.set", json!({ "layers": pressed[tag] }));
+                window.dispatch_action(Box::new(select), cx);
+            })
+            .on_hover(move |tag, _, cx| {
+                let outlined = tag.map(|tag| layers[tag].clone()).unwrap_or_default();
+                session.update(cx, |session, cx| session.set_hovered_layers(outlined, cx));
+            })
     }
 
     /// What shows while a request runs or waits: its activity line with

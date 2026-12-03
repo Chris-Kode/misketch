@@ -585,6 +585,8 @@ impl Workspace {
             | SessionEvent::Hovered
             | SessionEvent::Comments
             | SessionEvent::GestureEnded
+            | SessionEvent::PickMode
+            | SessionEvent::Picked(_)
             | SessionEvent::Mentioned { .. } => {}
         }
     }

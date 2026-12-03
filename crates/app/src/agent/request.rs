@@ -1,4 +1,4 @@
-//! What a person sends Claude: text, optionally the selection, and up to
+//! What a person sends Claude: text with any layer tags in it, and up to
 //! four reference images. Callers build a [`Request`]; the agent keeps it
 //! in the thread and turns it into Claude's prompt.
 
@@ -7,6 +7,9 @@ use std::path::Path;
 
 use misketch_agent::{ImageError, Prompt};
 use misketch_core::NodeId;
+use misketch_editor::Editor;
+
+use super::tags::{self, LayerTag};
 
 /// Most images one message carries (DESIGN.md §8, *Reference image*).
 pub const MAX_IMAGES: usize = crate::theme::metrics::REFERENCE_IMAGES_MAX;
@@ -16,17 +19,17 @@ pub const MAX_IMAGES: usize = crate::theme::metrics::REFERENCE_IMAGES_MAX;
 /// exists can always be sent.
 ///
 /// ```ignore
-/// let mut request = Request::new("Match this mood board").with_selection(selection);
+/// let mut request = Request::about(editor, &selection, "Match this mood board");
 /// request.attach_file(&dropped_path)?; // a toast shows the error's text
 /// agent.update(cx, |agent, cx| agent.start_thread(Origin::ThreadPanel, request, cx));
 /// ```
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Request {
-    /// The text as typed.
+    /// The text as written, its layer tags included.
     pub text: String,
-    /// The layers the request is about (the selection chip); empty for
-    /// none. Claude is told about them only when there are some.
-    pub selection: Vec<NodeId>,
+    /// The tags in the text, in text order. Claude is told about the layers
+    /// they name.
+    pub tags: Vec<LayerTag>,
     images: Vec<Attachment>,
 }
 
@@ -104,10 +107,24 @@ impl Request {
         }
     }
 
-    /// The same request about `layers` (the selection chip).
-    pub fn with_selection(mut self, layers: impl IntoIterator<Item = NodeId>) -> Self {
-        self.selection = layers.into_iter().collect();
-        self
+    /// A request of `words` about `layers`, which it names in tags before
+    /// them.
+    pub fn about(editor: &Editor, layers: &[NodeId], words: &str) -> Self {
+        let mut request = Self::default();
+        for layers in tags::offered(layers) {
+            if let Some(tag) = tags::words_for(editor, &layers) {
+                let start = request.text.len();
+                request.text.push_str(&tag);
+                request.tags.push(LayerTag {
+                    start,
+                    end: request.text.len(),
+                    layers,
+                });
+                request.text.push(' ');
+            }
+        }
+        request.text.push_str(words);
+        request
     }
 
     /// Attaches the image file at `path` (dropped on the Agent tab),

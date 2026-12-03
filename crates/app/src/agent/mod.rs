@@ -23,6 +23,7 @@ mod mcp_settings;
 mod remote;
 mod request;
 mod store;
+pub mod tags;
 mod thread;
 mod view;
 
@@ -45,7 +46,7 @@ use serde_json::json;
 pub use mcp_command::run as serve_mcp;
 pub use mcp_settings::dialog as mcp_settings_dialog;
 pub use request::{AttachError, Request};
-pub use store::{Author, Origin, SelectionChip, ThreadId};
+pub use store::{Author, Origin, ThreadId};
 pub use view::{
     Changes, Choice, ImageView, MessageView, Progress, QueuedId, ThreadStatus, ThreadSummary,
     ThreadView,
@@ -327,7 +328,7 @@ impl Agent {
         let again = Message {
             text: request.text.clone(),
             comment: request.comment,
-            selection: request.selection.clone(),
+            tags: request.tags.clone(),
             images: request.images.clone(),
             ..Message::new(Author::You, "")
         };
@@ -577,19 +578,13 @@ impl Agent {
         id
     }
 
-    /// Sends the person's `request` in thread `id`, with the selection
-    /// chip as it is now. Its images are saved as files off the UI thread
+    /// Sends the person's `request` in thread `id`. Its images are saved as files off the UI thread
     /// first; a message sent meanwhile waits behind it.
     fn submit(&mut self, id: ThreadId, mut request: Request, cx: &mut Context<Self>) {
-        let selection = self
-            .session
-            .upgrade()
-            .and_then(|session| SelectionChip::of(session.read(cx).editor(), &request.selection));
         let images = request.take_images();
-        let message = Message {
-            selection,
-            ..Message::new(Author::You, request.text.trim())
-        };
+        tags::trim(&mut request.text, &mut request.tags);
+        let mut message = Message::new(Author::You, request.text);
+        message.tags = request.tags;
         if images.is_empty() && self.unsaved == 0 {
             self.send_message(id, message, cx);
             return;
@@ -684,15 +679,13 @@ impl Agent {
         let (text, comment_mark) = {
             let editor = session.read(cx).editor();
             let mut note = context::describe_view(editor);
-            if let Some(selection) = &message.selection {
-                note.push_str(&context::describe_selection(editor, &selection.layers()));
-            }
+            note.push_str(&context::describe_tags(editor, &message.tags));
             if let Some(origin) = message.comment {
                 note.push_str(&context::describe_comment(editor, origin));
             }
             let origin = self.find(id).map(|thread| thread.record.origin);
             (
-                format!("{note}{}", message.text),
+                format!("{note}{}", tags::plain(&message.text)),
                 origin.and_then(|origin| latest_in_comment(editor, origin)),
             )
         };
@@ -713,7 +706,7 @@ impl Agent {
                 remote,
                 text,
                 images,
-                request: message.text.clone(),
+                request: tags::plain(&message.text),
                 comment_mark,
             },
             cx,
@@ -1010,7 +1003,7 @@ impl Agent {
             text: message.text.clone(),
             time: message.time,
             problem: message.problem,
-            selection: message.selection.clone(),
+            tags: message.tags.clone(),
             images: message
                 .images
                 .iter()
@@ -1084,40 +1077,6 @@ fn latest_in_comment(editor: &Editor, origin: Origin) -> Option<CommentId> {
 /// History entries `run` has made so far.
 fn run_changes(editor: &Editor, run: Option<RunId>) -> usize {
     run.map_or(0, |run| editor.history().run_entries(run).count())
-}
-
-impl SelectionChip {
-    /// The chip for `layers` as they are now in `editor`: the layer's name
-    /// and type for one, `N layers` for more. `None` for none, or when none
-    /// of them exists.
-    pub fn of(editor: &Editor, layers: &[misketch_core::NodeId]) -> Option<SelectionChip> {
-        let document = editor.document();
-        let existing: Vec<_> = layers
-            .iter()
-            .copied()
-            .filter(|id| document.node(*id).is_some())
-            .collect();
-        match existing.as_slice() {
-            [] => None,
-            [layer] => {
-                let node = document.node(*layer)?;
-                // An unnamed layer reads as its kind, as in the layer list.
-                let name = if node.name.is_empty() {
-                    node.kind.label().to_owned()
-                } else {
-                    node.name.clone()
-                };
-                Some(SelectionChip::Layer {
-                    layer: *layer,
-                    name,
-                    node_kind: node.kind,
-                })
-            }
-            layers => Some(SelectionChip::Layers {
-                layers: layers.to_vec(),
-            }),
-        }
-    }
 }
 
 impl Unsaved {

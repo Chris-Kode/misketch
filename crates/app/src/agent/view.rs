@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use misketch_agent::{Model, Thinking};
 use misketch_editor::RunId;
 
-use super::{Author, Origin, SelectionChip, ThreadId};
+use super::{Author, Origin, ThreadId, tags::LayerTag};
 
 /// The model and thinking level a thread runs with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -141,8 +141,8 @@ pub struct MessageView {
     pub time: u64,
     /// Whether it reports a problem (warning icon, `--danger`).
     pub problem: bool,
-    /// The selection chip a person's message carried.
-    pub selection: Option<SelectionChip>,
+    /// The layer tags in the text.
+    pub tags: Vec<LayerTag>,
     /// The reference images a person's message carried.
     pub images: Vec<ImageView>,
     /// The working reply's activity line; Follow and Stop go with it.

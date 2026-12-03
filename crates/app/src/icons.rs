@@ -62,6 +62,8 @@ icons! {
         r#"<path d="M3.25 5V3.25H12.75V5M8 3.25V12.75M6 12.75H10"/>"#;
     Pin => "pin", "A thread pinned to the canvas.",
         r#"<path d="M5.75 2.75H10.25M6.25 2.75V7.25L4.25 9.75H11.75L9.75 7.25V2.75M8 9.75V13.25"/>"#;
+    Target => "target", "Tagging layers by clicking them.",
+        r#"<circle cx="8" cy="8" r="4.25"/><path d="M8 1.75V4.75M8 11.25V14.25M1.75 8H4.75M11.25 8H14.25"/>"#;
     Comment => "comment", "The comment tool and comments.",
         r#"<path d="M2.75 3.25H13.25V10.75H7.25L4.75 13V10.75H2.75Z"/>"#;
     Hand => "hand", "The hand tool.",

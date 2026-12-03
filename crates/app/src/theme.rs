@@ -428,9 +428,19 @@ pub mod metrics {
     pub const THREAD_ROW_HEIGHT: Pixels = px(40.);
     /// A reference image's square thumbnail.
     pub const REFERENCE_THUMBNAIL: Pixels = px(48.);
+    /// Most characters of a layer's name a tag shows.
+    pub const LAYER_TAG_MAX: usize = 32;
+    /// The layer picker's width.
+    pub const LAYER_PICKER_WIDTH: Pixels = px(240.);
+    /// Rows the layer picker shows before it scrolls.
+    pub const LAYER_PICKER_ROWS: usize = 8;
+    /// The fewest lines of the composer's text area.
+    pub const COMPOSER_LINES_MIN: usize = 2;
+    /// The most lines of the composer's text area before it scrolls.
+    pub const COMPOSER_LINES_MAX: usize = 8;
     /// Most reference images one message carries.
     pub const REFERENCE_IMAGES_MAX: usize = 4;
-    /// The drawn square of a thumbnail's or chip's remove control; its hit
+    /// The drawn square of a thumbnail's remove control; its hit
     /// target stays [`HIT_TARGET`].
     pub const REMOVE_BADGE: Pixels = px(16.);
     /// How far inside a thumbnail's top-right corner its remove control

@@ -13,11 +13,13 @@
 //! [`ThreadsEvent`]s.
 //!
 //! The parts live in their own files: the list ([`list`]), the open thread
-//! ([`open`]) and the composer with what a message carries ([`composer`]).
+//! ([`open`]), the composer with what a message carries ([`composer`]) and
+//! its layer picker ([`picker`]).
 
 mod composer;
 mod list;
 mod open;
+mod picker;
 
 use std::time::Duration;
 
@@ -276,7 +278,9 @@ impl ThreadsPanel {
                     .and_then(Value::as_str)
                     .and_then(QuickAction::named);
                 if let Some(action) = action {
-                    let request = Request::new(action.request()).with_selection(self.selection(cx));
+                    let selection = self.selection(cx);
+                    let editor = self.session.read(cx).editor();
+                    let request = Request::about(editor, &selection, action.request());
                     // A quick action is a command, run from a menu or the
                     // command bar, never typed into the composer.
                     self.start_thread(Origin::CommandBar, request, window, cx);
@@ -456,6 +460,8 @@ impl ThreadsPanel {
                 }),
                 None => agent::choose_for_new_threads(*choice, cx),
             },
+            ComposerEvent::Stop => self.run_command(&RunCommand::new("thread.stop"), window, cx),
+            ComposerEvent::Cancelled => {}
             ComposerEvent::Notice(text) => cx.emit(ThreadsEvent::Notice(text.clone())),
         }
     }
@@ -681,24 +687,19 @@ impl ThreadsPanel {
         self.open_menu(id, menu, None, window, cx);
     }
 
+    /// Whether the open thread is working.
+    fn is_working(&self, cx: &App) -> bool {
+        self.open_thread(cx)
+            .is_some_and(|summary| summary.status.is_working())
+    }
+
     /// The composer's placeholder for the view shown (DESIGN.md §8,
     /// *Composer*).
     fn placeholder(&self, cx: &App) -> &'static str {
-        let busy = |id| {
-            self.agent
-                .read(cx)
-                .summary_of(id, cx)
-                .is_some_and(|summary| {
-                    matches!(
-                        summary.status,
-                        ThreadStatus::Working(_) | ThreadStatus::Waiting
-                    )
-                })
-        };
         match self.shown {
-            Shown::List => "Ask Claude in a new thread",
-            Shown::Thread(id) if busy(id) => "Ask Claude after this run",
-            Shown::Thread(_) | Shown::Draft => "Ask Claude",
+            Shown::List => "Ask Claude in a new thread · @ tags a layer",
+            Shown::Thread(_) if self.is_working(cx) => "Ask after this run · @ tags a layer",
+            Shown::Thread(_) | Shown::Draft => "Ask Claude · @ tags a layer",
         }
     }
 }
@@ -714,8 +715,9 @@ impl Render for ThreadsPanel {
             None => (agent::new_thread_choice(cx), None),
         };
         let placeholder = self.placeholder(cx);
+        let busy = self.is_working(cx);
         self.composer.update(cx, |composer, cx| {
-            composer.set_context(placeholder, choice, cx);
+            composer.set_context(placeholder, choice, busy, cx);
             composer.set_reported_model(reported_model, cx);
         });
         // The list's keys belong to the list alone, not to the composer
@@ -772,7 +774,13 @@ impl Render for ThreadsPanel {
             .text_color(colors.text)
             .child(self.render_title_row(cx))
             .child(div().flex().flex_col().flex_1().min_h_0().child(body))
-            .child(self.composer.clone())
+            .child(
+                div()
+                    .flex_none()
+                    .px(metrics::PANEL_PADDING)
+                    .pb(metrics::SPACE_3)
+                    .child(self.composer.clone()),
+            )
     }
 }
 

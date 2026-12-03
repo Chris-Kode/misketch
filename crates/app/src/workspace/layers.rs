@@ -557,7 +557,11 @@ impl LayersPanel {
                     )
                     .on_click(
                         cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
-                            this.select(id, event.modifiers(), window, cx)
+                            if this.session.read(cx).picking_for().is_some() {
+                                this.session.update(cx, |session, cx| session.pick(id, cx));
+                            } else {
+                                this.select(id, event.modifiers(), window, cx)
+                            }
                         }),
                     )
                     .on_double_click(
@@ -630,6 +634,16 @@ impl LayersPanel {
                         MouseButton::Right,
                         cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                             this.open_context_menu(id, event, window, cx)
+                        }),
+                    )
+                    // A click that picks a layer leaves the keyboard where
+                    // the message is being written.
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            if this.session.read(cx).picking_for().is_some() {
+                                window.prevent_default();
+                            }
                         }),
                     )
                     .child(item)

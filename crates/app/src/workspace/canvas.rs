@@ -174,7 +174,7 @@ pub struct CanvasView {
     grid: PixelGrid,
     titles: FrameTitles,
     presence: Presence,
-    list_hover: Option<NodeId>,
+    list_hover: Vec<NodeId>,
     renaming: Option<Renaming>,
     /// The text selection last announced.
     text_selection: Option<TextSelection>,
@@ -211,9 +211,11 @@ impl CanvasView {
             match event {
                 SessionEvent::Actor(_) => this.follow_editor(&session, cx),
                 SessionEvent::Hovered => {
-                    let hovered = session.read(cx).hovered_layer();
-                    this.set_hovered_layer(hovered, cx);
+                    let hovered = session.read(cx).hovered_layers().to_vec();
+                    this.set_hovered_layers(hovered, cx);
                 }
+                SessionEvent::PickMode => cx.notify(),
+                SessionEvent::Picked(_) => {}
                 SessionEvent::Document => this.rescan_annotations_soon(cx),
                 SessionEvent::Pixels
                 | SessionEvent::Selection(_)
@@ -292,7 +294,7 @@ impl CanvasView {
             grid: PixelGrid::default(),
             titles: FrameTitles::default(),
             presence: Presence::default(),
-            list_hover: None,
+            list_hover: Vec::new(),
             renaming: None,
             text_selection: None,
             comment: None,
@@ -330,10 +332,11 @@ impl CanvasView {
         cx.notify();
     }
 
-    /// Outlines `layer` as hovered (the layer list's hover), or nothing.
-    pub fn set_hovered_layer(&mut self, layer: Option<NodeId>, cx: &mut Context<Self>) {
-        if self.list_hover != layer {
-            self.list_hover = layer;
+    /// Outlines `layers` as hovered (the layer list's hover, or a hovered
+    /// tag's layers), or nothing.
+    pub fn set_hovered_layers(&mut self, layers: Vec<NodeId>, cx: &mut Context<Self>) {
+        if self.list_hover != layers {
+            self.list_hover = layers;
             cx.notify();
         }
     }
@@ -678,7 +681,47 @@ impl CanvasView {
         }
     }
 
+    /// In pick mode, a left click hands the layer under it to whoever asked
+    /// (a click on nothing does nothing) and leaves the keyboard where the
+    /// message is being written. Returns whether pick mode took the press.
+    fn pick_press(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let session = self.session.read(cx);
+        if session.picking_for().is_none() || event.button != MouseButton::Left || self.space_held {
+            return false;
+        }
+        window.prevent_default();
+        let projection = self.projection();
+        let pointer = self.pointer_at(event.position, event.modifiers, event.click_count);
+        let editor = session.editor();
+        let picker = Picker::new(
+            editor.document(),
+            projection.page(),
+            &[],
+            projection.page_length(metrics::SPACE_1),
+        );
+        let layer = self.titles.at(event.position).or_else(|| {
+            if event.modifiers.secondary(cx) {
+                picker.deepest(pointer.page)
+            } else {
+                picker.click(pointer.page)
+            }
+        });
+        if let Some(layer) = layer {
+            self.session
+                .update(cx, |session, cx| session.pick(layer, cx));
+        }
+        true
+    }
+
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pick_press(event, window, cx) {
+            return;
+        }
         window.focus(&self.focus_handle, cx);
         if self.comment.take().is_some() {
             cx.notify();
@@ -867,6 +910,12 @@ impl CanvasView {
         // Keys typed into a field the canvas holds (a comment's reply, a
         // layer's name) are text, not the canvas's own keys.
         if !self.focus_handle.is_focused(window) {
+            return;
+        }
+        if event.keystroke.key == "escape" && self.session.read(cx).picking_for().is_some() {
+            self.session
+                .update(cx, |session, cx| session.stop_picking(cx));
+            cx.stop_propagation();
             return;
         }
         if event.keystroke.key == "space" && !event.is_held {
@@ -1439,6 +1488,8 @@ impl CanvasView {
             } else {
                 gpui::CursorStyle::OpenHand
             }
+        } else if self.session.read(cx).picking_for().is_some() {
+            gpui::CursorStyle::Crosshair
         } else {
             let editor = self.session.read(cx).editor();
             let view = ToolView {
@@ -1498,11 +1549,12 @@ impl CanvasView {
             },
             ..Overlay::default()
         };
-        if let Some(layer) = self.list_hover
-            && let Some(bounds) = SelectionBox::of(document, &[layer])
-        {
-            overlay.hover.push(bounds.corners());
-        }
+        overlay.hover.extend(
+            self.list_hover
+                .iter()
+                .filter_map(|layer| SelectionBox::of(document, &[*layer]))
+                .map(|bounds| bounds.corners()),
+        );
         if self.prototype_mode
             && self.connect.is_none()
             && let [layer] = selection

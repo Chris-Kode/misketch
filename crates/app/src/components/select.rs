@@ -27,9 +27,6 @@ pub enum SelectEvent {
 pub struct Select {
     focus_handle: FocusHandle,
     options: Vec<SharedString>,
-    /// What the trigger reads for each option, when it differs from the
-    /// option (`Extra high thinking`).
-    trigger_labels: Option<Vec<SharedString>>,
     selected: Option<usize>,
     /// The quiet kind's tooltip, naming what it chooses; `None` for the
     /// field-like box.
@@ -56,7 +53,6 @@ impl Select {
         Self {
             focus_handle: cx.focus_handle().tab_stop(true),
             options: options.into_iter().map(Into::into).collect(),
-            trigger_labels: None,
             selected,
             quiet: None,
             menu: MenuSlot::default(),
@@ -66,21 +62,11 @@ impl Select {
 
     /// The quiet kind (DESIGN.md §8, *Select*), for a compact row where a
     /// box would be noise: no border or fill at rest, the label in
-    /// `--text-2`, as wide as its label. `tooltip` names what it chooses
+    /// `--text-2`, as wide as its label (truncated where the row is too
+    /// narrow). `tooltip` names what it chooses
     /// (`Model`).
     pub fn quiet(mut self, tooltip: impl Into<SharedString>) -> Self {
         self.quiet = Some(tooltip.into());
-        self
-    }
-
-    /// Makes the trigger read `labels[i]` while option `i` is chosen, where
-    /// the menu's own words would be too terse (`Extra high thinking` for
-    /// `Extra high`). Missing labels fall back to the option.
-    pub fn trigger_labels(
-        mut self,
-        labels: impl IntoIterator<Item = impl Into<SharedString>>,
-    ) -> Self {
-        self.trigger_labels = Some(labels.into_iter().map(Into::into).collect());
         self
     }
 
@@ -152,14 +138,9 @@ impl Select {
 }
 
 impl Select {
-    /// The chosen option's trigger words, or `None` with nothing chosen.
+    /// The chosen option, or `None` with nothing chosen.
     fn trigger_label(&self) -> Option<SharedString> {
-        let index = self.selected?;
-        self.trigger_labels
-            .as_ref()
-            .and_then(|labels| labels.get(index))
-            .or_else(|| self.options.get(index))
-            .cloned()
+        self.options.get(self.selected?).cloned()
     }
 
     fn render_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -214,7 +195,8 @@ impl Render for Select {
                     this.tooltip(Tooltip::builder(tooltip, None))
                         .tooltip_show_delay(motion::TOOLTIP_DELAY)
                 })
-                .child(div().whitespace_nowrap().child(label))
+                .min_w_0()
+                .child(div().min_w_0().truncate().child(label))
                 .child(Icon::ChevronDown.element()),
             None => trigger
                 .justify_between()
@@ -230,7 +212,13 @@ impl Render for Select {
         };
         div()
             .relative()
-            .when(self.quiet.is_none(), |this| this.w_full())
+            .map(|this| {
+                if self.quiet.is_none() {
+                    this.w_full()
+                } else {
+                    this.min_w_0()
+                }
+            })
             .child(trigger)
             .child(self.render_menu(cx))
     }

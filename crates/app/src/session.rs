@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::Duration;
 
-use gpui::{App, AppContext, Context, Entity, EventEmitter, Subscription, Task};
+use gpui::{App, AppContext, Context, Entity, EntityId, EventEmitter, Subscription, Task};
 use misketch_core::{Document, NodeId, Project, ProjectError, text};
 use misketch_editor::{ActorId, Command, CommandError, CommentId, Editor, Event, HostAction};
 use misketch_render::{Canvas, Frame, Renderer, Viewport};
@@ -43,9 +43,15 @@ pub enum SessionEvent {
     /// The person's gesture (a drag or a scrub) ended or was cancelled;
     /// views that did less work during it catch up.
     GestureEnded,
-    /// The layer under the pointer in the layer list or on the canvas
-    /// changed; see [`Session::hovered_layer`].
+    /// The layer under the pointer in the layer list or on the canvas (or
+    /// the layers a hovered tag names) changed; see
+    /// [`Session::hovered_layers`].
     Hovered,
+    /// Pick mode began or ended; see [`Session::picking_for`].
+    PickMode,
+    /// In pick mode, this layer was clicked on the canvas or in the layer
+    /// list.
+    Picked(NodeId),
     /// A comment was added, answered, resolved, reopened, edited or deleted.
     Comments,
     /// Someone was @mentioned in a comment or reply; see
@@ -73,7 +79,9 @@ pub struct Session {
     pending_save: Option<Task<()>>,
     comments_unsaved: bool,
     save_error: Option<String>,
-    hovered: Option<NodeId>,
+    hovered: Vec<NodeId>,
+    /// Who pick mode is on for.
+    picking: Option<EntityId>,
     /// Whether the person at this computer has a gesture open.
     in_gesture: bool,
     _background: Vec<Task<()>>,
@@ -160,7 +168,8 @@ impl Session {
             in_gesture: false,
             comments_unsaved: false,
             save_error: None,
-            hovered: None,
+            hovered: Vec::new(),
+            picking: None,
             _background: vec![repaint, remote_calls],
             _on_quit: on_quit,
         }
@@ -207,18 +216,58 @@ impl Session {
         project.assets().insert_file(path)
     }
 
-    /// The layer the person is pointing at, in the layer list or on the
-    /// canvas: both views highlight it.
+    /// The layer under the pointer in the layer list or on the canvas.
     pub fn hovered_layer(&self) -> Option<NodeId> {
-        self.hovered
+        self.hovered.first().copied()
     }
 
-    /// Sets the layer the person is pointing at (`None` when none). Views
-    /// hear [`SessionEvent::Hovered`] only when it changes.
+    /// Every layer to outline as hovered: the one under the pointer, or
+    /// those a hovered tag names.
+    pub fn hovered_layers(&self) -> &[NodeId] {
+        &self.hovered
+    }
+
+    /// Notes the layer under the pointer, or none.
     pub fn set_hovered_layer(&mut self, layer: Option<NodeId>, cx: &mut Context<Self>) {
-        if self.hovered != layer {
-            self.hovered = layer;
+        self.set_hovered_layers(layer.into_iter().collect(), cx);
+    }
+
+    /// Notes the layers to outline as hovered, or none.
+    pub fn set_hovered_layers(&mut self, layers: Vec<NodeId>, cx: &mut Context<Self>) {
+        if self.hovered != layers {
+            self.hovered = layers;
             cx.emit(SessionEvent::Hovered);
+            cx.notify();
+        }
+    }
+
+    /// Who pick mode (DESIGN.md §8, *Pick mode*) is on for: while it is on,
+    /// a click on a layer picks it instead of selecting it.
+    pub fn picking_for(&self) -> Option<EntityId> {
+        self.picking
+    }
+
+    /// Turns pick mode on for `picker`, ending it for any other.
+    pub fn start_picking(&mut self, picker: EntityId, cx: &mut Context<Self>) {
+        if self.picking != Some(picker) {
+            self.picking = Some(picker);
+            cx.emit(SessionEvent::PickMode);
+            cx.notify();
+        }
+    }
+
+    /// Ends pick mode; nothing happens when it is off.
+    pub fn stop_picking(&mut self, cx: &mut Context<Self>) {
+        if self.picking.take().is_some() {
+            cx.emit(SessionEvent::PickMode);
+            cx.notify();
+        }
+    }
+
+    /// Hands `layer`, clicked in pick mode, to whoever it is on for.
+    pub fn pick(&mut self, layer: NodeId, cx: &mut Context<Self>) {
+        if self.picking.is_some() {
+            cx.emit(SessionEvent::Picked(layer));
         }
     }
 

@@ -1,6 +1,6 @@
 //! What Claude is told with each message besides the person's words: where
-//! the person looks, the layers the request is about, and the comment it
-//! came from, so that "make this bigger" means the right layer.
+//! the person looks, the layers the message tags, and the comment it came
+//! from, so that "make this bigger" means the right layer.
 
 use std::fmt::Write;
 
@@ -8,9 +8,10 @@ use misketch_core::{NodeId, NodeKind};
 use misketch_editor::{ActorKind, CommentAnchor, Editor};
 
 use super::store::CommentMessage;
+use super::tags::LayerTag;
 
-/// Most selected layers listed by name; the rest are counted.
-const LISTED_SELECTION: usize = 12;
+/// Most tagged layers listed one by one; the rest are counted.
+const LISTED_LAYERS: usize = 24;
 
 /// A short note on the person's page and view, prepended to every message.
 pub fn describe_view(editor: &Editor) -> String {
@@ -42,20 +43,24 @@ pub fn describe_view(editor: &Editor) -> String {
     note
 }
 
-/// The layers a request is about, by name, kind, id and bounds, so Claude
-/// can act on them without searching. Empty when none of them exists.
-pub fn describe_selection(editor: &Editor, layers: &[NodeId]) -> String {
+/// The layers a message tags, in the order it names them, by name, kind, id
+/// and bounds, so Claude can act on them without searching. Empty when none
+/// of them exists.
+pub fn describe_tags(editor: &Editor, tags: &[LayerTag]) -> String {
     let document = editor.document();
-    let existing: Vec<NodeId> = layers
-        .iter()
-        .copied()
-        .filter(|id| document.node(*id).is_some())
-        .collect();
+    let mut existing: Vec<NodeId> = Vec::new();
+    for id in tags.iter().flat_map(|tag| &tag.layers) {
+        if document.node(*id).is_some() && !existing.contains(id) {
+            existing.push(*id);
+        }
+    }
     if existing.is_empty() {
         return String::new();
     }
-    let mut note = String::from("<misketch_selection>\nThe request is about these layers:\n");
-    for id in existing.iter().take(LISTED_SELECTION) {
+    let mut note = String::from(
+        "<misketch_tags>\nThe message tags these layers, in the order it names them:\n",
+    );
+    for id in existing.iter().take(LISTED_LAYERS) {
         let Some(node) = document.node(*id) else {
             continue;
         };
@@ -71,11 +76,11 @@ pub fn describe_selection(editor: &Editor, layers: &[NodeId]) -> String {
             bounds.height()
         );
     }
-    let more = existing.len().saturating_sub(LISTED_SELECTION);
+    let more = existing.len().saturating_sub(LISTED_LAYERS);
     if more > 0 {
         let _ = writeln!(note, "- and {more} more layers");
     }
-    note.push_str("</misketch_selection>\n\n");
+    note.push_str("</misketch_tags>\n\n");
     note
 }
 
