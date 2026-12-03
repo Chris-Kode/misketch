@@ -71,6 +71,5 @@ crates/app      the macOS client (GPUI)
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) is the map of the crates and their interfaces.
 - [docs/FEATURES.md](docs/FEATURES.md) tracks what is built.
-- [docs/MAC-CHECKLIST.md](docs/MAC-CHECKLIST.md) lists what to check by hand on a Mac before a release.
 - [DESIGN.md](DESIGN.md) is the design system for the interface.
 - [AGENTS.md](AGENTS.md) explains how code is written here.
