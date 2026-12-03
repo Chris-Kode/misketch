@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 use gpui::{Context, Task};
 use misketch_agent::{
     ClaudeCode, EditorTools, Event, MISKETCH_SERVER, Model, Prompt, RunEnd,
-    Session as ClaudeSession, SessionInfo, SessionOptions, Thinking, ToolServer, ToolSource,
-    TurnOutcome, TurnSummary,
+    Session as ClaudeSession, SessionInfo, SessionOptions, Thinking, ToolDraft, ToolServer,
+    ToolSource, TurnOutcome, TurnSummary,
 };
 use misketch_editor::{ActorId, RunId};
 
@@ -126,7 +126,8 @@ pub(super) enum TurnEnd {
 
 /// What the agent saw in the file when an event arrived.
 pub(super) struct Observed {
-    /// The tool call, for [`Event::ToolStarted`].
+    /// The tool call, for [`Event::ToolDrafting`] and
+    /// [`Event::ToolStarted`].
     pub call: Option<Call>,
     /// History entries the working run has made so far.
     pub changes: usize,
@@ -532,20 +533,17 @@ impl Thread {
                     }
                 }
             }
+            Event::ToolDrafting(draft) => self.step(draft.id, observed.call),
             Event::ToolStarted { id, .. } => {
                 // The reply is Claude's final message: what it says after its
                 // last tool call. Remarks between calls are working notes.
                 if let Some(turn) = self.turn.as_mut() {
                     turn.committed.clear();
-                    let reply = self.record.messages.get_mut(turn.reply);
-                    if let Some(reply) = reply {
+                    if let Some(reply) = self.record.messages.get_mut(turn.reply) {
                         reply.text.clear();
-                        if let (Some(log), Some(call)) = (&mut reply.log, observed.call) {
-                            turn.activity = call.activity;
-                            log.begin(id, call.source, call.label, super::store::now_millis());
-                        }
                     }
                 }
+                self.step(id, observed.call);
             }
             Event::ToolFinished {
                 id,
@@ -553,6 +551,9 @@ impl Thread {
                 is_error,
                 ..
             } => {
+                if let Some(tools) = &self.tools {
+                    tools.editor.drop_draft(&id);
+                }
                 if let Some(log) = self.reply_log() {
                     log.finish(&id, is_error.then_some(summary), super::store::now_millis());
                 }
@@ -576,6 +577,24 @@ impl Thread {
             }
         }
         After::Nothing
+    }
+
+    /// Claude is still writing a tool call: what the tools can already do
+    /// with it, and the words for it. `None` when they say nothing.
+    pub fn draft(&self, draft: &ToolDraft) -> Option<String> {
+        self.tools.as_ref()?.editor.draft(draft)
+    }
+
+    /// Notes `call`, whose id is `id`, on the working reply.
+    fn step(&mut self, id: String, call: Option<Call>) {
+        let (Some(turn), Some(call)) = (self.turn.as_mut(), call) else {
+            return;
+        };
+        turn.activity = call.activity;
+        let reply = self.record.messages.get_mut(turn.reply);
+        if let Some(log) = reply.and_then(|reply| reply.log.as_mut()) {
+            log.begin(id, call.source, call.label, super::store::now_millis());
+        }
     }
 
     /// The log of the reply being written.

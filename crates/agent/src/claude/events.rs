@@ -5,6 +5,8 @@ use std::collections::HashMap;
 
 use serde_json::Value;
 
+use crate::mcp_config::MISKETCH_SERVER;
+
 /// Longest tool result summary, in characters.
 const SUMMARY_CHARS: usize = 300;
 
@@ -21,6 +23,9 @@ pub enum Event {
     TextDelta(String),
     /// A finished block of reply text.
     Text(String),
+    /// Claude is writing the arguments of a call to one of misketch's tools:
+    /// sent as they grow, before its [`Event::ToolStarted`].
+    ToolDrafting(ToolDraft),
     /// Claude called a tool.
     ToolStarted {
         /// Identifies the call; the matching [`Event::ToolFinished`] carries
@@ -60,6 +65,20 @@ pub enum Event {
         /// The end of what it wrote to stderr, which explains a failure.
         stderr: String,
     },
+}
+
+/// A tool call still being written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolDraft {
+    /// Identifies the call, as its [`Event::ToolStarted`] will.
+    pub id: String,
+    /// The tool's full name, `mcp__misketch__<tool>`.
+    pub name: String,
+    /// The arguments' JSON as far as it is written.
+    pub input: String,
+    /// Whether no other call comes before it in the same message, so none
+    /// can still be running.
+    pub first: bool,
 }
 
 /// The facts Claude Code reports when a session starts.
@@ -162,6 +181,10 @@ pub(crate) struct Decoder {
     started: bool,
     /// Tool names by call id, because results only carry the id.
     tool_names: HashMap<String, String>,
+    /// misketch calls being written, by their block's index in the message.
+    drafts: HashMap<u64, ToolDraft>,
+    /// Whether the message being written has called a tool already.
+    called: bool,
     authentication_reported: bool,
 }
 
@@ -179,7 +202,7 @@ impl Decoder {
         }
         match text(message, "type") {
             "system" if text(message, "subtype") == "init" => self.init(message),
-            "stream_event" => text_delta(message).into_iter().collect(),
+            "stream_event" => self.stream(message).into_iter().collect(),
             "assistant" => self.assistant(message),
             "user" => self.tool_results(message),
             "result" => self.result(message, interrupted),
@@ -215,6 +238,59 @@ impl Decoder {
             claude_code_version: text(message, "claude_code_version").to_owned(),
             mcp_servers,
         })]
+    }
+
+    /// A piece of the message being written: reply text, or the arguments of
+    /// a misketch call.
+    fn stream(&mut self, message: &Value) -> Option<Event> {
+        let event = message.get("event")?;
+        let index = event.get("index").and_then(Value::as_u64);
+        match text(event, "type") {
+            "message_start" => {
+                self.drafts.clear();
+                self.called = false;
+                None
+            }
+            "content_block_start" => {
+                let block = event.get("content_block")?;
+                if text(block, "type") != "tool_use" {
+                    return None;
+                }
+                let first = !std::mem::replace(&mut self.called, true);
+                let name = text(block, "name");
+                let misketch = name
+                    .strip_prefix("mcp__")
+                    .and_then(|rest| rest.strip_prefix(MISKETCH_SERVER))
+                    .is_some_and(|rest| rest.starts_with("__"));
+                if misketch {
+                    let draft = ToolDraft {
+                        id: text(block, "id").to_owned(),
+                        name: name.to_owned(),
+                        input: String::new(),
+                        first,
+                    };
+                    self.drafts.insert(index?, draft);
+                }
+                None
+            }
+            "content_block_delta" => {
+                let delta = event.get("delta")?;
+                match text(delta, "type") {
+                    "text_delta" => Some(Event::TextDelta(text(delta, "text").to_owned())),
+                    "input_json_delta" => {
+                        let draft = self.drafts.get_mut(&index?)?;
+                        draft.input.push_str(text(delta, "partial_json"));
+                        Some(Event::ToolDrafting(draft.clone()))
+                    }
+                    _ => None,
+                }
+            }
+            "content_block_stop" => {
+                self.drafts.remove(&index?);
+                None
+            }
+            _ => None,
+        }
     }
 
     fn assistant(&mut self, message: &Value) -> Vec<Event> {
@@ -355,15 +431,6 @@ impl Decoder {
             ),
         })
     }
-}
-
-fn text_delta(message: &Value) -> Option<Event> {
-    let event = message.get("event")?;
-    if text(event, "type") != "content_block_delta" {
-        return None;
-    }
-    let delta = event.get("delta")?;
-    (text(delta, "type") == "text_delta").then(|| Event::TextDelta(text(delta, "text").to_owned()))
 }
 
 /// A short, single-line version of a tool result's content, which is either

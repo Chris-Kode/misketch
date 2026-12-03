@@ -6,7 +6,8 @@ mod prompt;
 mod session;
 
 pub use events::{
-    Event, McpServerStatus, PermissionDenial, SessionInfo, TurnOutcome, TurnSummary, Usage,
+    Event, McpServerStatus, PermissionDenial, SessionInfo, ToolDraft, TurnOutcome, TurnSummary,
+    Usage,
 };
 pub use install::{ClaudeCode, FindError};
 pub use prompt::{ImageError, Prompt};

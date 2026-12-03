@@ -149,6 +149,14 @@ pub fn describe_tool_call(editor: &Editor, name: &str, input: &Value) -> String 
 
 const WORKING: &str = "working";
 
+/// The words while Claude writes a new tree of `layers` layers.
+pub(super) fn describe_draft(layers: usize) -> String {
+    match layers {
+        1 => "drafting 1 layer".to_owned(),
+        layers => format!("drafting {layers} layers"),
+    }
+}
+
 /// Most characters of a step label's argument.
 const ARGUMENT_CHARS: usize = 60;
 

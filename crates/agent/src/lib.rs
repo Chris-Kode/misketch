@@ -44,8 +44,8 @@ mod tools;
 
 pub use claude::{
     ClaudeCode, Event, Events, FindError, ImageError, McpServerStatus, Model, PermissionDenial,
-    Prompt, Session, SessionEnded, SessionInfo, SessionOptions, StartError, Thinking, TurnOutcome,
-    TurnSummary, Usage,
+    Prompt, Session, SessionEnded, SessionInfo, SessionOptions, StartError, Thinking, ToolDraft,
+    TurnOutcome, TurnSummary, Usage,
 };
 pub use editor_tools::{
     EditorAccess, EditorTools, RunEnd, ToolSource, describe_step, describe_tool_call,

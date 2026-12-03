@@ -99,8 +99,13 @@ impl RunLog {
         }
     }
 
-    /// The tool call `call` began.
+    /// The tool call `call` began, or says more about itself: a call still
+    /// being written is one step, whose label changes.
     pub(super) fn begin(&mut self, call: String, source: ToolSource, label: String, now: u64) {
+        if let Some(step) = self.running(&call) {
+            step.label = label;
+            return;
+        }
         self.steps.push(Step {
             label,
             source,
@@ -115,11 +120,7 @@ impl RunLog {
     /// The tool call `call` returned, with `error` if it failed. Nothing
     /// happens for a call that is not running.
     pub(super) fn finish(&mut self, call: &str, error: Option<String>, now: u64) {
-        let running = self
-            .steps
-            .iter_mut()
-            .find(|step| step.call == call && step.state == StepState::Running);
-        if let Some(step) = running {
+        if let Some(step) = self.running(call) {
             step.state = match error {
                 Some(_) => StepState::Failed,
                 None => StepState::Done,
@@ -127,6 +128,12 @@ impl RunLog {
             step.error = error;
             step.ended = Some(now);
         }
+    }
+
+    fn running(&mut self, call: &str) -> Option<&mut Step> {
+        self.steps
+            .iter_mut()
+            .find(|step| step.call == call && step.state == StepState::Running)
     }
 
     /// The run ended: steps still running did not return.

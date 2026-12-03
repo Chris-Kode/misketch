@@ -1,7 +1,11 @@
 //! The editor's command set as MCP tools for an agent actor, with its cursor
-//! travelling to each change before it happens.
+//! travelling to each change before it happens, and trees of layers built
+//! where the person can watch.
 
 mod activity;
+mod build;
+mod drafts;
+mod partial;
 mod presence;
 mod schema;
 mod travel;
@@ -11,11 +15,17 @@ use std::thread;
 use std::time::Duration;
 
 use base64::Engine;
+use misketch_editor::commands::LayerCreate;
 use misketch_editor::{ActorId, CommandInfo, CommandKind, Editor, RunId};
 use serde_json::{Value, json};
 
+use crate::claude::ToolDraft;
+use crate::mcp_config::MISKETCH_SERVER;
 use crate::tools::{Tool, ToolHost, ToolOutput};
+use activity::describe_draft;
 pub use activity::{ToolSource, describe_step, describe_tool_call};
+use build::Build;
+use drafts::Drafts;
 pub use presence::RunEnd;
 use presence::{FILE_CLOSED, OutsideRuns, Presence, RUN_OVER};
 use travel::Target;
@@ -57,6 +67,9 @@ const FEATURED: &[&str] = &[
 /// A batch that names or creates more layers than this travels once to the
 /// whole group instead of to each command's target (DESIGN.md §9).
 const BATCH_TRAVEL_LIMIT: usize = 20;
+
+/// The command whose trees are built a layer at a time.
+const LAYER_CREATE: &str = "layer.create";
 
 const RUN_COMMANDS: &str = "run_commands";
 const DESCRIBE_COMMANDS: &str = "describe_commands";
@@ -135,7 +148,8 @@ impl EditorAccess for Arc<Mutex<Editor>> {
 pub struct EditorTools<A> {
     access: A,
     catalog: OnceLock<&'static [CommandInfo]>,
-    presence: Presence,
+    presence: Arc<Presence>,
+    drafts: Drafts,
 }
 
 impl<A: EditorAccess> EditorTools<A> {
@@ -155,8 +169,10 @@ impl<A: EditorAccess> EditorTools<A> {
     }
 
     fn with(access: A, outside_runs: OutsideRuns) -> Self {
+        let presence = Arc::new(Presence::start(access.clone(), outside_runs));
         Self {
-            presence: Presence::start(access.clone(), outside_runs),
+            drafts: Drafts::start(access.clone(), presence.clone()),
+            presence,
             access,
             catalog: OnceLock::new(),
         }
@@ -182,6 +198,7 @@ impl<A: EditorAccess> EditorTools<A> {
     /// the next [`EditorTools::begin_run`] or [`EditorTools::leave`]. A
     /// no-op when the actor is not in the file. Returns at once.
     pub fn end_run(&self, end: RunEnd) {
+        self.drafts.drop_all();
         self.presence.end_run(end);
     }
 
@@ -189,7 +206,40 @@ impl<A: EditorAccess> EditorTools<A> {
     /// question waiting for an answer is dismissed). A no-op when it is not
     /// in the file. Returns at once; dropping the tools does the same.
     pub fn leave(&self) {
+        self.drafts.drop_all();
         self.presence.leave();
+    }
+
+    /// Claude is still writing a tool call. For a `layer.create` call, the
+    /// cursor goes where its first frame will be once that is known, and the
+    /// frame and each complete child of it are built right away, for the
+    /// call to take over when it arrives. Returns the words for what the
+    /// thread is doing (`drafting 8 layers`), or `None` for other calls.
+    /// Returns at once.
+    pub fn draft(&self, draft: &ToolDraft) -> Option<String> {
+        let tool = draft
+            .name
+            .strip_prefix("mcp__")?
+            .strip_prefix(MISKETCH_SERVER)?
+            .strip_prefix("__")?;
+        if tool != tool_name(LAYER_CREATE) {
+            return None;
+        }
+        let written = partial::read(&draft.input);
+        let words = (written.layers > 0).then(|| describe_draft(written.layers))?;
+        // Calls before this one in the same message may still be running;
+        // building now would mix with them.
+        if draft.first {
+            self.drafts.written(draft.id.clone(), written);
+        }
+        Some(words)
+    }
+
+    /// The tool call `call` returned, or will never be made: whatever was
+    /// built while it was being written is removed, unless the call took it
+    /// over. Returns at once.
+    pub fn drop_draft(&self, call: &str) {
+        self.drafts.drop_call(call.to_owned());
     }
 
     /// The agent's actor while it is in the file: during a run, while its
@@ -223,6 +273,9 @@ impl<A: EditorAccess> EditorTools<A> {
         if let Some(target) = travel {
             self.travel_to(actor, target);
         }
+        if info.id == LAYER_CREATE {
+            return self.build(actor, arguments);
+        }
         if info.kind == CommandKind::Edit && !self.presence.note_edit() {
             return Err(RUN_OVER.to_owned());
         }
@@ -230,6 +283,53 @@ impl<A: EditorAccess> EditorTools<A> {
             .call(move |editor| editor.run_json(actor, info.id, arguments))
             .ok_or_else(|| FILE_CLOSED.to_owned())?
             .map_err(|error| error.to_string())
+    }
+
+    /// Runs `layer.create` where the person can watch it: the tree is checked
+    /// whole, then built a layer at a time, continuing what was built while
+    /// the call was being written.
+    fn build(&self, actor: ActorId, arguments: Value) -> Result<Value, String> {
+        let drafted = self.drafts.take();
+        let checked = LayerCreate::checked(arguments).map_err(|error| error.to_string());
+        let allowed = self.presence.note_edit();
+        let (arguments, drafted) = match checked {
+            Ok(arguments) if allowed => (arguments, drafted),
+            refused => {
+                if let Some(drafted) = drafted {
+                    drafted.cancel(&self.access);
+                }
+                return Err(refused.err().unwrap_or_else(|| RUN_OVER.to_owned()));
+            }
+        };
+        let plan = build::plan_tree(&arguments);
+        let (parent, index) = (&arguments["parent"], &arguments["index"]);
+        let mut build = match drafted {
+            Some(drafted) if drafted.begins(actor, parent, index, &plan) => drafted,
+            other => {
+                if let Some(other) = other {
+                    other.cancel(&self.access);
+                }
+                Build::new(actor, parent.clone(), index.clone())
+            }
+        };
+        while build.len() < plan.len() {
+            let step = if self.presence.note_edit() {
+                build.advance(&self.access, &plan)
+            } else {
+                Err(RUN_OVER.to_owned())
+            };
+            if let Err(message) = step {
+                let built = build.len();
+                let created = build.stop(&self.access);
+                return Err(match built {
+                    0 => message,
+                    _ => format!(
+                        "{message} The tree is not complete; these layers of it were created and stay: {created}"
+                    ),
+                });
+            }
+        }
+        Ok(build.finish(&self.access))
     }
 
     /// Where an edit by `actor` will land, if it is an edit and that can be

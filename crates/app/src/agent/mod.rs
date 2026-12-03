@@ -39,8 +39,8 @@ use gpui::{
     Subscription, Task, WeakEntity,
 };
 use misketch_agent::{
-    ClaudeCode, EditorTools, Event, McpServerStatus, Model, Thinking, ToolServer, describe_step,
-    describe_tool_call,
+    ClaudeCode, EditorTools, Event, McpServerStatus, Model, Thinking, ToolServer, ToolSource,
+    describe_step, describe_tool_call,
 };
 use misketch_editor::{ActorId, CommentId, Editor, RunId};
 use serde_json::json;
@@ -747,6 +747,24 @@ impl Agent {
             let editor = session.read(cx).editor();
             Observed {
                 call: match &event {
+                    Event::ToolDrafting(draft) => {
+                        let Some(thread) = self.find(id) else {
+                            return;
+                        };
+                        // Pieces arrive many times a second; only new words
+                        // are news.
+                        let words = thread.draft(draft).filter(|words| {
+                            thread.turn().is_some_and(|turn| turn.activity != *words)
+                        });
+                        let Some(words) = words else {
+                            return;
+                        };
+                        Some(Call {
+                            activity: words.clone(),
+                            source: ToolSource::Misketch,
+                            label: words,
+                        })
+                    }
                     Event::ToolStarted { name, input, .. } => {
                         let (source, label) = describe_step(editor, name, input);
                         Some(Call {
