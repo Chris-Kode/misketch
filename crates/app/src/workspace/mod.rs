@@ -16,6 +16,7 @@ mod find;
 mod history;
 mod host;
 mod inspector;
+mod layer_menu;
 mod layers;
 mod libraries;
 mod library_dialog;
@@ -219,9 +220,20 @@ impl Workspace {
         cx.subscribe_in(&threads, window, Self::on_threads_event)
             .detach();
         let canvas = cx.new(|cx| CanvasView::new(session.clone(), window, cx));
-        cx.subscribe(&canvas, |this, _, event: &CanvasEvent, cx| match event {
-            CanvasEvent::ToolFinished => this.select_tool(Tool::Move, cx),
-        })
+        cx.subscribe_in(
+            &canvas,
+            window,
+            |this, _, event: &CanvasEvent, window, cx| match *event {
+                CanvasEvent::ToolFinished => this.select_tool(Tool::Move, cx),
+                CanvasEvent::OpenThread(thread) => {
+                    if !this.panels_visible {
+                        this.toggle_panels(window, cx);
+                    }
+                    this.threads
+                        .update(cx, |threads, cx| threads.show(thread, window, cx));
+                }
+            },
+        )
         .detach();
         // The inspector styles the text selected while editing in place.
         let text_inspector = inspector.clone();
@@ -551,14 +563,26 @@ impl Workspace {
     }
 
     /// Asking Claude from the command bar: the request starts a new thread,
-    /// which the Threads region shows.
-    fn ask_agent(&mut self, request: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// or with `in_open_thread` goes to the thread open in the Threads
+    /// region; either way the region shows it.
+    fn ask_agent(
+        &mut self,
+        request: &str,
+        in_open_thread: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.panels_visible {
             self.toggle_panels(window, cx);
         }
         let request = crate::agent::Request::new(request);
+        let origin = crate::agent::Origin::CommandBar;
         self.threads.update(cx, |threads, cx| {
-            threads.start_thread(crate::agent::Origin::CommandBar, request, window, cx)
+            if in_open_thread {
+                threads.continue_open_thread(origin, request, window, cx)
+            } else {
+                threads.start_thread(origin, request, window, cx)
+            }
         });
     }
 
@@ -707,7 +731,14 @@ impl Workspace {
         let mut commands = self.all_commands(cx);
         commands.retain(|command| command.id != "command_bar.open");
         let restore = window.focused(cx);
-        let bar = cx.new(|cx| CommandBar::new(commands, window, cx));
+        let open_thread = self.threads.read(cx).open_thread(cx);
+        let bar = cx.new(|cx| {
+            let bar = CommandBar::new(commands, window, cx);
+            match open_thread {
+                Some(thread) => bar.continuing(thread.title),
+                None => bar,
+            }
+        });
         let subscription = cx.subscribe_in(&bar, window, move |this, _, event, window, cx| {
             this.command_bar = None;
             if let Some(focus) = restore.as_ref() {
@@ -715,7 +746,8 @@ impl Workspace {
             }
             match event {
                 CommandBarEvent::Run(command) => this.run(command, window, cx),
-                CommandBarEvent::Ask(request) => this.ask_agent(request, window, cx),
+                CommandBarEvent::Ask(request) => this.ask_agent(request, false, window, cx),
+                CommandBarEvent::Continue(request) => this.ask_agent(request, true, window, cx),
                 CommandBarEvent::Dismissed => {}
             }
             cx.notify();

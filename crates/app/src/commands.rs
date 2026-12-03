@@ -114,6 +114,14 @@ const SHELL: &[(&str, &str, &str, Option<&str>)] = &[
     ("thread.stop", "Stop thread", NO_ARGUMENTS, Some("cmd-.")),
     ("thread.rename", "Rename thread", NO_ARGUMENTS, None),
     ("thread.delete", "Delete thread…", NO_ARGUMENTS, None),
+    ("thread.retry", "Retry", NO_ARGUMENTS, None),
+    ("thread.dismiss", "Dismiss question", NO_ARGUMENTS, None),
+    (
+        "thread.cancel_queued",
+        "Cancel queued message",
+        NO_ARGUMENTS,
+        None,
+    ),
     (
         "thread.ask_about_selection",
         "Ask Claude about this",
@@ -178,7 +186,7 @@ const DOUBLE_ESCAPE: &str = "escape escape";
 const NEED_SELECTION: &[&str] = &["thread.ask_about_selection", "thread.quick_action"];
 
 /// Shell commands that start a run, disabled while Claude Code cannot run.
-const START_A_RUN: &[&str] = &["thread.quick_action"];
+const START_A_RUN: &[&str] = &["thread.quick_action", "thread.retry"];
 
 /// Registry commands that need a pointer or a target, not a menu entry.
 // prototype.play is listed as the shell's "Present", which opens a window.

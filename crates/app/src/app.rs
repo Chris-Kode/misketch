@@ -27,6 +27,7 @@ pub fn init(cx: &mut App) {
     drag::bind_keys(cx);
     popover::bind_keys(cx);
     dialog::bind_keys(cx);
+    crate::components::mention_list::bind_keys(cx);
     cx.bind_keys([
         KeyBinding::new("tab", FocusNext, None),
         KeyBinding::new("shift-tab", FocusPrevious, None),

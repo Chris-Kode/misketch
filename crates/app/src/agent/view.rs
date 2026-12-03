@@ -204,7 +204,6 @@ pub struct ImageView {
 
 /// An agent actor in the file and the thread it works for, for the top
 /// bar's avatars (`Follow Claude: <thread title>`).
-#[allow(dead_code, reason = "for the top bar's avatars, not built yet")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AgentActor {
     /// The actor.

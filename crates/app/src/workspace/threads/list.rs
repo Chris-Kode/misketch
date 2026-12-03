@@ -203,13 +203,12 @@ impl ThreadsPanel {
         };
         self.highlighted = Some(id);
         let panel = cx.weak_entity();
-        let agent = self.agent.downgrade();
         let menu = Menu::build(window, cx, move |menu| {
             let open = panel.clone();
             let menu = menu.item("Open", move |window, cx| {
                 let _ = open.update(cx, |this, cx| this.show(id, window, cx));
             });
-            let menu = thread_items(menu, &summary, &panel, &agent).separator();
+            let menu = thread_items(menu, &summary, &panel).separator();
             delete_item(menu, &summary, &panel)
         });
         self.open_menu(id, menu, position, window, cx);

@@ -223,6 +223,37 @@ impl TextInput {
         self.focus_handle.is_focused(window)
     }
 
+    /// Where the caret is, as a byte offset into [`TextInput::text`].
+    pub fn caret(&self) -> usize {
+        self.cursor_offset()
+    }
+
+    /// Replaces the bytes `range` of the text with `text`, puts the caret
+    /// after it and emits [`TextInputEvent::Changed`], as typing does (a
+    /// completion inserting a name). A range past the end is clamped.
+    pub fn replace(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) {
+        let end = range.end.min(self.content.len());
+        let start = range.start.min(end);
+        self.replace_range(start..end, &text.replace('\n', " "));
+        let caret = start + text.len();
+        self.selected_range = caret..caret;
+        self.selection_reversed = false;
+        self.marked_range = None;
+        cx.emit(TextInputEvent::Changed);
+        cx.notify();
+    }
+
+    /// The window position of the line's top at byte `offset`, and the
+    /// line's height, as last drawn (to anchor a list to a character).
+    /// `None` before the input is first drawn.
+    pub fn line_position(&self, offset: usize) -> Option<(Point<Pixels>, Pixels)> {
+        let layout = self.last_layout.as_ref()?;
+        let origin = self.last_text_origin?;
+        let bounds = self.last_bounds?;
+        let x = origin.x + layout.x_for_index(offset.min(self.content.len()));
+        Some((point(x, bounds.top()), bounds.size.height))
+    }
+
     fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected_range.is_empty() {
             self.select_to(previous_boundary(&self.content, self.cursor_offset()), cx);

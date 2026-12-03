@@ -232,9 +232,10 @@ impl ThreadsPanel {
             buttons.push(
                 Button::new("dismiss", "Dismiss")
                     .kind(ButtonKind::Quiet)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.agent
-                            .update(cx, |agent, cx| agent.dismiss_question(id, cx))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let dismiss =
+                            RunCommand::with_arguments("thread.dismiss", json!({ "thread": id.0 }));
+                        this.run_command(&dismiss, window, cx)
                     }))
                     .into_any_element(),
             );
@@ -243,8 +244,10 @@ impl ThreadsPanel {
             buttons.push(
                 Button::new("retry", "Retry")
                     .kind(ButtonKind::Quiet)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.agent.update(cx, |agent, cx| agent.retry(id, cx))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let retry =
+                            RunCommand::with_arguments("thread.retry", json!({ "thread": id.0 }));
+                        this.run_command(&retry, window, cx)
                     }))
                     .into_any_element(),
             );
@@ -253,9 +256,12 @@ impl ThreadsPanel {
             buttons.push(
                 Button::new("cancel-queued", "Cancel")
                     .kind(ButtonKind::Quiet)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.agent
-                            .update(cx, |agent, cx| agent.cancel_queued(id, index, cx))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let cancel = RunCommand::with_arguments(
+                            "thread.cancel_queued",
+                            json!({ "thread": id.0, "index": index }),
+                        );
+                        this.run_command(&cancel, window, cx)
                     }))
                     .into_any_element(),
             );

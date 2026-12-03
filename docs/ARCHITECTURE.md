@@ -51,7 +51,7 @@ A project is a folder the person chooses. Everything about the project lives in 
   fonts/               fonts that travel with the project
   exports/             default export destination
   .mcp.json            MCP servers for this project (Claude Code's own project format)
-  .misketch/           local state, not for version control: history, thread, agent sessions, view state
+  .misketch/           local state, not for version control: history, agent threads (agent/threads/<id>.json), view state
 ```
 
 Saving is automatic and atomic (write to a temp file, then rename). `core::Project` owns this format; no other crate reads or writes these files.
@@ -110,6 +110,10 @@ A frame at 120 Hz has 8.3 ms. The same card file on macOS runners at 2x (Apple M
 
 - The agent is the Claude Code CLI installed on the machine, run as a subprocess in the project folder with streaming JSON I/O. It uses the person's own Claude Code login and configuration.
 - misketch serves its command set as an MCP server (`misketch`), which the subprocess is pointed at. Tool calls arrive on a background thread and are marshalled to the thread that owns the `Editor`; each one runs as the agent actor through `Editor::run`, so it shows up on the canvas, in history and in the thread like anyone's work.
+- Work with Claude is organized in threads. A thread is one Claude Code conversation (resumed with `--resume`) with its own model and thinking level, passed as `--model` (the CLI aliases `fable`, `opus`, `sonnet`, `haiku`) and `--effort` (`low`, `medium`, `high`, `xhigh`, `max`). A new thread takes the choice made last (Opus and medium by default). Each thread's record (messages, model, session id, where it started) is one file under `.misketch/agent/threads/`.
+- Every working thread has its own Claude Code process, its own MCP tool server and its own agent actor, so several threads work side by side, each with its own cursor, selection and history runs. At most four threads of a project work at once; a fifth waits until one finishes. A process stays a while after its run and is resumed for the next message.
+- A comment that mentions `@Claude` starts or continues the thread that belongs to that comment; Claude answers in the comment, and while its last reply there is a question, a plain reply in the comment reaches it without a mention. The app's `Agent` entity owns the threads and answers questions about them (a comment's thread, what an agent actor is doing, which actors are working), so the panels, the canvas and the top bar read the same state.
+- Claude's role (editor, commenter or viewer) applies to every agent actor, now and later; the editor enforces it on each tool call.
 - Extra MCP servers (local stdio or remote HTTP) are configured in the project's `.mcp.json` or in the app's settings and passed through to Claude Code.
 - `misketch mcp [project]` serves the same MCP server over stdio so that an external client (Claude Code in a terminal, or any MCP client) can drive a running window or a project headlessly.
 

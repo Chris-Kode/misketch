@@ -155,6 +155,7 @@ pub struct ActorCursor {
     position: Point<Pixels>,
     status: Option<SharedString>,
     idle: bool,
+    opacity: f32,
 }
 
 impl ActorCursor {
@@ -165,7 +166,15 @@ impl ActorCursor {
             position,
             status: None,
             idle: false,
+            opacity: 1.,
         }
+    }
+
+    /// Draws cursor and tag at `opacity` (0 to 1), as an agent's do while
+    /// they fade in or out (DESIGN.md §9).
+    pub fn opacity(mut self, opacity: f32) -> Self {
+        self.opacity = opacity;
+        self
     }
 
     /// Adds a status to the tag.
@@ -189,7 +198,11 @@ impl RenderOnce for ActorCursor {
             .absolute()
             .left(self.position.x)
             .top(self.position.y)
-            .when(self.idle, |this| this.opacity(metrics::IDLE_CURSOR_OPACITY))
+            .opacity(if self.idle {
+                metrics::IDLE_CURSOR_OPACITY * self.opacity
+            } else {
+                self.opacity
+            })
             .child(
                 canvas(
                     |_, _, _| (),

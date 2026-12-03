@@ -1,7 +1,10 @@
-//! Comments on the canvas (DESIGN.md §7.4): a pin for each comment on your
-//! page, drawn as its author's avatar with the pin point at its bottom-left
-//! corner, and the popover of the open thread or of a new comment being
-//! written. Resolved comments show only when `view.resolved_comments` is on.
+//! Comments on the canvas (DESIGN.md §7.4, §8 *Comment popover*): a pin for
+//! each comment on your page, drawn as its author's avatar with the pin
+//! point at its bottom-left corner, and the popover of the open thread or of
+//! a new comment being written. While the thread an @Claude started there
+//! works, waits or needs an answer, the popover shows Claude's block: its
+//! status with Stop (Dismiss for a question) and Open thread. Resolved
+//! comments show only when `view.resolved_comments` is on.
 //!
 //! The canvas view owns the popover's input and runs the comment commands;
 //! this module places and draws.
@@ -17,11 +20,15 @@ use misketch_core::NodeId;
 use misketch_core::geometry::Point;
 use misketch_editor::{ActorKind, CommentAnchor, CommentId, Editor, Message};
 
+use serde_json::json;
+
 use super::presence::shown_actor;
 use super::viewport::Projection;
 use crate::actor::{Actor, Avatar};
-use crate::components::{Button, ButtonKind, TextInput};
-use crate::theme::{Theme, ThemeStyled, TypeStyle, metrics};
+use crate::agent::{ThreadId, ThreadStatus, ThreadSummary};
+use crate::components::{Button, ButtonKind, MentionList};
+use crate::keymap::RunCommand;
+use crate::theme::{PresenceColor, Theme, ThemeStyled, TypeStyle, metrics};
 
 /// What the comment popover shows.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -39,6 +46,9 @@ pub enum CommentTarget {
 
 /// Runs when a pin or a popover button is clicked.
 pub type CommentHandler = Rc<dyn Fn(CommentId, &mut Window, &mut App)>;
+
+/// Runs when *Open thread* is clicked, with the comment's thread.
+pub type ThreadHandler = Rc<dyn Fn(ThreadId, &mut Window, &mut App)>;
 
 /// Where comment `anchor` is on the page, if it is on `page`.
 pub fn anchor_point(editor: &Editor, anchor: &CommentAnchor, page: NodeId) -> Option<Point> {
@@ -90,10 +100,15 @@ pub fn pins(editor: &Editor, projection: &Projection, open: CommentHandler) -> V
 pub struct PopoverParts {
     /// What it shows.
     pub target: CommentTarget,
-    /// The field for a new comment or a reply.
-    pub input: Entity<TextInput>,
+    /// The field for a new comment or a reply, with its mention list.
+    pub field: Entity<MentionList>,
     /// Resolves or reopens the thread.
     pub on_resolve: CommentHandler,
+    /// The thread with Claude the comment started, if any; Claude's block
+    /// shows while it works, waits or needs an answer.
+    pub claude: Option<ThreadSummary>,
+    /// Shows that thread in the Threads region.
+    pub on_open_thread: ThreadHandler,
 }
 
 /// The popover of a thread or a draft, beside its pin.
@@ -124,6 +139,15 @@ pub fn popover(
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
+    let claude = parts
+        .claude
+        .filter(|thread| {
+            matches!(
+                thread.status,
+                ThreadStatus::Working(_) | ThreadStatus::Waiting | ThreadStatus::NeedsAnswer
+            )
+        })
+        .map(|thread| claude_block(thread, parts.on_open_thread.clone(), cx));
     let resolve = comment.map(|comment| {
         let id = comment.id();
         let on_resolve = parts.on_resolve.clone();
@@ -152,6 +176,7 @@ pub fn popover(
             .flex_col()
             .gap(metrics::SPACE_3)
             .children(messages)
+            .children(claude)
             .child(
                 div()
                     .h(metrics::CONTROL_HEIGHT)
@@ -164,11 +189,88 @@ pub fn popover(
                     .rounded(crate::theme::radius::R2)
                     .text_color(colors.text)
                     .type_style(TypeStyle::Ui)
-                    .child(parts.input),
+                    .child(parts.field),
             )
             .children(resolve.map(|resolve| div().flex().justify_end().child(resolve)))
             .into_any_element(),
     )
+}
+
+/// Claude's block: the agent's marker and the thread's status (the activity
+/// truncates first; `needs an answer` in `--text`), then quiet Stop (Dismiss
+/// for a question) and Open thread. The controls follow on the same line
+/// when they fit and wrap under the status when they do not.
+fn claude_block(thread: ThreadSummary, open: ThreadHandler, cx: &App) -> AnyElement {
+    let colors = Theme::of(cx).colors();
+    let id = thread.id;
+    let words = thread.status.words();
+    let (activity, rest) = match &thread.status {
+        ThreadStatus::Working(progress) => {
+            let rest = words
+                .strip_prefix(progress.activity.as_str())
+                .unwrap_or_default()
+                .to_owned();
+            (progress.activity.clone(), rest)
+        }
+        _ => (words, String::new()),
+    };
+    let needs_answer = thread.status == ThreadStatus::NeedsAnswer;
+    let status = div()
+        .flex()
+        .flex_auto()
+        .items_center()
+        .gap(metrics::SPACE_1)
+        .min_w_0()
+        .type_style(TypeStyle::Label)
+        .text_color(if needs_answer {
+            colors.text
+        } else {
+            colors.text_2
+        })
+        .child(
+            div()
+                .flex_none()
+                .size(metrics::AGENT_MARKER)
+                .bg(PresenceColor::Agent.fill()),
+        )
+        .child(
+            div()
+                .flex()
+                .min_w_0()
+                .child(div().min_w_0().truncate().child(activity))
+                .child(div().flex_none().whitespace_nowrap().child(rest)),
+        );
+    let (label, command) = if needs_answer {
+        ("Dismiss", "thread.dismiss")
+    } else {
+        ("Stop", "thread.stop")
+    };
+    let control = RunCommand::with_arguments(command, json!({ "thread": id.0 }));
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(metrics::SPACE_1)
+        .child(status)
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .gap(metrics::SPACE_1)
+                .child(
+                    Button::new("comment-thread-control", label)
+                        .kind(ButtonKind::Quiet)
+                        .on_click(move |_, window, cx| {
+                            window.dispatch_action(Box::new(control.clone()), cx)
+                        }),
+                )
+                .child(
+                    Button::new("comment-open-thread", "Open thread")
+                        .kind(ButtonKind::Quiet)
+                        .on_click(move |_, window, cx| open(id, window, cx)),
+                ),
+        )
+        .into_any_element()
 }
 
 /// One message: avatar, name and time, then the text (left-aligned rows,

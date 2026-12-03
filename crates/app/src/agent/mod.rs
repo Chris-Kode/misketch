@@ -17,10 +17,6 @@
 //! let summaries = agent.read(cx).threads(cx);
 //! ```
 
-// The thread list, the open thread's controls, comments and the top bar
-// that call much of this interface are being rebuilt on it; until they are,
-// parts of it have no caller in the app.
-
 mod context;
 mod mcp_command;
 mod mcp_settings;
@@ -395,27 +391,13 @@ impl Agent {
 
     /// The thread tied to `comment` (started by an @Claude there), with its
     /// status, for the comment popover.
-    #[allow(dead_code, reason = "for the comment popover, not built yet")]
     pub fn thread_for_comment(&self, comment: CommentId, cx: &App) -> Option<ThreadSummary> {
         let thread = self.comment_thread(comment)?;
         Some(self.summary(thread, cx))
     }
 
-    /// The thread `actor` works for, while it is in the file.
-    #[allow(
-        dead_code,
-        reason = "for the top bar's avatars and the canvas's agent tags, not built yet"
-    )]
-    pub fn thread_of_actor(&self, actor: ActorId) -> Option<ThreadId> {
-        self.threads
-            .iter()
-            .find(|thread| thread.actor() == Some(actor))
-            .map(Thread::id)
-    }
-
     /// What agent actor `actor` is doing while its run works, in the
     /// activity words of DESIGN.md §7.3, for its name tag.
-    #[allow(dead_code, reason = "for the canvas's agent tags, not built yet")]
     pub fn activity_of(&self, actor: ActorId) -> Option<String> {
         self.threads
             .iter()
@@ -426,7 +408,6 @@ impl Agent {
 
     /// The agent actors in the file, in the order their runs started, each
     /// with its thread.
-    #[allow(dead_code, reason = "for the top bar's avatars, not built yet")]
     pub fn agent_actors(&self) -> Vec<AgentActor> {
         let mut actors: Vec<(u64, AgentActor)> = self
             .threads

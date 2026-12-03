@@ -1,6 +1,8 @@
 //! Dialog (DESIGN.md §5.3, §8): modal level, 400px wide, 16px padding, a
 //! `--type-title` title, actions right-aligned with the primary action last.
-//! Focus stays inside the dialog; Esc or a click on the scrim cancels.
+//! Focus stays inside the dialog; Enter presses the focused action (the
+//! primary one when focus is on the dialog itself), Esc or a click on the
+//! scrim cancels.
 
 use std::rc::Rc;
 
@@ -15,16 +17,25 @@ use super::{
 };
 use crate::theme::{Theme, ThemeStyled, TypeStyle, metrics, motion};
 
-actions!(dialog, [FocusNextControl, FocusPreviousControl, Cancel]);
+actions!(
+    dialog,
+    [FocusNextControl, FocusPreviousControl, PressFocused, Cancel]
+);
 
 const KEY_CONTEXT: &str = "Dialog";
 
-/// Binds the dialog's focus-trap and cancel keys. Call once at startup.
+/// Binds the dialog's focus-trap, confirm and cancel keys. Call once at
+/// startup.
 pub fn bind_keys(cx: &mut App) {
     let context = Some(KEY_CONTEXT);
     cx.bind_keys([
         KeyBinding::new("tab", FocusNextControl, context),
         KeyBinding::new("shift-tab", FocusPreviousControl, context),
+        // Without its own binding, Enter would reach the window's shortcuts
+        // (`selection.children` is bound to it) before a focused button
+        // could take it as a click. A field inside the dialog binds Enter
+        // closer to the focus, so it still submits the field.
+        KeyBinding::new("enter", PressFocused, context),
         KeyBinding::new("escape", Cancel, context),
     ]);
 }
@@ -135,6 +146,22 @@ impl Dialog {
         self.cycle_focus(-1, window, cx);
     }
 
+    /// Presses the focused action, or the primary (last) one when no
+    /// action has focus.
+    fn press_focused(&mut self, _: &PressFocused, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(action) = self
+            .actions
+            .iter()
+            .find(|action| action.focus.is_focused(window))
+            .or(self.actions.last())
+        else {
+            return;
+        };
+        let handler = action.handler.clone();
+        cx.emit(DismissEvent);
+        handler(window, cx);
+    }
+
     fn cancel(&mut self, _: &Cancel, _: &mut Window, cx: &mut Context<Self>) {
         cx.emit(DismissEvent);
     }
@@ -196,6 +223,7 @@ impl Render for Dialog {
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::focus_next))
             .on_action(cx.listener(Self::focus_previous))
+            .on_action(cx.listener(Self::press_focused))
             .on_action(cx.listener(Self::cancel))
             .absolute()
             .inset_0()

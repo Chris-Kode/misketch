@@ -295,7 +295,7 @@ Hover `--surface-hover`, and the time gives way to a quiet *More* icon button wi
 
 **Open thread.** Messages as in section 7.4, 16px apart, 12px side padding, kept scrolled to the newest while a reply streams. Each message: the 20px avatar, 8px, then a header line (name in `--type-ui-strong`; time in mono `--type-label` `--text-2`; for a message that came from a comment, `· in a comment` as an `--accent` link that jumps to the pin) and the text in `--type-body` `--text`; a problem is `--danger` text after a 16px warning icon. Under the text, 4px apart, whichever apply:
 
-- *Activity line* of the working reply: `<activity> · N changes · Ns`, mono `--type-label` `--text-2`, truncated as in the thread row, then quiet *Follow* and *Stop*. A waiting thread shows instead the waiting sentence (section 10) in `--type-body` `--text-2`, then *Stop*.
+- *Activity line* of the working reply: `<activity> · N changes · Ns`, mono `--type-label` `--text-2`, truncated as in the thread row; under it, on a row of their own, quiet *Follow* and *Stop*. A waiting thread shows instead the waiting sentence (section 10) in `--type-body` `--text-2`, with *Stop* on a row under it.
 - *Changes line* of a finished run: `N changes · view in history`, `· reverted` after a revert, then quiet *Revert run*.
 - On a reply that asks a question: quiet *Dismiss*. Answering is sending a message.
 - On the latest reply, when its run stopped or failed: quiet *Retry*, which sends the same request again in this thread with the thread's current model and thinking.
@@ -316,16 +316,19 @@ In an open thread they set that thread's choice, used from its next message on; 
 
 **Reference image.** A 48px square thumbnail, the image cropped to fill, 1px `--rule` border, `--radius-2`; thumbnails sit in one row 4px apart, at most 4 per message. Images enter by dropping image files (PNG, JPEG, GIF, WebP) anywhere on the Threads region or by pasting into the composer. While such files are dragged over the region, the composer box takes a 1px `--accent` border and an `--accent-wash` fill and, when empty, the placeholder `Drop to add an image`; with 4 images attached, or for files that are not images, it shows no drop state and a drop reports the problem in a toast. On hover or focus a thumbnail shows its remove control: the 16px close icon in `--text` on a 16px `--surface-raised` square with a 1px `--rule-strong` border and `--radius-1`, 2px inside the top-right corner, with a 24px hit target (tooltip `Remove image`). The tooltip of the thumbnail itself is its file name and size (`moodboard.png · 1200 × 800px`). On a sent message thumbnails have no remove control.
 
-**Thread commands.** Every thread action is a command (section 2); the panel's controls run the same commands with the thread as an argument.
+**Thread commands.** Every thread action is a command (section 2); the panel's controls, the comment popover and the thread menus run the same commands with the thread as a `thread` argument.
 
 | Command | Label | Shortcut | Does |
 |---|---|---|---|
 | `thread.new` | New thread | `⌥⌘N` | Shows an empty open thread and focuses the composer; the thread is kept once its first message is sent |
 | `thread.next` | Show next thread | `⇧⌘J` | Opens the thread after the open one in list order (from the list: the first), wrapping |
 | `thread.list` | Show threads | | Shows the list |
-| `thread.stop` | Stop thread | `⌘.` | Stops the open thread's run, or cancels its waiting request |
-| `thread.rename` | Rename thread | | Renames the open thread in place, or at once with a `name` argument |
-| `thread.delete` | Delete thread… | | Opens the delete dialog for the open thread |
+| `thread.stop` | Stop thread | `⌘.` | Stops the open thread's run, or cancels its waiting request; with the list shown, the selected row's |
+| `thread.rename` | Rename thread | | Renames the open thread (with the list shown, the selected row) in place, or at once with a `name` argument |
+| `thread.delete` | Delete thread… | | Opens the delete dialog for the open thread, or with the list shown for the selected row |
+| `thread.retry` | Retry | | Sends the open thread's stopped or failed request again, with the thread's current model and thinking (*Retry*) |
+| `thread.dismiss` | Dismiss question | | Ends the open thread's wait for an answer without answering (*Dismiss*) |
+| `thread.cancel_queued` | Cancel queued message | | Removes one of the open thread's queued messages unsent: the one at `index` (from 0, in sending order), else the last queued (*Cancel*) |
 | `thread.ask_about_selection` | Ask Claude about this | `⌘J` | Shows a new open thread with the selection chip and focuses the composer |
 | `thread.quick_action` | Ask Claude to rename layers · Ask Claude to tidy the layout · Ask Claude to make it responsive | | Three entries, with `{"action": "rename_layers" \| "tidy_layout" \| "make_responsive"}`: sends that request (section 10) about the selection in a new thread at once and shows it |
 | `agent.stop` | Stop all threads | `⎋ ⎋` | Stops every thread you started, in every window |

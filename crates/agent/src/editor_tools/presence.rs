@@ -355,7 +355,10 @@ impl<A: EditorAccess> Worker<A> {
         self.run = None;
         self.needs_answer = false;
         self.leave_at = None;
-        if let Some(actor) = lock(&self.actor).take() {
+        // Released before calling into the editor: the editor's thread
+        // reads the actor too, and would wait on this lock forever.
+        let actor = lock(&self.actor).take();
+        if let Some(actor) = actor {
             self.access.call(move |editor| editor.leave(actor));
         }
     }

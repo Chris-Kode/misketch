@@ -198,10 +198,12 @@ impl ThreadsPanel {
     }
 
     /// Runs a `thread.*` command (DESIGN.md §8, *Thread commands*).
-    /// `thread.stop`, `thread.rename` and `thread.delete` act on the thread
-    /// in a `thread` argument, else the open thread, else the list's
-    /// selected row; `thread.rename` renames at once with a `name` argument,
-    /// otherwise in place. Other ids are ignored.
+    /// `thread.stop`, `thread.rename`, `thread.delete`, `thread.retry`,
+    /// `thread.dismiss` and `thread.cancel_queued` act on the thread in a
+    /// `thread` argument, else the open thread, else the list's selected
+    /// row; `thread.rename` renames at once with a `name` argument,
+    /// otherwise in place; `thread.cancel_queued` removes the queued message
+    /// at its `index` argument, else the last one. Other ids are ignored.
     pub fn run_command(
         &mut self,
         command: &RunCommand,
@@ -231,6 +233,34 @@ impl ThreadsPanel {
                     self.confirm_delete(id, cx);
                 }
             }
+            "thread.retry" => {
+                if let Some(id) = target {
+                    self.agent.update(cx, |agent, cx| agent.retry(id, cx));
+                }
+            }
+            "thread.dismiss" => {
+                if let Some(id) = target {
+                    self.agent
+                        .update(cx, |agent, cx| agent.dismiss_question(id, cx));
+                }
+            }
+            "thread.cancel_queued" => {
+                let Some(id) = target else {
+                    return;
+                };
+                let index = arguments
+                    .get("index")
+                    .and_then(Value::as_u64)
+                    .map(|index| index as usize)
+                    .or_else(|| {
+                        let queued = self.agent.read(cx).thread(id, cx)?.queued.len();
+                        queued.checked_sub(1)
+                    });
+                if let Some(index) = index {
+                    self.agent
+                        .update(cx, |agent, cx| agent.cancel_queued(id, index, cx));
+                }
+            }
             "thread.ask_about_selection" => {
                 self.show_draft(window, cx);
                 self.composer
@@ -243,7 +273,9 @@ impl ThreadsPanel {
                     .and_then(QuickAction::named);
                 if let Some(action) = action {
                     let request = Request::new(action.request()).with_selection(self.selection(cx));
-                    self.start_thread(Origin::ThreadPanel, request, window, cx);
+                    // A quick action is a command, run from a menu or the
+                    // command bar, never typed into the composer.
+                    self.start_thread(Origin::CommandBar, request, window, cx);
                 }
             }
             _ => {}
@@ -271,7 +303,6 @@ impl ThreadsPanel {
     /// Sends `request` in the open thread (queued there while it works) and
     /// keeps it in view. With the list or an empty new thread shown there is
     /// no open thread, so it starts a new one from `origin`.
-    #[allow(dead_code, reason = "the command bar's continue row (⌘↩) calls it")]
     pub fn continue_open_thread(
         &mut self,
         origin: Origin,
@@ -291,7 +322,6 @@ impl ThreadsPanel {
 
     /// The open thread, for the command bar's `in <thread title>`; `None`
     /// while the list or an empty new thread is shown.
-    #[allow(dead_code, reason = "the command bar's continue row (⌘↩) reads it")]
     pub fn open_thread(&self, cx: &App) -> Option<ThreadSummary> {
         let id = self.open_id()?;
         self.agent.read(cx).summary_of(id, cx)
@@ -629,10 +659,9 @@ impl ThreadsPanel {
             return;
         };
         let panel = cx.weak_entity();
-        let agent = self.agent.downgrade();
         let menu = Menu::build(window, cx, move |menu| {
             let settings = panel.clone();
-            let menu = thread_items(menu, &summary, &panel, &agent)
+            let menu = thread_items(menu, &summary, &panel)
                 .separator()
                 .item("MCP servers…", move |_, cx| {
                     let _ = settings.update(cx, |_, cx| cx.emit(ThreadsEvent::OpenMcpSettings));
@@ -731,18 +760,11 @@ impl Render for ThreadsPanel {
 }
 
 /// The items every thread menu offers: Rename, Show comment (for a thread
-/// started in a comment) and Stop (while it works or waits).
-fn thread_items(
-    menu: Menu,
-    summary: &ThreadSummary,
-    panel: &WeakEntity<ThreadsPanel>,
-    agent: &WeakEntity<Agent>,
-) -> Menu {
+/// started in a comment) and Stop (while it works or waits), each running
+/// its command for the thread.
+fn thread_items(menu: Menu, summary: &ThreadSummary, panel: &WeakEntity<ThreadsPanel>) -> Menu {
     let id = summary.id;
-    let rename = panel.clone();
-    let mut menu = menu.item("Rename", move |window, cx| {
-        let _ = rename.update(cx, |this, cx| this.start_rename(id, window, cx));
-    });
+    let mut menu = menu.item("Rename", run_for(panel, "thread.rename", id));
     if let Origin::Comment { comment } = summary.origin {
         let show = panel.clone();
         menu = menu.item("Show comment", move |_, cx| {
@@ -753,20 +775,31 @@ fn thread_items(
         summary.status,
         ThreadStatus::Working(_) | ThreadStatus::Waiting
     ) {
-        let agent = agent.clone();
-        menu = menu.item("Stop", move |_, cx| {
-            let _ = agent.update(cx, |agent, cx| agent.stop(id, cx));
-        });
+        menu = menu
+            .item("Stop", run_for(panel, "thread.stop", id))
+            .shortcut("cmd-.");
     }
     menu
 }
 
 /// Ends a thread menu with *Delete thread…*, disabled while it works.
 fn delete_item(menu: Menu, summary: &ThreadSummary, panel: &WeakEntity<ThreadsPanel>) -> Menu {
-    let id = summary.id;
-    let panel = panel.clone();
-    menu.item("Delete thread…", move |_, cx| {
-        let _ = panel.update(cx, |this, cx| this.confirm_delete(id, cx));
-    })
+    menu.item(
+        "Delete thread…",
+        run_for(panel, "thread.delete", summary.id),
+    )
     .disabled(summary.status.is_working())
+}
+
+/// A menu handler that runs the thread command `command` for thread `id`.
+fn run_for(
+    panel: &WeakEntity<ThreadsPanel>,
+    command: &'static str,
+    id: ThreadId,
+) -> impl Fn(&mut Window, &mut App) + 'static {
+    let panel = panel.clone();
+    move |window, cx| {
+        let command = RunCommand::with_arguments(command, serde_json::json!({ "thread": id.0 }));
+        let _ = panel.update(cx, |this, cx| this.run_command(&command, window, cx));
+    }
 }
