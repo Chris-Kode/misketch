@@ -20,7 +20,7 @@ use super::{
 };
 use crate::{
     agent::{self, Agent, Author, MessageView, QueuedId, ThreadId, ThreadView},
-    components::{Button, ButtonKind, RichText, Span, tooltip::Tooltip},
+    components::{Button, ButtonKind, ReplyText, RichText, Span, tooltip::Tooltip},
     icons::Icon,
     keymap::RunCommand,
     session::Session,
@@ -91,7 +91,15 @@ impl Transcript {
             Author::Claude if !message.text.is_empty() => {
                 parts.push(
                     timed("reply", message.time)
-                        .child(message_text(message, colors.text, cx))
+                        .child(if message.problem {
+                            message_text(message, colors.text, cx).into_any_element()
+                        } else {
+                            div()
+                                .type_style(TypeStyle::Body)
+                                .text_color(colors.text)
+                                .child(ReplyText::new("text", message.text.clone()))
+                                .into_any_element()
+                        })
                         .into_any_element(),
                 );
             }

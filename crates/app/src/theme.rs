@@ -181,6 +181,8 @@ pub enum TypeStyle {
     Tag,
     /// A mono value set in field text size: mono 12/16 (numbers inside fields).
     Value,
+    /// Inline code in a reply of Claude's: mono 13/20.
+    Code,
 }
 
 /// The resolved font settings of one [`TypeStyle`].
@@ -209,6 +211,7 @@ impl TypeStyle {
             Self::Label => (true, 11., 16., FontWeight::NORMAL),
             Self::Tag => (true, 11., 14., FontWeight::NORMAL),
             Self::Value => (true, 12., 16., FontWeight::NORMAL),
+            Self::Code => (true, 13., 20., FontWeight::NORMAL),
         };
         Font {
             family: if mono { FONT_MONO } else { FONT_UI }.into(),
