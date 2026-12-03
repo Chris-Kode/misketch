@@ -1,0 +1,119 @@
+# Builds and publishes a release for macOS on Apple silicon when a tag v<version> is
+# pushed.
+#
+# Dry runs build and package, and upload the packages as a workflow artifact without
+# publishing anything: run it by hand (Actions > Release > Run workflow), or push a
+# commit to any branch whose message contains "[package]".
+#
+# Packaging lives in scripts/package.sh so a local build produces the same files.
+# Asset names are the contract with crates/update; see docs/RELEASING.md.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+    branches: ["**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  build:
+    name: Build for macOS (Apple silicon)
+    # Branch pushes build only when asked to; see the top of this file.
+    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[package]')
+    runs-on: macos-15
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    env:
+      MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+      MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+      MACOS_NOTARY_APPLE_ID: ${{ secrets.MACOS_NOTARY_APPLE_ID }}
+      MACOS_NOTARY_TEAM_ID: ${{ secrets.MACOS_NOTARY_TEAM_ID }}
+      MACOS_NOTARY_PASSWORD: ${{ secrets.MACOS_NOTARY_PASSWORD }}
+      # Without a certificate there is nothing to sign with.
+      MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_CERTIFICATE != '' && secrets.MACOS_SIGNING_IDENTITY || '' }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - id: version
+        name: Compare the tag with the workspace version
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          version="$(scripts/version.sh)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [[ "$REF_TYPE" == "tag" && "$REF_NAME" != "v$version" ]]; then
+            echo "::error::Tag $REF_NAME does not match the workspace version $version. Set version = \"${REF_NAME#v}\" in Cargo.toml, or tag v$version."
+            exit 1
+          fi
+          echo "Building misketch $version"
+      - name: Install the toolchain and target
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      # Skipped unless the signing secrets exist; the app is then signed ad hoc.
+      - name: Import the signing certificate
+        if: env.MACOS_SIGNING_IDENTITY != ''
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          keychain_password="$(openssl rand -base64 24)"
+          echo "$MACOS_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$RUNNER_TEMP/certificate.p12" -P "$MACOS_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
+          security set-key-partition-list -S apple-tool:,apple: -k "$keychain_password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
+          rm "$RUNNER_TEMP/certificate.p12"
+      - name: Build and package
+        run: scripts/package.sh
+      - uses: actions/upload-artifact@v6
+        with:
+          name: misketch-${{ steps.version.outputs.version }}-macos-arm64
+          path: |
+            dist/misketch-*
+            dist/SHA256SUMS
+          if-no-files-found: error
+
+  publish:
+    name: Publish the release
+    needs: build
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v6
+        with:
+          name: misketch-${{ needs.build.outputs.version }}-macos-arm64
+          path: dist
+      - name: Verify the checksums
+        working-directory: dist
+        run: sha256sum --check SHA256SUMS
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          prerelease=()
+          if [[ "$VERSION" == *-* ]]; then prerelease=(--prerelease); fi
+          gh release create "$TAG" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "misketch $VERSION" \
+            --generate-notes \
+            --verify-tag \
+            "${prerelease[@]}"

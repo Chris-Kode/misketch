@@ -1,0 +1,23 @@
+[package]
+name = "misketch-core"
+description = "The misketch document model: nodes, geometry, text, layout and project files."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+blake3 = "1"
+cosmic-text = "0.19"
+imbl.workspace = true
+kurbo.workspace = true
+linesweeper = "0.5"
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+swash = "0.2"
+thiserror.workspace = true
+unicode-properties = { version = "0.1", default-features = false, features = ["emoji"] }
+unicode-segmentation = "1"
+
+[lints]
+workspace = true

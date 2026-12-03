@@ -1,0 +1,53 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+repository = "https://github.com/Chris-Kode/misketch"
+
+[workspace.dependencies]
+misketch-core = { path = "crates/core" }
+misketch-import = { path = "crates/import" }
+misketch-render = { path = "crates/render" }
+misketch-editor = { path = "crates/editor" }
+misketch-agent = { path = "crates/agent" }
+misketch-update = { path = "crates/update" }
+
+# GPUI: the maintained crates.io snapshot of Zed's gpui. Pinned exactly; bump
+# both lines together and re-run the app before committing a new pin.
+gpui = { package = "gpui-pre", version = "=0.3.14" }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["font-kit", "wayland", "x11"] }
+
+anyhow = "1"
+imbl = "7"
+kurbo = { version = "0.13", features = ["serde"] }
+schemars = "1"
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = "1"
+thiserror = "2"
+
+[workspace.lints.rust]
+missing_docs = "warn"
+unsafe_code = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+# Our own crates stay quick to rebuild; dependencies (rasterizer, text shaping,
+# GPUI) are optimized so the debug app is usable.
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
