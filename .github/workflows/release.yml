@@ -1,25 +1,31 @@
-# Builds and publishes a release for macOS on Apple silicon when a tag v<version> is
-# pushed.
+# Releases misketch for macOS on Apple silicon. It runs only when a person starts it
+# (Actions > Release > Run workflow), only from main, and they choose which part of
+# the version to raise: patch, minor or major.
 #
-# Dry runs build and package, and upload the packages as a workflow artifact without
-# publishing anything: run it by hand (Actions > Release > Run workflow), or push a
-# commit to any branch whose message contains "[package]".
+# 1. Version: raises the [workspace.package] version in Cargo.toml (and Cargo.lock),
+#    commits "Release v<version>" to main, tags it v<version> and pushes both.
+# 2. Build: builds and packages that tag on a macOS (Apple silicon) runner.
+# 3. Publish: creates the GitHub release with the packages and their checksums.
 #
 # Packaging lives in scripts/package.sh so a local build produces the same files.
 # Asset names are the contract with crates/update; see docs/RELEASING.md.
 name: Release
 
 on:
-  push:
-    tags: ["v*"]
-    branches: ["**"]
   workflow_dispatch:
+    inputs:
+      bump:
+        description: Part of the version to raise
+        required: true
+        type: choice
+        options: [patch, minor, major]
+        default: patch
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release
   cancel-in-progress: false
 
 env:
@@ -27,13 +33,59 @@ env:
   CARGO_INCREMENTAL: "0"
 
 jobs:
+  version:
+    name: Raise the version and tag it
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.raise.outputs.version }}
+    steps:
+      - name: Refuse anything but main
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::Releases are made from main only, not from $GITHUB_REF_NAME. Run the workflow with main selected."
+          exit 1
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+      - id: raise
+        name: Raise the version
+        env:
+          BUMP: ${{ inputs.bump }}
+        run: |
+          current="$(scripts/version.sh)"
+          IFS=. read -r major minor patch <<< "${current%%-*}"
+          case "$BUMP" in
+            major) major=$((major + 1)); minor=0; patch=0 ;;
+            minor) minor=$((minor + 1)); patch=0 ;;
+            patch) patch=$((patch + 1)) ;;
+          esac
+          version="$major.$minor.$patch"
+          if git ls-remote --exit-code --tags origin "refs/tags/v$version" > /dev/null; then
+            echo "::error::Tag v$version already exists."
+            exit 1
+          fi
+          sed -i "/^\[workspace\.package\]/,/^\[/s/^version *= *\"[^\"]*\"/version = \"$version\"/" Cargo.toml
+          test "$(scripts/version.sh)" = "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Raising $current to $version ($BUMP)"
+      - name: Update Cargo.lock
+        run: cargo update --workspace
+      - name: Commit, tag and push
+        env:
+          VERSION: ${{ steps.raise.outputs.version }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "Release v$VERSION"
+          git tag "v$VERSION"
+          git push --atomic origin main "v$VERSION"
+
   build:
     name: Build for macOS (Apple silicon)
-    # Branch pushes build only when asked to; see the top of this file.
-    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[package]')
+    needs: version
     runs-on: macos-15
-    outputs:
-      version: ${{ steps.version.outputs.version }}
     env:
       MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
       MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
@@ -45,20 +97,8 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          ref: v${{ needs.version.outputs.version }}
           persist-credentials: false
-      - id: version
-        name: Compare the tag with the workspace version
-        env:
-          REF_TYPE: ${{ github.ref_type }}
-          REF_NAME: ${{ github.ref_name }}
-        run: |
-          version="$(scripts/version.sh)"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          if [[ "$REF_TYPE" == "tag" && "$REF_NAME" != "v$version" ]]; then
-            echo "::error::Tag $REF_NAME does not match the workspace version $version. Set version = \"${REF_NAME#v}\" in Cargo.toml, or tag v$version."
-            exit 1
-          fi
-          echo "Building misketch $version"
       - name: Install the toolchain and target
         run: |
           rustup show active-toolchain || rustup toolchain install
@@ -82,7 +122,7 @@ jobs:
         run: scripts/package.sh
       - uses: actions/upload-artifact@v6
         with:
-          name: misketch-${{ steps.version.outputs.version }}-macos-arm64
+          name: misketch-${{ needs.version.outputs.version }}-macos-arm64
           path: |
             dist/misketch-*
             dist/SHA256SUMS
@@ -90,15 +130,14 @@ jobs:
 
   publish:
     name: Publish the release
-    needs: build
-    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [version, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v6
         with:
-          name: misketch-${{ needs.build.outputs.version }}-macos-arm64
+          name: misketch-${{ needs.version.outputs.version }}-macos-arm64
           path: dist
       - name: Verify the checksums
         working-directory: dist
@@ -106,14 +145,10 @@ jobs:
       - name: Create the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
-          VERSION: ${{ needs.build.outputs.version }}
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
-          prerelease=()
-          if [[ "$VERSION" == *-* ]]; then prerelease=(--prerelease); fi
-          gh release create "$TAG" dist/* \
+          gh release create "v$VERSION" dist/* \
             --repo "$GITHUB_REPOSITORY" \
             --title "misketch $VERSION" \
             --generate-notes \
-            --verify-tag \
-            "${prerelease[@]}"
+            --verify-tag

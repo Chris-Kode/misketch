@@ -4,17 +4,14 @@ misketch is released for **macOS on Apple silicon** only. This is how a release 
 
 ## Cut a release
 
-1. Set the new version in the root `Cargo.toml`, under `[workspace.package]` (`version = "0.3.0"`). Every crate inherits it. Use a pre-release suffix (`0.3.0-beta.1`) for a pre-release.
-2. Run `cargo check --workspace` so `Cargo.lock` picks up the new version, and commit both files.
-3. Tag the commit and push the tag:
-   ```sh
-   git tag v0.3.0
-   git push origin v0.3.0
-   ```
-4. The **Release** workflow (`.github/workflows/release.yml`) runs. It fails early if the tag is not `v` followed by the workspace version. Otherwise it builds and packages on a macOS (Apple silicon) runner and publishes a GitHub release titled `misketch 0.3.0`, with notes generated from the merged pull requests. A version with a `-` suffix is published as a pre-release.
-5. Edit the release notes on GitHub if needed. The app shows them as written (Markdown).
+Releases are made by hand, from `main` only.
 
-**Dry run.** In GitHub, open Actions › Release › Run workflow, or push a commit to any branch whose message contains `[package]`. Either way it builds and packages, and uploads the packages as a workflow artifact you can download from the run's page. It does not publish anything.
+1. In GitHub, open Actions › Release › Run workflow, keep `main` selected, and choose which part of the version to raise: `patch` (0.1.0 → 0.1.1), `minor` (0.1.0 → 0.2.0) or `major` (0.1.0 → 1.0.0).
+2. The **Release** workflow (`.github/workflows/release.yml`) refuses any branch but `main`. It raises the version in the root `Cargo.toml` (under `[workspace.package]`, which every crate inherits) and in `Cargo.lock`, commits `Release v<version>` to `main`, tags it `v<version>` and pushes both. It stops if that tag already exists.
+3. It then builds and packages the tag on a macOS (Apple silicon) runner and publishes a GitHub release titled `misketch <version>`, with notes generated from the merged pull requests.
+4. Edit the release notes on GitHub if needed. The app shows them as written (Markdown).
+
+Nothing else runs on GitHub: there is no workflow on pushes or pull requests. Check changes locally with `cargo fmt --all`, `cargo clippy --workspace --all-targets` and `cargo check --workspace` before merging.
 
 **Locally.** On a Mac, `scripts/package.sh` builds and packages into `dist/`. The workflow runs the same script, so a local package is identical to the released one apart from signing.
 
@@ -128,18 +125,7 @@ With them, `scripts/package.sh` signs the bundle with the hardened runtime, nota
 
 The bundle identifier is `io.github.chris-kode.misketch` (in `packaging/macos/Info.plist`), confirmed by the owner. macOS ties permissions and settings to it, so it should not change after the first public release.
 
-The owner's decisions so far: releases stay unsigned until a Developer ID is added through the secrets above, and the repository has no license yet; one has to be chosen before it goes public.
-
-## Continuous integration
-
-`.github/workflows/ci.yml` runs on every push and pull request:
-
-- **macOS (Apple silicon)**: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo check --workspace`.
-- **Linux**: `cargo clippy` and `cargo check` the same way, so the workspace keeps building where development sessions run.
-
-There is no test step: the project has no tests (AGENTS.md).
-
-`.github/workflows/mac-run.yml` is not part of CI. macOS runners bill at ten times the Linux rate; a Mac run takes about five minutes, so the account's Actions spending limit is worth watching (it stopped runs for some hours on 2 December 2026). Run by hand or with `[mac-run]` in a commit message, it starts the package of the latest Release dry run on a macOS runner, drives it and uploads screenshots and frame costs for a person to read. It asserts nothing. It covers launch, the agent's tools, pointer, wheel and key input at 2x, the top bar and window tabs, the save panel, a self-update from a local release server and the first open of a quarantined copy.
+The owner's decisions so far: releases stay unsigned until a Developer ID is added through the secrets above, and the repository has no license yet.
 
 ## For maintainers: exercising the updater locally
 

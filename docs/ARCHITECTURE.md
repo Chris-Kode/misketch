@@ -104,7 +104,7 @@ A second file, 300 cards with shadows, gradients, text and auto layout (2,400 la
 
 The input work of a large drag (moving the layers, recording the step, updating the scene the tiles are drawn from) is the costliest thing left on the UI thread. The scene is updated without holding the lock the tile threads hand their tiles in under.
 
-A frame at 120 Hz has 8.3 ms. The same card file on macOS runners at 2x (the Mac run workflow; Apple M1 with 3 cores for the latest runs) costs on average: pan 0.35–0.45 ms, zoom 0.8–1.8 ms, dragging 96 cards 1.0–1.1 ms paint and 0.4–1.1 ms input. Worst frames there are mostly 1–5 ms; in two runs of the last build two frames went over 8.3 ms (about 12 ms, handing new tiles to the GPU after a jump in zoom) and the costliest update of the 96-card drag took 9 ms.
+A frame at 120 Hz has 8.3 ms. The same card file on macOS runners at 2x (Apple M1 with 3 cores) costs on average: pan 0.35–0.45 ms, zoom 0.8–1.8 ms, dragging 96 cards 1.0–1.1 ms paint and 0.4–1.1 ms input. Worst frames there are mostly 1–5 ms; in two runs of the last build two frames went over 8.3 ms (about 12 ms, handing new tiles to the GPU after a jump in zoom) and the costliest update of the 96-card drag took 9 ms.
 
 ## The agent (`agent`)
 
@@ -123,9 +123,7 @@ A frame at 120 Hz has 8.3 ms. The same card file on macOS runners at 2x (the Mac
 
 **macOS is the only release target.** Linux builds are kept working because development and headless verification happen there, but nothing is packaged or published for Linux or Windows.
 
-- `.github/workflows/ci.yml` checks formatting, `cargo check` and `cargo clippy` on every push, on macOS and Linux.
-- `.github/workflows/release.yml` builds the macOS app (Apple Silicon and Intel) on a `v*` tag and publishes a GitHub release with a `.dmg`, an archive of the `.app` for the updater, and checksums.
-- Neither workflow runs on ordinary branch pushes (macOS runner minutes are expensive while the repository is private). A push whose last commit message contains `[ci]` runs the checks; one containing `[package]` runs the release build as a dry run and uploads the packaged app as a workflow artifact without publishing.
+- `.github/workflows/release.yml` is the only workflow. A person starts it from `main`, choosing patch, minor or major; it raises the version, commits and tags it on `main`, builds the macOS app (Apple silicon) and publishes a GitHub release with a `.dmg`, an archive of the `.app` for the updater, and checksums.
 - `misketch-update` asks the GitHub releases API for a newer version, downloads the macOS archive, verifies its checksum, replaces the installed `.app` and offers a restart.
 
 ## Working rules for contributors (people and agents)
