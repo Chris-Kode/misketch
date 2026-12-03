@@ -12,6 +12,7 @@ use gpui::{
 };
 use image::{Frame as ImageFrame, ImageBuffer};
 use misketch_core::Color;
+use misketch_core::geometry::Rect;
 use misketch_render::{Frame, Tile, TileId};
 
 use super::viewport::Projection;
@@ -27,8 +28,9 @@ pub struct TileLayer {
 
 impl TileLayer {
     /// Paints `frame` into the region of `projection`: the background
-    /// first, then the tiles in order. Tiles new to this frame are uploaded;
-    /// uploads of tiles no longer in the frame are released.
+    /// first, then the parts of each tile in order. Tiles new to this
+    /// frame are uploaded; uploads of tiles no longer in the frame are
+    /// released.
     ///
     /// Returns the time the uploads took, or `None` if no tile was new.
     pub fn paint(
@@ -49,19 +51,26 @@ impl TileLayer {
             // GPUI uploads an image the first time it is painted.
             let started = kept.is_none().then(Instant::now);
             let image = kept.unwrap_or_else(|| Arc::new(upload(tile)));
-            let destination = &tile.destination;
-            let bounds = Bounds::new(
-                region.origin
-                    + point(
-                        px(destination.x0 as f32 / scale),
-                        px(destination.y0 as f32 / scale),
+            let bounds = |area: &Rect| {
+                Bounds::new(
+                    region.origin + point(px(area.x0 as f32 / scale), px(area.y0 as f32 / scale)),
+                    size(
+                        px(area.width() as f32 / scale),
+                        px(area.height() as f32 / scale),
                     ),
-                size(
-                    px(destination.width() as f32 / scale),
-                    px(destination.height() as f32 / scale),
-                ),
-            );
-            let _ = window.paint_image(bounds, bounds, Corners::default(), image.clone(), 0, false);
+                )
+            };
+            let whole = bounds(&tile.destination);
+            for part in &tile.parts {
+                let _ = window.paint_image(
+                    bounds(part),
+                    whole,
+                    Corners::default(),
+                    image.clone(),
+                    0,
+                    false,
+                );
+            }
             if let Some(started) = started {
                 *uploading.get_or_insert(Duration::ZERO) += started.elapsed();
             }
@@ -107,10 +116,13 @@ impl TileLayer {
     /// The premultiplied pixel of the topmost tile at device position
     /// `(x, y)`, relative to the region.
     fn pixel_at(&self, x: f64, y: f64) -> Option<[u8; 4]> {
-        let tile = self.shown.tiles.iter().rev().find(|tile| {
-            let area = &tile.destination;
-            x >= area.x0 && x < area.x1 && y >= area.y0 && y < area.y1
-        })?;
+        let holds = |area: &Rect| x >= area.x0 && x < area.x1 && y >= area.y0 && y < area.y1;
+        let tile = self
+            .shown
+            .tiles
+            .iter()
+            .rev()
+            .find(|tile| tile.parts.iter().any(holds))?;
         let (area, image) = (&tile.destination, &tile.image);
         let column = ((x - area.x0) / area.width() * f64::from(image.width())) as u32;
         let row = ((y - area.y0) / area.height() * f64::from(image.height())) as u32;
