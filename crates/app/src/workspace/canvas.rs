@@ -63,7 +63,7 @@ use crate::{
     },
     keymap::RunCommand,
     session::{Session, SessionEvent},
-    theme::{Theme, ThemeStyled, TypeStyle, metrics},
+    theme::{Theme, ThemeStyled, TypeStyle, metrics, motion},
     toolbar::Tool as ToolKind,
 };
 
@@ -223,6 +223,7 @@ impl CanvasView {
                 SessionEvent::PickMode => cx.notify(),
                 SessionEvent::Picked(_) => {}
                 SessionEvent::Document => this.rescan_annotations_soon(cx),
+                SessionEvent::Arrived(layers) => this.fade_in(layers, cx),
                 SessionEvent::Pixels
                 | SessionEvent::Selection(_)
                 | SessionEvent::History
@@ -960,6 +961,37 @@ impl CanvasView {
     /// After an edit, once edits pause for [`ANNOTATION_RESCAN_DELAY`],
     /// looks for annotations anywhere on the page (between edits, only the
     /// layers known to carry notes are followed).
+    /// Fades in the layers an agent just created on the page you look at
+    /// (DESIGN.md §9).
+    fn fade_in(&mut self, layers: &[NodeId], cx: &mut Context<Self>) {
+        let duration = Theme::of(cx).duration(motion::DURATION_2);
+        let document = self.session.read(cx).editor().document();
+        let on_page = layers
+            .iter()
+            .copied()
+            .filter(|layer| document.page_of(*layer) == Some(self.page));
+        if let Some(area) = document.render_bounds_of(on_page) {
+            let projection = self.projection();
+            self.tiles.fade_in(area, &projection, duration);
+            cx.notify();
+        }
+    }
+
+    /// The new pixels of each fading area, at its opacity.
+    fn fading_pixels(&self, cx: &Context<Self>) -> impl Iterator<Item = gpui::Div> + use<> {
+        let view = cx.entity();
+        self.tiles.fades().into_iter().map(move |(fade, opacity)| {
+            let view = view.clone();
+            div().absolute().size_full().opacity(opacity).child(
+                canvas(
+                    |_, _, _| (),
+                    move |_, _, window, cx| view.read(cx).tiles.paint_fade(fade, window),
+                )
+                .size_full(),
+            )
+        })
+    }
+
     fn rescan_annotations_soon(&mut self, cx: &mut Context<Self>) {
         self.annotation_rescan = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
@@ -1391,7 +1423,7 @@ impl CanvasView {
                 window.request_animation_frame();
             }
         }
-        if self.presence.is_moving() {
+        if self.presence.is_moving() || !self.tiles.fades().is_empty() {
             window.request_animation_frame();
         }
         // Modifier changes do not always reach a listener (the canvas may
@@ -1788,6 +1820,7 @@ impl Render for CanvasView {
                 .absolute()
                 .size_full(),
             )
+            .children(self.fading_pixels(cx))
             .children(presence)
             .children(self.rename_field(cx))
             .children(comment_pins)

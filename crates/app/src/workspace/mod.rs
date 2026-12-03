@@ -584,6 +584,7 @@ impl Workspace {
             SessionEvent::Saved => cx.notify(),
             SessionEvent::Document
             | SessionEvent::Pixels
+            | SessionEvent::Arrived(_)
             | SessionEvent::Hovered
             | SessionEvent::Comments
             | SessionEvent::GestureEnded

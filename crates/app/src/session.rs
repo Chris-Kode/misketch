@@ -27,6 +27,8 @@ const SAVE_DELAY: Duration = Duration::from_millis(400);
 pub enum SessionEvent {
     /// Layers changed: the layer list, the inspector and overlays are stale.
     Document,
+    /// Layers an agent just created: the canvas fades them in.
+    Arrived(Vec<NodeId>),
     /// An actor's selection changed.
     Selection(ActorId),
     /// An actor joined, left, moved its cursor or viewport, changed page, or
@@ -418,6 +420,7 @@ impl Session {
                     self.save_soon(cx);
                     cx.emit(SessionEvent::Document);
                 }
+                Event::Arrived(layers) => cx.emit(SessionEvent::Arrived(layers)),
                 Event::Selection(actor) => cx.emit(SessionEvent::Selection(actor)),
                 Event::Actor(actor) => cx.emit(SessionEvent::Actor(actor)),
                 Event::History => cx.emit(SessionEvent::History),

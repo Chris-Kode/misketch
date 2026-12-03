@@ -16,6 +16,9 @@ pub enum Event {
     /// The document changed. The renderer invalidates from
     /// [`Change::touched`].
     Document(Change),
+    /// Layers an agent just created, for the client to bring into view
+    /// gently. Follows the [`Event::Document`] that adds them.
+    Arrived(Vec<NodeId>),
     /// An actor's selection changed.
     Selection(ActorId),
     /// An actor joined, left, or changed page, cursor, viewport, status or

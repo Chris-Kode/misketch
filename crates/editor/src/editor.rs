@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use misketch_core::{Assets, Document, NodeKind};
+use misketch_core::{Assets, Document, NodeId, NodeKind, Op};
 use misketch_render::Renderer;
 use serde_json::Value;
 
@@ -409,6 +409,20 @@ impl Editor {
             self.state
                 .events
                 .push(Event::Document(outcome.change.clone()));
+            if self.state.actors[&actor].kind == ActorKind::Agent {
+                let arrived: Vec<NodeId> = outcome
+                    .change
+                    .ops()
+                    .iter()
+                    .filter_map(|op| match op {
+                        Op::Insert { node, .. } => Some(node.id()),
+                        _ => None,
+                    })
+                    .collect();
+                if !arrived.is_empty() {
+                    self.state.events.push(Event::Arrived(arrived));
+                }
+            }
             if !outcome.history_handled {
                 let selections = crate::history::Selections {
                     before: before
