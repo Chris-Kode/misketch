@@ -203,6 +203,12 @@ impl Editor {
         &self.state.history
     }
 
+    /// The store holding the images the document's fills name. Clones share
+    /// it.
+    pub fn assets(&self) -> &Assets {
+        &self.state.assets
+    }
+
     /// Every command, in registration order: the source for the command bar,
     /// keymap, menus and the agent's tool list.
     pub fn commands(&self) -> &'static [CommandInfo] {

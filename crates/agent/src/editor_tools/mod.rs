@@ -6,6 +6,7 @@ mod activity;
 mod build;
 mod discovery;
 mod drafts;
+mod links;
 mod partial;
 mod presence;
 mod schema;
@@ -288,8 +289,8 @@ impl<A: EditorAccess> EditorTools<A> {
         find_command(self.catalog(), id_or_name)
     }
 
-    /// Runs one command as `actor`, travelling to its target first unless
-    /// `travel` is `None`.
+    /// Runs one command as `actor`, downloading a file it is given by link,
+    /// then travelling to its target unless `travel` is `None`.
     fn run(
         &self,
         actor: ActorId,
@@ -297,6 +298,7 @@ impl<A: EditorAccess> EditorTools<A> {
         arguments: Value,
         travel: Option<Target>,
     ) -> Result<Value, String> {
+        let arguments = links::download(&self.access, info.id, arguments)?;
         if let Some(target) = travel {
             self.travel_to(actor, target);
         }

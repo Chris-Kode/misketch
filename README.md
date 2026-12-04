@@ -45,6 +45,7 @@ misketch runs Claude Code in the project folder and gives it misketch's commands
 - While misketch is in the background, a system notification says when a run ends or asks something.
 - Install Claude Code and sign in once in a terminal (`claude`). If misketch cannot find it, the thread says what to do.
 - Extra MCP servers go in the project's `.mcp.json` (Claude Code's own format), or under Window › MCP servers….
+- When one of them (or a web page) answers with a link to an image or SVG, Claude passes the link on and misketch downloads the file into the project: https links, or http ones from this machine, up to 20 MB.
 
 ### Projects from other people
 
