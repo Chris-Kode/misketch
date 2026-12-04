@@ -324,6 +324,10 @@ pub(crate) fn session_mcp_config(
             "type": "http",
             "url": misketch.url,
             "headers": { "Authorization": format!("Bearer {}", misketch.token) },
+            // Claude builds with these tools in nearly every turn, so they are
+            // never deferred behind tool search; deferred, it builds screens
+            // one layer at a time.
+            "alwaysLoad": true,
         }),
     );
     let server_names = servers.keys().cloned().collect();
