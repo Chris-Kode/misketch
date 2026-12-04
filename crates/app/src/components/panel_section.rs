@@ -4,7 +4,7 @@
 
 use std::rc::Rc;
 
-use gpui::{AnyElement, App, Hsla, IntoElement, SharedString, Window, div, prelude::*};
+use gpui::{AnyElement, App, Hsla, IntoElement, Role, SharedString, Window, div, prelude::*};
 
 use crate::theme::{Theme, ThemeStyled, TypeStyle, metrics};
 
@@ -165,6 +165,9 @@ impl Modes {
             let current = index == self.current;
             div()
                 .id(name)
+                .role(Role::Tab)
+                .aria_label(name)
+                .aria_selected(current)
                 .when(apart == Some(index), |this| this.ml_auto())
                 .text_color(if current { colors.text } else { colors.text_2 })
                 .when(!current, |this| {

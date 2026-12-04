@@ -3,8 +3,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, ElementId, Entity, Hsla, IntoElement, MouseButton, SharedString,
-    Window, div, prelude::*,
+    AnyElement, App, ClickEvent, ElementId, Entity, Hsla, IntoElement, MouseButton, Role,
+    SharedString, Toggled, Window, div, prelude::*,
 };
 
 use super::{Handler, text_input::TextInput};
@@ -46,6 +46,9 @@ pub struct Row {
     pin_controls: bool,
     blank_icon: bool,
     trailing_icon: Option<Icon>,
+    role: Role,
+    toggled: bool,
+    flush: bool,
 }
 
 impl Row {
@@ -76,7 +79,30 @@ impl Row {
             pin_controls: false,
             blank_icon: false,
             trailing_icon: None,
+            role: Role::ListItem,
+            toggled: false,
+            flush: false,
         }
+    }
+
+    /// What assistive technology calls the row: a list item unless it is,
+    /// say, a menu item.
+    pub fn role(mut self, role: Role) -> Self {
+        self.role = role;
+        self
+    }
+
+    /// Tells assistive technology the row is checked.
+    pub fn checked(mut self, checked: bool) -> Self {
+        self.toggled = checked;
+        self
+    }
+
+    /// Starts a row without an icon at the panel's 12px padding, where the
+    /// text around it starts.
+    pub fn panel_text(mut self) -> Self {
+        self.flush = true;
+        self
     }
 
     /// Shows `icon` before the label.
@@ -260,6 +286,11 @@ impl RenderOnce for Row {
             let on_disclosure = self.on_disclosure.clone();
             div()
                 .id("disclosure")
+                .when_some(self.disclosure, |this, expanded| {
+                    this.role(Role::Button)
+                        .aria_label(if expanded { "Collapse" } else { "Expand" })
+                        .aria_expanded(expanded)
+                })
                 .flex()
                 .flex_none()
                 .items_center()
@@ -278,6 +309,11 @@ impl RenderOnce for Row {
                 })
         });
 
+        // The name read aloud: what the row shows, in its order.
+        let spoken: SharedString = match &self.trailing {
+            Some(value) => format!("{}, {value}", self.label).into(),
+            None => self.label.clone(),
+        };
         let label = match self.renaming {
             Some(input) => rename_field(input, cx).into_any_element(),
             None => div()
@@ -296,6 +332,11 @@ impl RenderOnce for Row {
         let mut hover_controls = Some(self.hover_controls).filter(|controls| !controls.is_empty());
         let row = div()
             .id(self.id)
+            .role(self.role)
+            .aria_label(spoken)
+            .aria_selected(self.selected)
+            .when(self.depth > 0, |this| this.aria_level(self.depth + 1))
+            .when(self.toggled, |this| this.aria_toggled(Toggled::True))
             .group(group.clone())
             .relative()
             .flex()
@@ -304,7 +345,11 @@ impl RenderOnce for Row {
             .gap(metrics::SPACE_2)
             .h(metrics::ROW_HEIGHT)
             .w_full()
-            .pl(metrics::SPACE_2 + metrics::INDENT * self.depth as f32)
+            .pl(if self.flush {
+                metrics::PANEL_PADDING
+            } else {
+                metrics::SPACE_2 + metrics::INDENT * self.depth as f32
+            })
             .pr(metrics::SPACE_2)
             .type_style(TypeStyle::Ui)
             .when(self.rounded, |this| this.rounded(radius::R2))

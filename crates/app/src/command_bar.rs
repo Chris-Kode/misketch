@@ -5,8 +5,8 @@
 //! tab, if one is.
 
 use gpui::{
-    App, Context, EventEmitter, FocusHandle, Focusable, HighlightStyle, IntoElement, KeyBinding,
-    SharedString, StyledText, Subscription, Window, actions, div, prelude::*,
+    App, Context, EventEmitter, FocusHandle, Focusable, Global, HighlightStyle, IntoElement,
+    KeyBinding, Role, SharedString, StyledText, Subscription, Window, actions, div, prelude::*,
 };
 
 use crate::{
@@ -28,6 +28,28 @@ actions!(
 );
 
 const KEY_CONTEXT: &str = "CommandBar";
+
+/// How many of the commands you ran last lead an empty command bar.
+const RECENT_SHOWN: usize = 3;
+
+/// What an empty command bar offers about a selection, after the recent
+/// commands: ids with their JSON arguments (DESIGN.md §8, *Command bar*).
+const ABOUT_SELECTION: &[(&str, &str)] = &[
+    ("thread.ask_about_selection", keymap::NO_ARGUMENTS),
+    ("layer.rename", keymap::NO_ARGUMENTS),
+    ("layer.duplicate", keymap::NO_ARGUMENTS),
+    ("layer.group", keymap::NO_ARGUMENTS),
+    ("auto_layout.add", keymap::NO_ARGUMENTS),
+    ("component.create", keymap::NO_ARGUMENTS),
+    ("clipboard.copy_as", r#"{"format":"png"}"#),
+];
+
+/// The commands run from the command bar, latest first, for as long as the
+/// app runs.
+#[derive(Default)]
+struct Recent(Vec<RunCommand>);
+
+impl Global for Recent {}
 
 /// Binds result navigation. Call once at startup.
 pub fn bind_keys(cx: &mut App) {
@@ -80,6 +102,8 @@ pub struct CommandBar {
     /// The title of the thread open in the Agent tab, which ⌘↩
     /// continues.
     open_thread: Option<SharedString>,
+    /// Whether you have layers selected.
+    selection: bool,
     _subscription: Subscription,
 }
 
@@ -106,6 +130,7 @@ impl CommandBar {
             results: Vec::new(),
             highlighted: 0,
             open_thread: None,
+            selection: false,
             _subscription: subscription,
         };
         bar.update_results(cx);
@@ -118,6 +143,33 @@ impl CommandBar {
     pub fn continuing(mut self, title: impl Into<SharedString>) -> Self {
         self.open_thread = Some(title.into());
         self
+    }
+
+    /// Says layers are selected, so an empty query offers what can be done
+    /// with them.
+    pub fn about_selection(mut self, cx: &mut Context<Self>) -> Self {
+        self.selection = true;
+        self.update_results(cx);
+        self
+    }
+
+    /// Where `command` stands in an empty command bar: lower is higher.
+    fn suggestion_rank(&self, command: &CommandInfo, cx: &App) -> usize {
+        let is = |id: &str, arguments: &str| command.id == id && command.arguments == arguments;
+        let recent = cx.try_global::<Recent>().and_then(|recent| {
+            recent
+                .0
+                .iter()
+                .take(RECENT_SHOWN)
+                .position(|ran| is(&ran.id, &ran.arguments))
+        });
+        if let Some(place) = recent {
+            return place;
+        }
+        ABOUT_SELECTION
+            .iter()
+            .position(|(id, arguments)| self.selection && is(id, arguments))
+            .map_or(usize::MAX, |place| RECENT_SHOWN + place)
     }
 
     /// Replaces the query (the gallery shows a typed state).
@@ -138,8 +190,9 @@ impl CommandBar {
             .cloned()
             .filter_map(|command| {
                 if query.is_empty() {
+                    let rank = i32::try_from(self.suggestion_rank(&command, cx));
                     return Some((
-                        0,
+                        -rank.unwrap_or(i32::MAX),
                         Result {
                             command,
                             positions: Vec::new(),
@@ -203,7 +256,12 @@ impl CommandBar {
     fn choose(&mut self, row: usize, cx: &mut Context<Self>) {
         match self.results.get(row) {
             Some(result) if result.command.enabled => {
-                cx.emit(CommandBarEvent::Run(result.command.action()))
+                let ran = result.command.action();
+                let recent = &mut cx.default_global::<Recent>().0;
+                recent.retain(|earlier| *earlier != ran);
+                recent.insert(0, ran.clone());
+                recent.truncate(RECENT_SHOWN);
+                cx.emit(CommandBarEvent::Run(ran))
             }
             Some(_) => {}
             None => self.ask(false, cx),
@@ -270,6 +328,10 @@ impl CommandBar {
         let label = StyledText::new(result.command.label.clone()).with_highlights(highlights);
         let enabled = result.command.enabled;
         result_row(index, index == self.highlighted, cx)
+            .aria_label(result.command.label.clone())
+            .when_some(result.command.shortcut.clone(), |this, keys| {
+                this.aria_keyshortcuts(keymap::display(&keys))
+            })
             .text_color(if enabled { colors.text } else { colors.text_3 })
             .child(div().flex_none().child(label))
             .child(
@@ -311,6 +373,8 @@ fn row_frame(
     let colors = *Theme::of(cx).colors();
     div()
         .id(("result", index))
+        .role(Role::ListBoxOption)
+        .aria_selected(highlighted)
         .flex()
         .items_center()
         .gap(metrics::SPACE_3)
@@ -376,6 +440,8 @@ impl Render for CommandBar {
         let theme = Theme::of(cx);
         let panel = div()
             .id("command-bar")
+            .role(Role::Dialog)
+            .aria_label("Command bar")
             .key_context(KEY_CONTEXT)
             .on_action(cx.listener(Self::select_next))
             .on_action(cx.listener(Self::select_previous))

@@ -117,6 +117,19 @@ pub fn record(folder: &Path) {
     fs::write(config.join(FILE), folders.join("\n") + "\n").ok();
 }
 
+/// Takes `folder` off the list. The project itself is left as it is.
+pub fn forget(folder: &Path) {
+    let Some(config) = app::config_folder() else {
+        return;
+    };
+    let folders: String = load()
+        .into_iter()
+        .filter(|project| project.folder != folder)
+        .map(|project| project.folder.to_string_lossy().into_owned() + "\n")
+        .collect();
+    fs::write(config.join(FILE), folders).ok();
+}
+
 /// The most recently opened project that still exists.
 pub fn last() -> Option<RecentProject> {
     load().into_iter().next()

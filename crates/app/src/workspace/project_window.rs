@@ -93,6 +93,33 @@ pub(super) fn reveal(folder: &Path, cx: &mut App) -> bool {
         .is_ok()
 }
 
+/// Brings forward the project in `folder` and runs `change` on it. Does
+/// nothing when it is not open.
+pub(super) fn with_project(
+    folder: &Path,
+    cx: &mut App,
+    change: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
+) {
+    if !reveal(folder, cx) {
+        return;
+    }
+    let wanted = canonical(folder);
+    let found = project_windows(cx).into_iter().find_map(|window| {
+        let root = window.read(cx).ok()?;
+        let tab = root
+            .tabs
+            .iter()
+            .find(|tab| canonical(tab.session.read(cx).folder()) == wanted)?;
+        Some((window, tab.workspace.clone()))
+    });
+    if let Some((window, workspace)) = found {
+        // The window may have closed meanwhile.
+        let _ = window.update(cx, |_, window, cx| {
+            workspace.update(cx, |workspace, cx| change(workspace, window, cx))
+        });
+    }
+}
+
 /// Shows `message` as an error dialog over the project shown in the active
 /// project window (else in any). Gives the message back when no project
 /// window is open.

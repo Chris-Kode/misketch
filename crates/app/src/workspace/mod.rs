@@ -10,6 +10,7 @@
 
 mod assets;
 mod canvas;
+mod design_check;
 mod dialogs;
 mod find;
 mod history;
@@ -20,6 +21,7 @@ mod layers;
 mod libraries;
 mod library_dialog;
 mod project_window;
+mod shortcuts;
 
 pub use project_window::{
     close_tab, merge_all_windows, move_tab_to_new_window, select_next_tab, select_previous_tab,
@@ -33,13 +35,14 @@ use std::{path::Path, time::Instant};
 use misketch_core::ProjectError;
 
 use gpui::{
-    App, Context, DismissEvent, Entity, FocusHandle, Focusable, IntoElement, Pixels, SharedString,
-    Subscription, Window, div, prelude::*, px, relative,
+    App, Context, DismissEvent, Entity, FocusHandle, Focusable, IntoElement, Pixels, Role,
+    SharedString, Subscription, Window, div, prelude::*, px, relative,
 };
 
 use self::{
     assets::AssetsPanel,
     canvas::{CanvasEvent, CanvasView},
+    design_check::{CheckEvent, DesignCheck},
     find::{FindBar, FindEvent},
     history::HistoryPanel,
     inspector::{InspectorEvent, InspectorMode, InspectorPanel},
@@ -47,7 +50,7 @@ use self::{
     threads::{ThreadsEvent, ThreadsPanel},
 };
 use crate::{
-    agent::Agent,
+    agent::{Agent, AgentEvent},
     app::{FocusNext, FocusPrevious},
     command_bar::{CommandBar, CommandBarEvent},
     commands,
@@ -90,6 +93,16 @@ pub fn open(folder: &Path, cx: &mut App) -> Result<(), ProjectError> {
 /// ([`crate::recent_projects::open_at_last_quit`]).
 pub fn reopen(windows: Vec<crate::recent_projects::OpenWindow>, cx: &mut App) {
     project_window::reopen(windows, cx);
+}
+
+/// Brings forward the project in `folder` and opens its thread `thread`, as
+/// from a notification. Does nothing when the project is not open.
+pub fn show_thread(folder: &Path, thread: crate::agent::ThreadId, cx: &mut App) {
+    project_window::with_project(folder, cx, move |workspace, window, cx| {
+        workspace
+            .show_agent(window, cx)
+            .update(cx, |threads, cx| threads.show(thread, window, cx));
+    });
 }
 
 /// Shows `message` (a project or command error) as a dialog in the active
@@ -154,6 +167,8 @@ pub struct Workspace {
     /// Whether the right panel shows Agent rather than the Inspector.
     showing_agent: bool,
     agent: Entity<Agent>,
+    /// The latest thing that happened in a thread, for screen readers.
+    announcement: gpui::SharedString,
     layers: Entity<LayersPanel>,
     assets: Entity<AssetsPanel>,
     libraries: Entity<libraries::Libraries>,
@@ -165,6 +180,7 @@ pub struct Workspace {
     command_bar: Option<(Entity<CommandBar>, Subscription)>,
     dialog: Option<(Entity<Dialog>, Subscription)>,
     find: Option<(Entity<FindBar>, Subscription)>,
+    check: Option<(Entity<DesignCheck>, Subscription)>,
     /// Your view aids when the menu bar was last built (its Show/Hide labels).
     menu_view: Option<misketch_editor::ViewOptions>,
     page_menu: MenuSlot,
@@ -196,6 +212,8 @@ impl Workspace {
             if window.is_window_active() {
                 this.libraries
                     .update(cx, |libraries, cx| libraries.refresh(cx));
+                Agent::for_session(&this.session, cx)
+                    .update(cx, |agent, cx| agent.check_project_commands(cx));
             }
         })
         .detach();
@@ -228,6 +246,14 @@ impl Workspace {
         let agent = Agent::for_session(&session, cx);
         // The Agent mode's mark follows the threads.
         cx.observe(&agent, |_, _, cx| cx.notify()).detach();
+        // What happens in threads is read aloud (DESIGN.md §11).
+        cx.subscribe(&agent, |this, _, event: &AgentEvent, cx| {
+            if let AgentEvent::News(news) = event {
+                this.announcement = news.words().into();
+                cx.notify();
+            }
+        })
+        .detach();
         let threads = cx.new(|cx| ThreadsPanel::new(session.clone(), window, cx));
         cx.subscribe_in(&threads, window, Self::on_threads_event)
             .detach();
@@ -375,6 +401,7 @@ impl Workspace {
             command_bar: None,
             dialog: None,
             find: None,
+            check: None,
             menu_view: None,
             page_menu: MenuSlot::default(),
             zoom_menu: MenuSlot::default(),
@@ -384,6 +411,7 @@ impl Workspace {
             toast_timer: None,
             _session_events: session_events,
             keyboard_region: None,
+            announcement: gpui::SharedString::default(),
         }
     }
 
@@ -421,6 +449,25 @@ impl Workspace {
             "version.save_named" => self.open_save_version(window, cx),
             "version.history" => self.open_version_history(window, cx),
             "find.open" => self.open_find(window, cx),
+            "design.review" => self.open_design_check(window, cx),
+            "project.brief" => {
+                let folder = self.session.read(cx).folder().to_owned();
+                match crate::agent::project_brief_dialog(&folder, window, cx) {
+                    Ok((dialog, text)) => {
+                        self.open_dialog(dialog, window, cx);
+                        window.focus(&text, cx);
+                    }
+                    Err(problem) => self.show_toast(ToastKind::Error, problem, cx),
+                }
+            }
+            "run.compare" => {
+                let run = command.arguments()["run"]
+                    .as_u64()
+                    .map(misketch_editor::RunId);
+                self.canvas
+                    .update(cx, |canvas, cx| canvas.compare_run(run, false, cx));
+                window.focus(&self.canvas.focus_handle(cx), cx);
+            }
             "library.manage" => self.open_libraries(window, cx),
             // The person presents in a window of their own; the agent drives
             // its own player through prototype.play.
@@ -478,6 +525,10 @@ impl Workspace {
                     _ => self.threads.clone(),
                 };
                 threads.update(cx, |threads, cx| threads.run_command(command, window, cx));
+            }
+            "mcp.review" => {
+                let dialog = crate::agent::project_commands_dialog(&self.session, cx);
+                self.open_dialog(dialog, window, cx);
             }
             "mcp.settings" => {
                 let dialog = crate::agent::mcp_settings_dialog(&self.session, window, cx);
@@ -653,6 +704,10 @@ impl Workspace {
                 let dialog = crate::agent::mcp_settings_dialog(&self.session, window, cx);
                 self.open_dialog(dialog, window, cx);
             }
+            ThreadsEvent::ReviewProjectCommands => {
+                let dialog = crate::agent::project_commands_dialog(&self.session, cx);
+                self.open_dialog(dialog, window, cx);
+            }
             ThreadsEvent::OpenDialog(dialog) => self.open_dialog(dialog.clone(), window, cx),
             ThreadsEvent::Notice(text) => self.show_toast(ToastKind::Error, text.clone(), cx),
         }
@@ -791,8 +846,15 @@ impl Workspace {
         commands.retain(|command| command.id != "command_bar.open");
         let restore = window.focused(cx);
         let open_thread = self.threads.read(cx).open_thread(cx);
+        let editor = self.session.read(cx).editor();
+        let selected = editor
+            .actor(editor.you())
+            .is_some_and(|you| !you.selection.is_empty());
         let bar = cx.new(|cx| {
-            let bar = CommandBar::new(commands, window, cx);
+            let mut bar = CommandBar::new(commands, window, cx);
+            if selected {
+                bar = bar.about_selection(cx);
+            }
             match open_thread {
                 Some(thread) => bar.continuing(thread.title),
                 None => bar,
@@ -904,7 +966,36 @@ impl Workspace {
     }
 
     /// Opens the find bar, or focuses it when it is open.
+    /// Shows the design check panel where the find bar goes.
+    fn open_design_check(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.find = None;
+        if let Some((check, _)) = &self.check {
+            window.focus(&check.focus_handle(cx), cx);
+            return;
+        }
+        let check = cx.new(|cx| DesignCheck::new(self.session.clone(), cx));
+        let events = cx.subscribe_in(&check, window, |this, _, event, window, cx| {
+            match event {
+                CheckEvent::Closed => {
+                    this.check = None;
+                    window.focus(&this.canvas.focus_handle(cx), cx);
+                }
+                CheckEvent::Ask(request) => {
+                    let request = request.clone();
+                    this.show_agent(window, cx).update(cx, |threads, cx| {
+                        threads.start_thread(crate::agent::Origin::CommandBar, request, window, cx)
+                    });
+                }
+            }
+            cx.notify();
+        });
+        window.focus(&check.focus_handle(cx), cx);
+        self.check = Some((check, events));
+        cx.notify();
+    }
+
     fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.check = None;
         if let Some((find, _)) = &self.find {
             find.update(cx, |find, cx| find.focus(window, cx));
             return;
@@ -966,6 +1057,9 @@ impl Workspace {
         let can_undo = editor.history().can_undo(editor.you());
         let can_redo = editor.history().can_redo(editor.you());
         div()
+            .id("left-panel")
+            .role(Role::Region)
+            .aria_label("Layers and history")
             .flex()
             .flex_col()
             .w(self.left_width)
@@ -1096,6 +1190,9 @@ impl Workspace {
             Region::Inspector
         };
         div()
+            .id("right-panel")
+            .role(Role::Region)
+            .aria_label(["Design", "Prototype", "Agent"][current])
             .flex()
             .flex_col()
             .w(self.right_width)
@@ -1235,6 +1332,17 @@ impl Render for Workspace {
                     })
                     .child(find.clone())
             }))
+            .children(self.check.as_ref().map(|(check, _)| {
+                div()
+                    .absolute()
+                    .top(metrics::SPACE_2)
+                    .right(if overlay {
+                        right_width + metrics::SPACE_2
+                    } else {
+                        metrics::SPACE_2
+                    })
+                    .child(check.clone())
+            }))
             .child(
                 div()
                     .absolute()
@@ -1321,5 +1429,17 @@ impl Render for Workspace {
                     .render(cx, |workspace: &mut Workspace| &mut workspace.tool_menu),
             )
             .children(self.dialog.as_ref().map(|(dialog, _)| dialog.clone()))
+            .child(
+                // Drawn as nothing: a screen reader says it when it changes.
+                div()
+                    .id("announcer")
+                    .role(Role::Status)
+                    .aria_label(self.announcement.clone())
+                    .a11y_synthetic_children(|builder| {
+                        builder.parent_node().set_live(accesskit::Live::Polite)
+                    })
+                    .absolute()
+                    .size_0(),
+            )
     }
 }

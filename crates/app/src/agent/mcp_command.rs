@@ -14,6 +14,8 @@ use misketch_agent::{EditorAccess, EditorTools, HttpEndpoint, proxy_stdio, serve
 use misketch_core::{Project, text};
 use misketch_editor::{Editor, Event};
 
+use crate::session::take_up_history;
+
 /// Serves the project in `folder` (the working directory if `None`) until
 /// the client closes stdin. Messages go to stderr; stdout carries only MCP.
 pub fn run(folder: Option<PathBuf>) -> ExitCode {
@@ -37,8 +39,9 @@ pub fn run(folder: Option<PathBuf>) -> ExitCode {
 
 fn serve_headless(project: Project) -> Result<(), String> {
     text::fonts::register_folder(&project.fonts_folder());
-    let editor = Editor::new(project.document().clone(), project.assets().clone())
+    let mut editor = Editor::new(project.document().clone(), project.assets().clone())
         .with_project_folder(project.folder());
+    take_up_history(&mut editor, &project);
     let access = Headless(Arc::new(Mutex::new((editor, project))));
     serve_stdio(EditorTools::for_clients(access)).map_err(|error| error.to_string())
 }
@@ -58,9 +61,14 @@ impl EditorAccess for Headless {
         let changed = editor
             .drain_events()
             .iter()
-            .any(|event| matches!(event, Event::Document(_) | Event::Lagged));
-        if changed && let Err(error) = project.save(editor.document()) {
-            eprintln!("misketch mcp: {error}");
+            .any(|event| matches!(event, Event::Document(_) | Event::History | Event::Lagged));
+        if changed {
+            let saved = project
+                .save(editor.document())
+                .and_then(|()| project.save_history(&editor.stored_history()));
+            if let Err(error) = saved {
+                eprintln!("misketch mcp: {error}");
+            }
         }
         Some(result)
     }

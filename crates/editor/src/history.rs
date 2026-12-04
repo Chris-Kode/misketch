@@ -1,14 +1,19 @@
 //! One history for the whole file, with undo per actor, agent runs and
 //! coalesced gestures.
 
+mod stored;
+
 use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use misketch_core::{Change, Document, NodeId};
+use misketch_core::{Change, Document, NodeId, NodeKind};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::ActorId;
+
+pub(crate) use stored::{Kept, Participant};
 
 /// Identifies a history entry. Ids are never reused.
 #[derive(
@@ -55,7 +60,14 @@ pub struct Entry {
     /// every frame (see [`restore_start`]).
     #[serde(skip)]
     start: Option<(Box<Document>, u64)>,
+    /// The entry as it is kept between sessions, written once and again only
+    /// after it changes.
+    #[serde(skip)]
+    line: OnceLock<Arc<str>>,
 }
+
+/// The label of a vector edit that began by turning a shape into a vector.
+const EDIT_VECTOR: &str = "Edit vector";
 
 /// An actor's selection around a history entry.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -91,6 +103,40 @@ impl Entry {
     pub fn change(&self) -> &Change {
         &self.change
     }
+
+    /// What the entry was about, in words: a layer's name, or `3 layers`.
+    /// `None` for a change to no layer (pages, styles, variables).
+    pub fn subject(&self, document: &Document) -> Option<String> {
+        let touched = self.change.touched();
+        // What the actor had in hand, as far as the change touched it; else
+        // everything it touched.
+        let in_hand = [&self.selections.after, &self.selections.before]
+            .into_iter()
+            .map(|selection| {
+                selection
+                    .iter()
+                    .filter(|id| touched.contains(id))
+                    .copied()
+                    .collect::<Vec<_>>()
+            })
+            .find(|layers| !layers.is_empty());
+        let layer = |id: NodeId| {
+            document
+                .node(id)
+                .or_else(|| self.change.removed(id))
+                .filter(|node| !matches!(node.kind, NodeKind::Page | NodeKind::Document))
+        };
+        let layers: Vec<_> = in_hand
+            .unwrap_or_else(|| touched.into_iter().collect())
+            .into_iter()
+            .filter_map(layer)
+            .collect();
+        match layers.as_slice() {
+            [] => None,
+            [only] => Some(only.name.clone()),
+            several => Some(format!("{} layers", several.len())),
+        }
+    }
 }
 
 /// How a run ended.
@@ -104,7 +150,7 @@ pub enum RunOutcome {
 }
 
 /// The entries one agent made for one request, revertible as one step.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Run {
     /// The run's id.
     pub id: RunId,
@@ -221,7 +267,7 @@ impl History {
                 && command != "vector.convert"
             {
                 entry.command = command;
-                entry.label = "Edit vector";
+                entry.label = EDIT_VECTOR;
             }
             entry.change.extend(change);
             entry.selections.after = selections.after;
@@ -265,6 +311,7 @@ impl History {
             change,
             selections,
             start: None,
+            line: OnceLock::new(),
         });
         id
     }
@@ -287,6 +334,7 @@ impl History {
                 return (Change::default(), None);
             };
             let entry = &mut self.entries[index];
+            entry.line = OnceLock::new();
             // Reverting returns the change that was applied, which is also
             // the change that redoing reverts.
             entry.change = match entry.start.take() {
@@ -505,8 +553,11 @@ impl History {
                 .is_some_and(|run| run.reverted)
     }
 
+    /// The entry `id`, to change.
     fn entry_mut(&mut self, id: EntryId) -> Option<&mut Entry> {
-        self.entries.iter_mut().find(|entry| entry.id == id)
+        let entry = self.entries.iter_mut().find(|entry| entry.id == id)?;
+        entry.line = OnceLock::new();
+        Some(entry)
     }
 
     fn forget_oldest(&mut self) {

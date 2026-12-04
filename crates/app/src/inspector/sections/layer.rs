@@ -1,7 +1,7 @@
 //! Layer: opacity, blend mode and visibility of whole layers, and how a
 //! boolean combines its children.
 
-use gpui::{Context, IntoElement, Window, prelude::*};
+use gpui::{AnyElement, Context, Div, IntoElement, Window, div, prelude::*};
 use misketch_core::{BlendMode, BooleanOp, BoundProperty, NodeKind, PropertyTarget};
 use misketch_editor::{Properties, Targets, commands::BooleanSetOperation};
 
@@ -13,6 +13,7 @@ use crate::{
         Edits, Inspection, Section, Write,
         bind::{Choice, NumberControl, Opt, Property, Toggle},
     },
+    theme::metrics,
 };
 
 /// Every blend mode a layer can use, with its menu name.
@@ -168,14 +169,32 @@ impl Render for LayerSection {
             .action(self.visible.element("layer-visible"))
             .children(self.visibility_property.bound(cx))
             .child(held_row(
-                row([
+                blend_row(
                     self.blend_mode.element("blend-mode"),
                     cell(self.opacity.field()),
-                ]),
+                ),
                 self.opacity.is_held(),
             ))
             .when(self.booleans, |this| {
                 this.child(row([self.boolean_op.element("boolean-op")]))
             })
     }
+}
+
+/// The blend mode beside the opacity: a percentage needs far less room than
+/// a mode's name (`Pass through`, `Linear dodge`), so it takes the rest.
+fn blend_row(blend_mode: AnyElement, opacity: AnyElement) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(metrics::SPACE_2)
+        .child(div().flex_1().min_w_0().child(blend_mode))
+        .child(
+            div()
+                .flex_none()
+                .w(metrics::COLOR_ALPHA_FIELD)
+                .child(opacity),
+        )
+        // The icon column other rows keep.
+        .child(div().flex_none().w(metrics::HIT_TARGET))
 }

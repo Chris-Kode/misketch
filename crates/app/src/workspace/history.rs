@@ -18,6 +18,7 @@ use crate::{
     actor::{Actor, ActorMarker},
     agent::Agent,
     components::{Button, ButtonKind, Row, VirtualList},
+    dates,
     keymap::RunCommand,
     session::{Session, SessionEvent},
     theme::metrics,
@@ -231,6 +232,7 @@ fn run_controls(
 ) -> impl IntoElement {
     let follow = RunCommand::with_arguments("view.follow", json!({ "actor": agent }));
     let revert = RunCommand::with_arguments("history.revert_run", json!({ "run": run }));
+    let compare = RunCommand::with_arguments("run.compare", json!({ "run": run.0 }));
     div()
         .flex()
         .gap(metrics::SPACE_1)
@@ -252,6 +254,17 @@ fn run_controls(
                     window.dispatch_action(Box::new(stop.clone()), cx)
                 })
         }))
+        // A working run already has Follow and Stop here.
+        .when(state != RunState::Working, |this| {
+            this.child(
+                Button::new(("compare-run", run.0), "Compare")
+                    .kind(ButtonKind::Quiet)
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        window.dispatch_action(Box::new(compare.clone()), cx)
+                    }),
+            )
+        })
         .child(
             Button::new(("revert-run", run.0), "Revert run")
                 .kind(ButtonKind::Quiet)
@@ -287,7 +300,7 @@ fn flatten(editor: &Editor, expanded: &HashSet<RunId>) -> Vec<FlatEntry> {
             agent: details.actor,
             actor: actor(details.actor),
             request: details.request.clone().into(),
-            time: clock_time(details.started),
+            time: dates::when(details.started),
             count: history.run_entries(run).count(),
             expanded: expanded.contains(&run),
             state,
@@ -307,8 +320,11 @@ fn flatten(editor: &Editor, expanded: &HashSet<RunId>) -> Vec<FlatEntry> {
         rows.push(FlatEntry::Entry {
             id: entry.id,
             actor: actor(entry.actor),
-            label: entry.label.into(),
-            time: clock_time(entry.time),
+            label: match entry.subject(editor.document()) {
+                Some(subject) => format!("{} · {subject}", entry.label).into(),
+                None => entry.label.into(),
+            },
+            time: dates::when(entry.time),
             in_run: entry.run.is_some(),
             undone: entry.undone,
         });
@@ -320,20 +336,6 @@ fn flatten(editor: &Editor, expanded: &HashSet<RunId>) -> Vec<FlatEntry> {
         .collect();
     rows.extend(unheaded.into_iter().filter_map(run_header));
     rows
-}
-
-/// `milliseconds` since the Unix epoch as a local time of day (`12:04`).
-fn clock_time(milliseconds: u64) -> SharedString {
-    i64::try_from(milliseconds)
-        .ok()
-        .and_then(chrono::DateTime::from_timestamp_millis)
-        .map(|time| {
-            time.with_timezone(&chrono::Local)
-                .format("%H:%M")
-                .to_string()
-                .into()
-        })
-        .unwrap_or_default()
 }
 
 /// The layers `entry` changed that still exist on your page.
@@ -365,7 +367,7 @@ impl Render for HistoryPanel {
             .map(|this| {
                 if self.rows.is_empty() {
                     this.child(crate::components::EmptyState::new(
-                        "Changes since this file was opened appear here, yours and Claude's.",
+                        "Changes to this file appear here, yours and Claude's.",
                     ))
                 } else {
                     this.child(VirtualList::new(

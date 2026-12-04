@@ -10,6 +10,7 @@ use super::{
     ThreadsEvent, ThreadsPanel,
     list::EMPTY,
     transcript::{Ground, Transcript},
+    usage_line,
 };
 use crate::{
     agent,
@@ -37,6 +38,10 @@ impl ThreadsPanel {
             .iter()
             .flat_map(|view| transcript.messages(view, cx))
             .collect();
+        let usage = self
+            .open_id()
+            .and_then(|id| self.agent.read(cx).usage(Some(id)))
+            .map(|spent| usage_line(format!("This thread · {spent}"), cx));
         if messages.is_empty() {
             let text = agent::claude_problem(cx).unwrap_or_else(|| EMPTY.to_owned());
             return EmptyState::new(text).into_any_element();
@@ -51,7 +56,8 @@ impl ThreadsPanel {
                     .px(metrics::PANEL_PADDING)
                     .pt(metrics::SPACE_2)
                     .pb(metrics::SPACE_3)
-                    .children(messages),
+                    .children(messages)
+                    .children(usage),
             )
             .into_any_element()
     }

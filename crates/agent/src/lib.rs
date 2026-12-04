@@ -35,13 +35,18 @@
 //!
 //! [`McpConfigFile`] reads and writes the MCP server lists (the project's
 //! `.mcp.json` and the app-level one) that sessions pass on to Claude Code.
+//! A project's own servers and its `.claude/` folder reach a session only
+//! once the person allows them ([`ProjectTrust`]).
 
+mod brief;
 mod claude;
 mod editor_tools;
 mod mcp;
 mod mcp_config;
 mod tools;
+mod trust;
 
+pub use brief::ProjectBrief;
 pub use claude::{
     ClaudeCode, Event, Events, FindError, ImageError, McpServerStatus, Model, PermissionDenial,
     Prompt, Session, SessionEnded, SessionInfo, SessionOptions, StartError, Thinking, ToolDraft,
@@ -53,3 +58,4 @@ pub use editor_tools::{
 pub use mcp::{HttpEndpoint, ToolServer, proxy_stdio, serve_stdio};
 pub use mcp_config::{MISKETCH_SERVER, McpConfigError, McpConfigFile, McpServerConfig};
 pub use tools::{Content, Tool, ToolHost, ToolOutput};
+pub use trust::{ProjectItem, ProjectTrust};

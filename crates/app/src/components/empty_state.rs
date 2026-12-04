@@ -1,7 +1,7 @@
 //! Empty state (DESIGN.md §8): one line of `--type-body` in `--text-2` and one
 //! quiet button, or full-width rows under it. No illustration.
 
-use gpui::{AnyElement, App, IntoElement, SharedString, Window, div, prelude::*};
+use gpui::{AnyElement, App, IntoElement, Role, SharedString, Window, div, prelude::*};
 
 use crate::theme::{Theme, ThemeStyled, TypeStyle, metrics};
 
@@ -50,6 +50,9 @@ impl RenderOnce for EmptyState {
             .size_full()
             .child(
                 div()
+                    .id("empty-state")
+                    .role(Role::Label)
+                    .aria_label(self.text.clone())
                     .px(metrics::SPACE_4)
                     .type_style(TypeStyle::Body)
                     .text_color(colors.text_2)

@@ -9,8 +9,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla, IntoElement, SharedString,
-    Subscription, UniformListScrollHandle, Window, div, prelude::*,
+    App, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla, IntoElement, Role,
+    SharedString, Subscription, UniformListScrollHandle, Window, div, prelude::*,
 };
 
 use super::{TextInput, TextInputEvent, drag::CancelGesture, list::VirtualList, swatch::Swatch};
@@ -209,6 +209,9 @@ impl Render for SearchList {
                             let list = list.clone();
                             div()
                                 .id(("search-item", position))
+                                .role(Role::ListBoxOption)
+                                .aria_label(item.label.clone())
+                                .aria_selected(item.checked)
                                 .flex()
                                 .items_center()
                                 .gap(metrics::SPACE_2)

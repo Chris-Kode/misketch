@@ -2,8 +2,8 @@
 //! as a field-like box or, in compact rows, the quiet kind.
 
 use gpui::{
-    Anchor, App, Context, EventEmitter, FocusHandle, Focusable, IntoElement, SharedString, Window,
-    div, prelude::*, relative,
+    Anchor, App, Context, EventEmitter, FocusHandle, Focusable, IntoElement, Role, SharedString,
+    Window, div, prelude::*, relative,
 };
 
 use super::{
@@ -169,6 +169,10 @@ impl Render for Select {
         };
         let trigger = div()
             .id("select-trigger")
+            .role(Role::ComboBox)
+            .aria_value(label.clone())
+            .aria_expanded(open)
+            .when_some(self.quiet.clone(), |this, name| this.aria_label(name))
             .track_focus(&self.focus_handle)
             .flex()
             .items_center()

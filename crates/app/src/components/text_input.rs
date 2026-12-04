@@ -7,12 +7,13 @@
 
 use std::ops::Range;
 
+use accesskit::ActionData;
 use gpui::{
-    App, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId, ElementInputHandler,
-    Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, KeyBinding,
-    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ShapedLine,
-    SharedString, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, actions, fill,
-    point, prelude::*, px, relative, size,
+    AccessibleAction, App, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId,
+    ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
+    GlobalElementId, KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, Role, ShapedLine, SharedString, Style, TextAlign, TextRun,
+    UTF16Selection, UnderlineStyle, Window, actions, fill, point, prelude::*, px, relative, size,
 };
 
 use super::text_editing::{
@@ -597,8 +598,21 @@ impl Focusable for TextInput {
 
 impl Render for TextInput {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let entity = cx.entity();
         gpui::div()
             .id("text-input")
+            .role(Role::TextInput)
+            // Voice control and other assistive tools write the text.
+            .on_a11y_action(AccessibleAction::SetValue, move |data, window, cx| {
+                if let Some(ActionData::Value(text)) = data {
+                    entity.update(cx, |input, cx| {
+                        let all = 0..input.content.encode_utf16().count();
+                        input.replace_text_in_range(Some(all), text, window, cx)
+                    });
+                }
+            })
+            .aria_value(self.content.clone())
+            .aria_placeholder(self.placeholder.clone())
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus_handle)
             .w_full()

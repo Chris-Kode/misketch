@@ -13,7 +13,6 @@ use gpui::{
     App, Context, Entity, FocusHandle, Focusable, IntoElement, MouseButton, MouseDownEvent,
     RenderImage, SharedString, Subscription, Task, Window, div, img, prelude::*,
 };
-use image::{Frame as ImageFrame, ImageBuffer};
 use misketch_core::{LibraryAsset, LibrarySnapshot, LinkedLibraryId, NodeId, geometry};
 use misketch_editor::commands::ComponentList;
 use serde_json::{Value, json};
@@ -304,7 +303,8 @@ impl AssetsPanel {
                             let image = renderer.render_node(source, id, scale);
                             Some((
                                 (library, id),
-                                (!image.is_empty()).then(|| Arc::new(upload(&image))),
+                                (!image.is_empty())
+                                    .then(|| Arc::new(crate::thumbnail::upload(&image))),
                             ))
                         })
                         .collect::<Vec<_>>()
@@ -581,15 +581,4 @@ fn insert_instance(component: NodeId, library: Option<LinkedLibraryId>) -> RunCo
 
 fn dispatch(command: RunCommand, window: &mut Window, cx: &mut App) {
     window.dispatch_action(Box::new(command), cx)
-}
-
-/// A rendered image as a GPU image: premultiplied BGRA, as GPUI expects.
-fn upload(image: &misketch_render::Image) -> RenderImage {
-    let mut bytes = image.premultiplied_rgba().to_vec();
-    for pixel in bytes.as_chunks_mut::<4>().0 {
-        pixel.swap(0, 2);
-    }
-    let buffer = ImageBuffer::from_raw(image.width(), image.height(), bytes)
-        .unwrap_or_else(|| ImageBuffer::new(0, 0));
-    RenderImage::new(vec![ImageFrame::new(buffer)])
 }

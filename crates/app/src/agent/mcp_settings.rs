@@ -15,6 +15,7 @@ use misketch_agent::{McpConfigFile, McpServerConfig};
 use super::Agent;
 use crate::components::select::SelectEvent;
 use crate::components::{Button, ButtonKind, Dialog, Select, TextInput};
+use crate::keymap::RunCommand;
 use crate::session::Session;
 use crate::theme::{Theme, ThemeStyled, TypeStyle, metrics, radius};
 
@@ -197,6 +198,7 @@ impl McpSettings {
         };
         let scope = form.scope_choice;
         let replaced = form.editing.clone();
+        let saved = name.clone();
         let result = self
             .file(scope)
             .set(&name, &config)
@@ -210,10 +212,32 @@ impl McpSettings {
             Ok(()) => {
                 self.form = None;
                 self.problem = None;
+                if scope == Scope::Project {
+                    self.allow_own(&saved, cx);
+                } else {
+                    self.agent
+                        .update(cx, |agent, cx| agent.check_project_commands(cx));
+                }
             }
             Err(error) => self.problem = Some(error.to_string()),
         }
         cx.notify();
+    }
+
+    /// Allows the project server `name` you just wrote here: you have seen
+    /// all of it.
+    fn allow_own(&mut self, name: &str, cx: &mut Context<Self>) {
+        let allowed = self.agent.update(cx, |agent, cx| {
+            agent.check_project_commands(cx);
+            let own: Vec<_> = agent
+                .waiting_commands()
+                .iter()
+                .filter(|item| item.name == name)
+                .cloned()
+                .collect();
+            agent.allow_project_commands(&own, cx)
+        });
+        self.problem = allowed.err();
     }
 
     fn remove(&mut self, scope: Scope, name: &str, cx: &mut Context<Self>) {
@@ -222,6 +246,8 @@ impl McpSettings {
             .remove(name)
             .err()
             .map(|error| error.to_string());
+        self.agent
+            .update(cx, |agent, cx| agent.check_project_commands(cx));
         cx.notify();
     }
 
@@ -238,6 +264,13 @@ impl McpSettings {
         let colors = *Theme::of(cx).colors();
         let servers = self.file(scope).servers();
         let statuses = self.agent.read(cx).mcp_servers().to_vec();
+        let waiting: Vec<String> = self
+            .agent
+            .read(cx)
+            .waiting_commands()
+            .iter()
+            .map(|item| item.name.clone())
+            .collect();
         let heading = match scope {
             Scope::Project => "This project · .mcp.json",
             Scope::App => "Every project",
@@ -282,8 +315,11 @@ impl McpSettings {
             };
             // The project's own misketch entry is for Claude Code started by
             // hand; in this window, Claude reaches the window instead.
+            let off = scope == Scope::Project && waiting.contains(&name);
             let status = if scope == Scope::Project && name == misketch_agent::MISKETCH_SERVER {
                 "this window instead".to_owned()
+            } else if off {
+                "not allowed".to_owned()
             } else {
                 statuses
                     .iter()
@@ -322,6 +358,16 @@ impl McpSettings {
                             .text_color(if failed { colors.danger } else { colors.text_2 })
                             .child(status),
                     )
+                    .when(off, |this| {
+                        this.child(
+                            Button::new(SharedString::from(format!("{id}-review")), "Review…")
+                                .kind(ButtonKind::Quiet)
+                                .on_click(|_, window, cx| {
+                                    let review = RunCommand::new("mcp.review");
+                                    window.dispatch_action(Box::new(review), cx);
+                                }),
+                        )
+                    })
                     .when(editable, |this| {
                         this.child(
                             Button::new(SharedString::from(format!("{id}-edit")), "Edit")

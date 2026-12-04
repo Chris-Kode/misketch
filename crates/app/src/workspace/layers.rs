@@ -543,6 +543,7 @@ impl LayersPanel {
                 let row = &self.rows[index];
                 let id = row.id;
                 let mut item = Row::new(("layer", id.0), row.name.clone())
+                    .role(gpui::Role::TreeItem)
                     .icon(row.icon)
                     .depth(row.depth)
                     .selected(row.selected)

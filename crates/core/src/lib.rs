@@ -9,6 +9,7 @@
 //! layout, auto layout and project files.
 
 mod assets;
+mod audit;
 mod bounds;
 mod color;
 mod component;
@@ -36,6 +37,7 @@ mod vector;
 mod vector_shape;
 
 pub use assets::Assets;
+pub use audit::{Finding, Rule};
 pub use color::Color;
 pub use component::{
     ComponentProperty, ComponentPropertyKind, InstanceProperty, PropertyTarget, PropertyValue,
@@ -65,7 +67,7 @@ pub use paint::{
     BlendMode, Gradient, GradientKind, GradientStop, ImageFilters, ImagePaint, ImageScaleMode,
     Paint, PaintKind,
 };
-pub use project::{Project, ProjectError, Version, Versions};
+pub use project::{KeptHistory, Project, ProjectError, Version, Versions};
 pub use stroke::{SideWeights, StrokeAlign, StrokeCap, StrokeJoin, StrokeMarker, StrokeStyle};
 pub use text::{
     LetterSpacing, LineHeight, TextAlign, TextAutoResize, TextCase, TextData, TextDecoration,

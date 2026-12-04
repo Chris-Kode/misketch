@@ -8,14 +8,17 @@ use std::rc::Rc;
 
 use gpui::{
     AnyView, App, Context, DismissEvent, EventEmitter, FocusHandle, Focusable, IntoElement,
-    KeyBinding, SharedString, Window, actions, div, prelude::*,
+    KeyBinding, Role, SharedString, Window, actions, div, prelude::*,
 };
 
 use super::{
-    button::{Button, ButtonKind},
+    button::{Button, ButtonKind, IconButton},
     popover::appear,
 };
-use crate::theme::{Theme, ThemeStyled, TypeStyle, metrics, motion};
+use crate::{
+    icons::Icon,
+    theme::{Theme, ThemeStyled, TypeStyle, metrics, motion},
+};
 
 actions!(
     dialog,
@@ -58,6 +61,7 @@ pub struct Dialog {
     body: Option<SharedString>,
     content: Option<AnyView>,
     actions: Vec<DialogAction>,
+    wide: bool,
 }
 
 impl EventEmitter<DismissEvent> for Dialog {}
@@ -77,7 +81,16 @@ impl Dialog {
             body: None,
             content: None,
             actions: Vec::new(),
+            wide: false,
         }
+    }
+
+    /// The wide kind, for tables and long lists: 800 × 520px, the content
+    /// filling it, with a close button in the title row. It takes no
+    /// actions.
+    pub fn wide(mut self) -> Self {
+        self.wide = true;
+        self
     }
 
     /// Adds a paragraph of `--type-body` text.
@@ -184,39 +197,72 @@ impl Render for Dialog {
                     handler(window, cx);
                 })
         });
+        let title = div()
+            .type_style(TypeStyle::Title)
+            .text_color(colors.text)
+            .child(self.title.clone());
+        let title = if self.wide {
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(title)
+                .child(
+                    IconButton::new("close-dialog", Icon::Close, "Close")
+                        .shortcut("escape")
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
+                )
+        } else {
+            title
+        };
         let panel = div()
             .id("dialog")
+            .role(Role::Dialog)
+            .aria_label(self.title.clone())
             .occlude()
-            .w(metrics::DIALOG_WIDTH)
+            .map(|this| {
+                if self.wide {
+                    this.w(metrics::VARIABLES_DIALOG_WIDTH)
+                        .h(metrics::VARIABLES_DIALOG_HEIGHT)
+                } else {
+                    this.w(metrics::DIALOG_WIDTH)
+                }
+            })
             .p(metrics::DIALOG_PADDING)
             .flex()
             .flex_col()
             .gap(metrics::SPACE_3)
             .floating(theme)
             .on_click(|_, _, cx| cx.stop_propagation())
-            .child(
-                div()
-                    .type_style(TypeStyle::Title)
-                    .text_color(colors.text)
-                    .child(self.title.clone()),
-            )
+            .child(title)
             .when_some(self.body.clone(), |this, body| {
                 this.child(
                     div()
+                        .id("dialog-body")
+                        .role(Role::Label)
+                        .aria_label(body.clone())
                         .type_style(TypeStyle::Body)
                         .text_color(colors.text)
                         .child(body),
                 )
             })
-            .when_some(self.content.clone(), |this, content| this.child(content))
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap(metrics::SPACE_2)
-                    .pt(metrics::SPACE_1)
-                    .children(buttons),
-            );
+            .when_some(self.content.clone(), |this, content| {
+                if self.wide {
+                    this.child(div().flex_1().min_h_0().child(content))
+                } else {
+                    this.child(content)
+                }
+            })
+            .when(!self.actions.is_empty(), |this| {
+                this.child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(metrics::SPACE_2)
+                        .pt(metrics::SPACE_1)
+                        .children(buttons),
+                )
+            });
         div()
             .id("dialog-scrim")
             .key_context(KEY_CONTEXT)

@@ -17,10 +17,14 @@
 //! let summaries = agent.read(cx).threads(cx);
 //! ```
 
+mod brief_dialog;
 mod context;
 mod mcp_command;
 mod mcp_settings;
+mod news;
+mod notify;
 mod pins;
+mod project_commands;
 mod remote;
 mod request;
 mod steps;
@@ -39,14 +43,17 @@ use gpui::{
     Subscription, Task, WeakEntity,
 };
 use misketch_agent::{
-    ClaudeCode, EditorTools, Event, McpServerStatus, Model, Thinking, ToolServer, ToolSource,
-    describe_step, describe_tool_call,
+    ClaudeCode, EditorTools, Event, McpServerStatus, Model, ProjectItem, ProjectTrust, Thinking,
+    ToolServer, ToolSource, describe_step, describe_tool_call,
 };
 use misketch_editor::{ActorId, CommentId, Editor, RunId};
 use serde_json::json;
 
+pub use brief_dialog::dialog as project_brief_dialog;
 pub use mcp_command::run as serve_mcp;
 pub use mcp_settings::dialog as mcp_settings_dialog;
+pub use news::{Happened, News};
+pub use project_commands::{NOTICE as PROJECT_COMMANDS_NOTICE, dialog as project_commands_dialog};
 pub use request::{AttachError, Request};
 pub use steps::{StepRow, StepState, StepsLine};
 pub use store::{Author, Origin, ThreadId};
@@ -56,7 +63,7 @@ pub use view::{
 };
 
 use request::Attachment;
-use steps::Changed;
+use steps::{Changed, Spending};
 use store::{Message, Record};
 use thread::{Added, After, Call, Launch, Observed, Thread};
 
@@ -81,6 +88,8 @@ pub enum AgentEvent {
     /// The reply being written in this thread grew by streamed text. Only
     /// the open thread shows that text, so nothing else needs to redraw.
     ReplyGrew(ThreadId),
+    /// Something happened in a thread that the person should hear of.
+    News(News),
 }
 
 /// Claude in one project. See the module documentation.
@@ -97,6 +106,8 @@ pub struct Agent {
     /// endpoint, separate from every thread, while the project is open.
     _client_server: Option<ToolServer>,
     mcp_servers: Vec<McpServerStatus>,
+    /// What the project would run that waits to be allowed, as last read.
+    waiting_commands: Vec<ProjectItem>,
     /// Messages with reference images go here to have their images saved
     /// (off the UI thread), and so does every message sent while one is
     /// there, so messages keep their order.
@@ -129,6 +140,8 @@ impl Agent {
             return agent.clone();
         }
         let agent = cx.new(|cx| Agent::new(session, cx));
+        let folder = session.read(cx).folder().to_owned();
+        notify::watch(&agent, folder, cx);
         Discovery::start(cx);
         install_double_escape(cx);
         cx.default_global::<Agents>().0.insert(key, agent.clone());
@@ -249,6 +262,23 @@ impl Agent {
             can_delete: !thread.is_working(),
             status,
         })
+    }
+
+    /// What thread `id`'s runs cost together, or every thread's with
+    /// `None`: `$1.24 · 182.0k tokens`. `None` when nothing was reported.
+    /// Deleted threads are not counted.
+    pub fn usage(&self, id: Option<ThreadId>) -> Option<String> {
+        let mut spending = Spending::default();
+        for thread in &self.threads {
+            if id.is_none_or(|id| thread.id() == id) {
+                for message in &thread.record.messages {
+                    if let Some(log) = &message.log {
+                        spending.add(log);
+                    }
+                }
+            }
+        }
+        spending.words()
     }
 
     /// Stops thread `id`'s run, or cancels its waiting request; its queued
@@ -495,6 +525,43 @@ impl Agent {
         &self.mcp_servers
     }
 
+    /// What the project's own files would run that waits for you to allow
+    /// it, as last read ([`Agent::check_project_commands`]).
+    pub fn waiting_commands(&self) -> &[ProjectItem] {
+        &self.waiting_commands
+    }
+
+    /// Reads the project's files again for commands waiting to be allowed.
+    pub fn check_project_commands(&mut self, cx: &mut Context<Self>) {
+        let waiting = ProjectTrust::app().pending(&self.project_folder);
+        if waiting != self.waiting_commands {
+            self.waiting_commands = waiting;
+            cx.notify();
+        }
+    }
+
+    /// Allows the project to run `items`, from the next run of every thread.
+    /// Only your press of *Allow* calls this: it is not a command, so no
+    /// agent reaches it.
+    ///
+    /// # Errors
+    ///
+    /// The message to show when the choice cannot be kept.
+    pub fn allow_project_commands(
+        &mut self,
+        items: &[ProjectItem],
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        ProjectTrust::app()
+            .allow(&self.project_folder, items)
+            .map_err(|error| error.to_string())?;
+        for thread in &mut self.threads {
+            thread.restart_for_next_run();
+        }
+        self.check_project_commands(cx);
+        Ok(())
+    }
+
     fn new(session: &Entity<Session>, cx: &mut Context<Self>) -> Self {
         let (remote, project_folder, state_folder) = {
             let session = session.read(cx);
@@ -541,6 +608,7 @@ impl Agent {
             .into_iter()
             .map(|record| Thread::new(record, state_folder.clone()))
             .collect();
+        let waiting_commands = ProjectTrust::app().pending(&project_folder);
         let (storing, unsaved) = async_channel::unbounded::<Unsaved>();
         let images_folder = state_folder.clone();
         let saving = cx.spawn(async move |agent: WeakEntity<Agent>, cx| {
@@ -568,6 +636,7 @@ impl Agent {
             waiting: VecDeque::new(),
             _client_server: client_server,
             mcp_servers: Vec::new(),
+            waiting_commands,
             storing,
             unsaved: 0,
             _saving: saving,
@@ -642,9 +711,12 @@ impl Agent {
         let Some(thread) = self.find_mut(id) else {
             return;
         };
-        if thread.add_request(message) == Added::Waiting {
-            self.waiting.push_back(id);
-            self.start_waiting(cx);
+        match thread.add_request(message) {
+            Added::Waiting => {
+                self.waiting.push_back(id);
+                self.start_waiting(cx);
+            }
+            Added::Queued => self.tell(id, Happened::Queued, cx),
         }
         cx.notify();
     }
@@ -713,6 +785,7 @@ impl Agent {
             .iter()
             .map(|image| image.path(&self.state_folder))
             .collect();
+        self.check_project_commands(cx);
         let project_folder = self.project_folder.clone();
         let remote = self.remote.clone();
         let Some(thread) = self.find_mut(id) else {
@@ -729,6 +802,18 @@ impl Agent {
             },
             cx,
         );
+        self.tell(id, Happened::Started, cx);
+    }
+
+    /// Tells observers what happened in thread `id`.
+    fn tell(&self, id: ThreadId, what: Happened, cx: &mut Context<Self>) {
+        if let Some(thread) = self.find(id) {
+            cx.emit(AgentEvent::News(News {
+                thread: id,
+                title: thread.record.title.clone(),
+                what,
+            }));
+        }
     }
 
     /// The actor of thread `id`'s turn `serial` joined and its prompt was
@@ -802,6 +887,8 @@ impl Agent {
             }
         };
         let streamed = matches!(event, Event::TextDelta(_));
+        let activity = |thread: Option<&Thread>| Some(thread?.turn()?.activity.clone());
+        let before = activity(self.find(id));
         let Some(thread) = self.find_mut(id) else {
             return;
         };
@@ -809,6 +896,10 @@ impl Agent {
             After::Nothing => {}
             After::TurnEnded => self.after_turn(id, cx),
             After::SendAgain => self.start_turn(id, cx),
+        }
+        let after = activity(self.find(id));
+        if let Some(doing) = after.filter(|after| before.as_ref() != Some(after)) {
+            self.tell(id, Happened::Doing(doing), cx);
         }
         if streamed {
             cx.emit(AgentEvent::ReplyGrew(id));
@@ -820,6 +911,9 @@ impl Agent {
     /// Thread `id`'s turn ended: its next queued message goes now (the
     /// thread keeps its slot), or it rests and a waiting thread starts.
     fn after_turn(&mut self, id: ThreadId, cx: &mut Context<Self>) {
+        if let Some(ended) = self.find_mut(id).and_then(Thread::take_ended) {
+            self.tell(id, ended, cx);
+        }
         if let Some(thread) = self.find_mut(id)
             && !thread.is_working()
         {
@@ -1096,6 +1190,24 @@ impl Discovery {
         cx.try_global::<Discovery>()
             .and_then(|discovery| discovery.result.clone())
     }
+}
+
+/// The Claude Code misketch runs: its version and where it is, why it cannot
+/// be used, or `None` while still looking.
+pub fn claude_install(cx: &App) -> Option<Result<(String, PathBuf), String>> {
+    Discovery::result(cx)
+        .map(|found| found.map(|claude| (claude.version().to_owned(), claude.path().to_owned())))
+}
+
+/// Redraws a view when what [`claude_install`] says changes.
+pub fn redraw_on_claude_install<T: 'static>(cx: &mut Context<T>) -> Subscription {
+    cx.observe_global::<Discovery>(|_, cx| cx.notify())
+}
+
+/// Looks for Claude Code again, as after installing or updating it.
+pub fn find_claude_again(cx: &mut App) {
+    cx.set_global(Discovery::default());
+    Discovery::start(cx);
 }
 
 /// Whether Claude Code is missing, with what to do, for the Agent tab's empty

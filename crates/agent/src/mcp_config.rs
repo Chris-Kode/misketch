@@ -11,9 +11,18 @@ use serde_json::{Map, Value, json};
 use thiserror::Error;
 
 use crate::mcp::HttpEndpoint;
+use crate::trust::ProjectTrust;
 
 /// The name misketch's own server has in every configuration.
 pub const MISKETCH_SERVER: &str = "misketch";
+
+/// misketch's folder in the platform's configuration directory.
+pub(crate) fn app_folder() -> PathBuf {
+    dirs::config_dir()
+        .or_else(dirs::home_dir)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("misketch")
+}
 
 /// One MCP server, as Claude Code starts or reaches it.
 #[derive(Clone, Debug, PartialEq)]
@@ -96,10 +105,7 @@ impl McpConfigFile {
     /// directory (`~/Library/Application Support/misketch` on macOS,
     /// `~/.config/misketch` on Linux).
     pub fn app() -> Self {
-        let base = dirs::config_dir()
-            .or_else(dirs::home_dir)
-            .unwrap_or_else(std::env::temp_dir);
-        Self::at(base.join("misketch").join("mcp.json"))
+        Self::at(app_folder().join("mcp.json"))
     }
 
     /// The file at `path`.
@@ -126,6 +132,11 @@ impl McpConfigFile {
                 (name, server)
             })
             .collect())
+    }
+
+    /// The servers as the file writes them, sorted by name.
+    pub(crate) fn entries(&self) -> Result<Vec<(String, Value)>, McpConfigError> {
+        Ok(self.read_servers()?.into_iter().collect())
     }
 
     /// Adds the server `name`, or updates it if it exists. Updating keeps the
@@ -292,15 +303,21 @@ pub(crate) struct SessionMcpConfig {
 }
 
 /// Assembles misketch's own server, then the app-level servers, then the
-/// project's (a project entry replaces an app-level one of the same name).
-/// The project's `misketch` entry, if any, is replaced by the running
-/// editor's HTTP endpoint.
+/// project's that the person has allowed (a project entry replaces an
+/// app-level one of the same name). The project's `misketch` entry, if any,
+/// is replaced by the running editor's HTTP endpoint.
 pub(crate) fn session_mcp_config(
     misketch: &HttpEndpoint,
     project_dir: &Path,
+    trust: &ProjectTrust,
 ) -> Result<SessionMcpConfig, McpConfigError> {
     let mut servers = McpConfigFile::app().read_servers()?;
-    servers.extend(McpConfigFile::project(project_dir).read_servers()?);
+    let project = McpConfigFile::project(project_dir).read_servers()?;
+    servers.extend(
+        project
+            .into_iter()
+            .filter(|(name, entry)| trust.allows_server(project_dir, name, entry)),
+    );
     servers.insert(
         MISKETCH_SERVER.to_owned(),
         json!({

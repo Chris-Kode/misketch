@@ -113,10 +113,11 @@ impl Session {
             .ok()
             .and_then(|stored| serde_json::from_value(stored).ok())
             .unwrap_or_default();
-        let editor = Editor::new(project.document().clone(), project.assets().clone())
+        let mut editor = Editor::new(project.document().clone(), project.assets().clone())
             .with_comments(comments)
             .with_versions(project.versions())
             .with_project_folder(project.folder());
+        take_up_history(&mut editor, &project);
         let renderer = Renderer::new(project.assets().clone());
 
         // Tiles finish on worker threads; this channel brings the news to
@@ -398,8 +399,9 @@ impl Session {
     pub fn save_now(&mut self) {
         self.pending_save = None;
         let comments = self.unsaved_comments();
+        let history = self.editor.stored_history();
         let mut project = self.project.lock().unwrap_or_else(PoisonError::into_inner);
-        self.save_error = save(&mut project, self.editor.document(), comments).err();
+        self.save_error = save(&mut project, self.editor.document(), comments, &history).err();
     }
 
     /// The comments as they should be stored, if they changed since the last
@@ -423,7 +425,10 @@ impl Session {
                 Event::Arrived(layers) => cx.emit(SessionEvent::Arrived(layers)),
                 Event::Selection(actor) => cx.emit(SessionEvent::Selection(actor)),
                 Event::Actor(actor) => cx.emit(SessionEvent::Actor(actor)),
-                Event::History => cx.emit(SessionEvent::History),
+                Event::History => {
+                    self.save_soon(cx);
+                    cx.emit(SessionEvent::History);
+                }
                 Event::Comments => {
                     self.comments_unsaved = true;
                     self.save_soon(cx);
@@ -467,11 +472,12 @@ impl Session {
     fn save_soon(&mut self, cx: &mut Context<Self>) {
         self.pending_save = Some(cx.spawn(async move |session, cx| {
             cx.background_executor().timer(SAVE_DELAY).await;
-            let Ok((project, document, comments)) = session.update(cx, |session, _| {
+            let Ok((project, document, comments, history)) = session.update(cx, |session, _| {
                 (
                     session.project.clone(),
                     session.editor.document().clone(),
                     session.unsaved_comments(),
+                    session.editor.stored_history(),
                 )
             }) else {
                 return;
@@ -480,7 +486,7 @@ impl Session {
                 .background_executor()
                 .spawn(async move {
                     let mut project = project.lock().unwrap_or_else(PoisonError::into_inner);
-                    save(&mut project, &document, comments)
+                    save(&mut project, &document, comments, &history)
                 })
                 .await;
             let _ = session.update(cx, |session, cx| {
@@ -491,16 +497,36 @@ impl Session {
     }
 }
 
-/// Writes the document, and the comments if they changed, to the project
-/// folder. The error is a message for the person.
-fn save(project: &mut Project, document: &Document, comments: Option<Value>) -> Result<(), String> {
+/// Gives `editor` the history an earlier session of `project` kept, if the
+/// file is still as that session left it.
+pub fn take_up_history(editor: &mut Editor, project: &Project) {
+    let Some(kept) = project.load_history() else {
+        return;
+    };
+    if kept.current {
+        editor.restore_history(&kept.history);
+    } else {
+        editor.retire_history(&kept.history);
+    }
+}
+
+/// Writes the document, the comments if they changed, and the history to the
+/// project folder. The error is a message for the person.
+fn save(
+    project: &mut Project,
+    document: &Document,
+    comments: Option<Value>,
+    history: &[u8],
+) -> Result<(), String> {
     project.save(document).map_err(|error| error.to_string())?;
     if let Some(comments) = comments {
         project
             .save_comments(&comments)
             .map_err(|error| error.to_string())?;
     }
-    Ok(())
+    project
+        .save_history(history)
+        .map_err(|error| error.to_string())
 }
 
 fn new_canvas(renderer: &Renderer, editor: &Editor, wake: async_channel::Sender<()>) -> Canvas {

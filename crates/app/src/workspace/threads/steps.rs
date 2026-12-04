@@ -2,7 +2,7 @@
 //! is doing or did, opening to one row per tool call. It keeps whether it is
 //! open itself, collapsed at first.
 
-use gpui::{App, ElementId, IntoElement, Window, div, prelude::*};
+use gpui::{App, ElementId, IntoElement, Role, Window, div, prelude::*};
 
 use crate::{
     agent::{StepRow, StepState, StepsLine},
@@ -38,8 +38,17 @@ impl RenderOnce for Steps {
         let theme = Theme::of(cx);
         let colors = *theme.colors();
 
+        let spoken = format!(
+            "{}{}{}",
+            line.count.as_deref().unwrap_or_default(),
+            line.words,
+            line.time.as_deref().unwrap_or_default()
+        );
         let header = div()
             .id(id)
+            .role(if can_open { Role::Button } else { Role::Label })
+            .aria_label(spoken)
+            .when(can_open, |this| this.aria_expanded(open))
             .flex()
             .items_center()
             .min_w_0()

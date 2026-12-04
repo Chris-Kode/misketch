@@ -2,23 +2,28 @@
 //! quiet buttons for a new or existing project, and the recent projects
 //! (DESIGN.md §8 empty-state rules: no illustration).
 
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use gpui::{
     AnyWindowHandle, App, Context, DismissEvent, Entity, FocusHandle, Focusable, IntoElement,
-    Subscription, Window, WindowHandle, div, prelude::*,
+    RenderImage, Role, Subscription, Window, WindowHandle, div, img, prelude::*,
 };
 
 use crate::{
     app::{self, FocusNext, FocusPrevious},
     commands,
-    components::{Button, ButtonKind, Dialog, Row},
+    components::{Button, ButtonKind, Dialog, IconButton},
     icons::Icon,
     keymap, recent_projects,
     seams::RecentProject,
-    theme::{Theme, ThemeStyled, TypeStyle, metrics},
-    window_state,
+    theme::{Theme, ThemeStyled, TypeStyle, metrics, radius},
+    thumbnail, window_state,
 };
+
+/// Pixels per point of the project pictures, for sharp high-density screens.
+const PICTURE_SCALE: f32 = 2.;
 
 /// What the start screen asks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,6 +40,8 @@ enum StartChoice {
 pub struct StartScreen {
     focus_handle: FocusHandle,
     recent: Vec<RecentProject>,
+    /// Pictures of the recent projects, as they are drawn.
+    pictures: HashMap<PathBuf, Arc<RenderImage>>,
     dialog: Option<(Entity<Dialog>, Subscription)>,
 }
 
@@ -46,11 +53,100 @@ impl Focusable for StartScreen {
 
 impl StartScreen {
     fn new(cx: &mut Context<Self>) -> Self {
+        let recent = recent_projects::load();
+        draw_pictures(&recent, cx);
         Self {
             focus_handle: cx.focus_handle(),
-            recent: recent_projects::load(),
+            recent,
+            pictures: HashMap::new(),
             dialog: None,
         }
+    }
+
+    fn forget(&mut self, folder: &std::path::Path, cx: &mut Context<Self>) {
+        recent_projects::forget(folder);
+        self.recent = recent_projects::load();
+        cx.notify();
+    }
+
+    /// One recent project: its picture, name and folder, and on hover a way
+    /// to take it off the list.
+    fn render_recent(
+        &self,
+        index: usize,
+        project: &RecentProject,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let colors = *Theme::of(cx).colors();
+        let folder = project.folder.clone();
+        let forgotten = project.folder.clone();
+        let group = gpui::SharedString::from(format!("recent-{index}"));
+        let picture = div()
+            .flex_none()
+            .w(metrics::PROJECT_PICTURE_WIDTH)
+            .h(metrics::PROJECT_PICTURE_HEIGHT)
+            .rounded(radius::R2)
+            .overflow_hidden()
+            .bg(colors.canvas)
+            .children(
+                self.pictures
+                    .get(&project.folder)
+                    .cloned()
+                    .map(|picture| img(picture).size_full().object_fit(gpui::ObjectFit::Cover)),
+            );
+        div()
+            .id(("recent", index))
+            .role(Role::Button)
+            .aria_label(format!("{}, {}", project.name, project.display_path()))
+            .tab_index(0)
+            .group(group.clone())
+            .flex()
+            .items_center()
+            .gap(metrics::SPACE_2)
+            .h(metrics::THREAD_ROW_HEIGHT)
+            .px(metrics::SPACE_2)
+            .rounded(radius::R2)
+            .cursor_pointer()
+            .hover(|style| style.bg(colors.surface_hover))
+            .focus_visible(|style| style.bg(colors.surface_hover))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.choose(&StartChoice::Recent(folder.clone()), window, cx)
+            }))
+            .child(picture)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .truncate()
+                            .type_style(TypeStyle::Ui)
+                            .text_color(colors.text)
+                            .child(project.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .type_style(TypeStyle::Label)
+                            .text_color(colors.text_2)
+                            .child(project.display_path()),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .opacity(0.)
+                    .group_hover(group, |style| style.opacity(1.))
+                    .child(
+                        IconButton::new(("forget", index), Icon::Close, "Remove from recent")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.forget(&forgotten, cx)
+                            })),
+                    ),
+            )
     }
 
     fn choose(&mut self, choice: &StartChoice, window: &mut Window, cx: &mut Context<Self>) {
@@ -100,6 +196,37 @@ impl StartScreen {
     }
 }
 
+/// Draws each recent project's picture off the UI thread, one after
+/// another, and shows each as it is ready.
+fn draw_pictures(recent: &[RecentProject], cx: &mut Context<StartScreen>) {
+    let folders: Vec<PathBuf> = recent
+        .iter()
+        .map(|project| project.folder.clone())
+        .collect();
+    let width = (f32::from(metrics::PROJECT_PICTURE_WIDTH) * PICTURE_SCALE) as u32;
+    let height = (f32::from(metrics::PROJECT_PICTURE_HEIGHT) * PICTURE_SCALE) as u32;
+    cx.spawn(async move |screen, cx| {
+        for folder in folders {
+            let source = folder.clone();
+            let picture = cx
+                .background_executor()
+                .spawn(async move { thumbnail::of_project(&source, width, height) })
+                .await;
+            let Some(picture) = picture else {
+                continue;
+            };
+            let shown = screen.update(cx, |screen, cx| {
+                screen.pictures.insert(folder, picture);
+                cx.notify();
+            });
+            if shown.is_err() {
+                break;
+            }
+        }
+    })
+    .detach();
+}
+
 /// Opens a window with the start screen.
 pub fn open(cx: &mut App) -> WindowHandle<StartScreen> {
     let bounds = window_state::centered(
@@ -133,17 +260,17 @@ pub fn show_error(window: Option<AnyWindowHandle>, message: String, cx: &mut App
 impl Render for StartScreen {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = *Theme::of(cx).colors();
+        let projects = self.recent.clone();
+        let recent: Vec<_> = projects
+            .iter()
+            .enumerate()
+            .map(|(index, project)| self.render_recent(index, project, cx).into_any_element())
+            .collect();
         let choose = |choice: StartChoice| {
             cx.listener(move |this, _: &gpui::ClickEvent, window, cx| {
                 this.choose(&choice, window, cx)
             })
         };
-        let recent = self.recent.iter().enumerate().map(|(index, project)| {
-            Row::new(("recent", index), project.name.clone())
-                .icon(Icon::Page)
-                .trailing(project.display_path())
-                .on_click(choose(StartChoice::Recent(project.folder.clone())))
-        });
         div()
             .id("start")
             .key_context(keymap::ROOT_CONTEXT)
@@ -213,9 +340,12 @@ impl Render for StartScreen {
                                 )
                                 .child(
                                     div()
+                                        .id("recent-list")
                                         .flex()
                                         .flex_col()
                                         .mx(-metrics::SPACE_2)
+                                        .max_h(metrics::RECENT_LIST_MAX)
+                                        .overflow_y_scroll()
                                         .children(recent),
                                 ),
                         )

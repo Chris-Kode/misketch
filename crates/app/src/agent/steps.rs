@@ -233,18 +233,45 @@ impl RunLog {
     }
 
     fn spent_words(&self) -> Option<String> {
-        let cost = self.cost_usd.map(|cost| match cost {
-            cost if cost < 0.01 => "<$0.01".to_owned(),
-            cost => format!("${cost:.2}"),
-        });
-        let tokens = self.tokens.map(|tokens| match tokens {
-            count if count < 1_000 => format!("{count} tokens"),
-            count if count < 1_000_000 => format!("{:.1}k tokens", count as f64 / 1_000.),
-            count => format!("{:.1}M tokens", count as f64 / 1_000_000.),
-        });
-        let words: Vec<String> = cost.into_iter().chain(tokens).collect();
-        (!words.is_empty()).then(|| words.join(" · "))
+        cost_words(self.cost_usd, self.tokens)
     }
+}
+
+/// What several runs cost together, as far as Claude Code reported it.
+#[derive(Default)]
+pub struct Spending {
+    cost_usd: Option<f64>,
+    tokens: u64,
+}
+
+impl Spending {
+    /// Counts one run.
+    pub fn add(&mut self, log: &RunLog) {
+        if let Some(cost) = log.cost_usd {
+            self.cost_usd = Some(self.cost_usd.unwrap_or(0.) + cost);
+        }
+        self.tokens += log.tokens.unwrap_or(0);
+    }
+
+    /// `$1.24 · 182.0k tokens`; `None` when nothing was reported.
+    pub fn words(&self) -> Option<String> {
+        cost_words(self.cost_usd, (self.tokens > 0).then_some(self.tokens))
+    }
+}
+
+/// `$0.12 · 18.2k tokens`, whichever are known.
+fn cost_words(cost_usd: Option<f64>, tokens: Option<u64>) -> Option<String> {
+    let cost = cost_usd.map(|cost| match cost {
+        cost if cost < 0.01 => "<$0.01".to_owned(),
+        cost => format!("${cost:.2}"),
+    });
+    let tokens = tokens.map(|tokens| match tokens {
+        count if count < 1_000 => format!("{count} tokens"),
+        count if count < 1_000_000 => format!("{:.1}k tokens", count as f64 / 1_000.),
+        count => format!("{:.1}M tokens", count as f64 / 1_000_000.),
+    });
+    let words: Vec<String> = cost.into_iter().chain(tokens).collect();
+    (!words.is_empty()).then(|| words.join(" · "))
 }
 
 /// The line of a reply whose steps were not kept: what its run changed.

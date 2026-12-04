@@ -148,9 +148,9 @@ pub struct Message {
     /// The reference images a person's message carried.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<StoredImage>,
-    /// The editor run a reply's request made. Run ids restart with the app,
-    /// so this is not kept across restarts.
-    #[serde(skip)]
+    /// The editor run a reply's request made. Run ids are never reused, so
+    /// one whose history is gone names nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<u64>,
     /// How many history entries the run made.
     #[serde(default)]

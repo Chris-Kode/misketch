@@ -278,6 +278,13 @@ pub mod metrics {
     pub const PANEL_PADDING: Pixels = SPACE_3;
     /// Gap between groups inside a panel section.
     pub const GROUP_GAP: Pixels = SPACE_2;
+    /// A recent project's picture on the start screen (DESIGN.md §8,
+    /// *Start screen*).
+    pub const PROJECT_PICTURE_WIDTH: Pixels = SPACE_7;
+    /// Its height.
+    pub const PROJECT_PICTURE_HEIGHT: Pixels = SPACE_6;
+    /// Most height of the recent projects before they scroll.
+    pub const RECENT_LIST_MAX: Pixels = px(320.);
     /// The thumbnail well of an asset tile (DESIGN.md §8).
     pub const ASSET_THUMBNAIL: Pixels = px(64.);
     /// How far the pointer moves with the button held before a press on
@@ -314,6 +321,9 @@ pub mod metrics {
     pub const COMMAND_RESULTS_MAX: usize = 8;
     /// Dialog width.
     pub const DIALOG_WIDTH: Pixels = px(400.);
+    /// Most height of a dialog's list before it scrolls (DESIGN.md §8,
+    /// *Project commands*).
+    pub const DIALOG_LIST_MAX: Pixels = px(240.);
     /// Dialog inner padding.
     pub const DIALOG_PADDING: Pixels = SPACE_4;
     /// Smallest window width.

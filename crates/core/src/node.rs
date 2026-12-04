@@ -5,7 +5,7 @@ use std::sync::LazyLock;
 use kurbo::{Affine, Point, Rect, Size, Vec2};
 use schemars::JsonSchema;
 use serde::ser::SerializeMap;
-use serde::{Deserialize, Serialize, Serializer};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::library::{BoundProperty, CollectionId, ModeId, StyleId, VariableId};
 use crate::{
@@ -199,6 +199,16 @@ pub struct ExportSetting {
     pub suffix: String,
 }
 
+/// Reads one property of a patch: a property that is written is assigned,
+/// whatever it holds, so `null` clears one that can be absent.
+fn assigned<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
 /// Declares every property a node has, once. From that single list it
 /// generates [`Node`], [`NodePatch`], compact serialization (default values
 /// are omitted) and field-by-field diffing, so adding a property is one line.
@@ -254,7 +264,7 @@ macro_rules! node_fields {
         pub struct NodePatch {
             $(
                 $(#[$meta])*
-                #[serde(skip_serializing_if = "Option::is_none")]
+                #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "assigned")]
                 pub $field: Option<$ty>,
             )*
         }

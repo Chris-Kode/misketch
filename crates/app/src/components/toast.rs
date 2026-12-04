@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use gpui::{App, IntoElement, SharedString, Window, div, prelude::*};
+use gpui::{App, IntoElement, Role, SharedString, Window, div, prelude::*};
 
 use super::popover::appear;
 use crate::{
@@ -55,6 +55,9 @@ impl RenderOnce for Toast {
             ToastKind::Error => (Icon::Error, colors.danger),
         };
         let panel = div()
+            .id(("toast-text", self.id))
+            .role(Role::Alert)
+            .aria_label(self.text.clone())
             .flex()
             .items_center()
             .gap(metrics::SPACE_2)

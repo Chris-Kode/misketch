@@ -7,8 +7,8 @@ use std::rc::Rc;
 
 use chrono::{Datelike, Local, TimeZone};
 use gpui::{
-    AnyElement, App, Entity, Hsla, ImageSource, IntoElement, SharedString, Stateful, Window, div,
-    prelude::*,
+    AnyElement, App, Entity, Hsla, ImageSource, IntoElement, Role, SharedString, Stateful, Window,
+    div, prelude::*,
 };
 use misketch_core::NodeId;
 use misketch_editor::{ActorKind, Message as Said, RunId};
@@ -127,8 +127,14 @@ impl Transcript {
         if let Place::Queued(queued) = place {
             parts.push(self.render_queued_line(view, queued, cx));
         }
+        let speaker = match message.author {
+            Author::You => "You",
+            Author::Claude => "Claude",
+        };
         div()
             .id(key)
+            .role(Role::Article)
+            .aria_label(format!("{speaker}: {}", message.text))
             .flex()
             .flex_col()
             .min_w_0()
@@ -277,6 +283,12 @@ impl Transcript {
                     .into_any_element(),
             );
             if !changes.reverted {
+                buttons.push(
+                    Button::new(("compare-run", run.0), "Compare")
+                        .kind(ButtonKind::Quiet)
+                        .on_click(run_command("run.compare", json!({ "run": run.0 })))
+                        .into_any_element(),
+                );
                 buttons.push(
                     Button::new(("revert-run", run.0), "Revert run")
                         .kind(ButtonKind::Quiet)

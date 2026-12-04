@@ -15,6 +15,7 @@
 
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -22,8 +23,8 @@ use gpui::{
     EntityInputHandler, EventEmitter, ExternalPaths, FocusHandle, Focusable, Hitbox,
     HitboxBehavior, IntoElement, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers,
     ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent,
-    Pixels, Point as ScreenPoint, ScrollEvent, ScrollHandle, SharedString, Subscription, Task,
-    UTF16Selection, Window, canvas, div, point, prelude::*, px,
+    Pixels, Point as ScreenPoint, Role, ScrollEvent, ScrollHandle, SharedString, Subscription,
+    Task, UTF16Selection, Window, canvas, div, point, prelude::*, px,
 };
 use misketch_core::NodeId;
 use misketch_editor::commands::{
@@ -41,6 +42,7 @@ use crate::{
     canvas::{
         annotations::{self, Annotations, PinRef},
         comments::{self, CommentTarget, PopoverParts},
+        compare::Compare,
         grid::PixelGrid,
         import,
         overlay::{Loupe, Overlay},
@@ -67,6 +69,7 @@ use crate::{
     keymap::RunCommand,
     session::{Session, SessionEvent},
     theme::{PresenceColor, Theme, ThemeStyled, TypeStyle, metrics, motion, radius},
+    thumbnail,
     toolbar::Tool as ToolKind,
 };
 
@@ -208,6 +211,8 @@ pub struct CanvasView {
     /// Claude in this project: the comment popover's thread and the agent
     /// tags' activity.
     agent: Entity<Agent>,
+    /// The page shown without one run.
+    compare: Option<Compare>,
     _subscriptions: Vec<Subscription>,
     _ticking: Task<()>,
 }
@@ -234,7 +239,11 @@ impl CanvasView {
                 }
                 SessionEvent::PickMode => cx.notify(),
                 SessionEvent::Picked(_) => {}
-                SessionEvent::Document => this.rescan_annotations_soon(cx),
+                SessionEvent::Document => {
+                    // The picture compares with what was there before.
+                    this.compare = None;
+                    this.rescan_annotations_soon(cx)
+                }
                 SessionEvent::Arrived(layers) => this.fade_in(layers, cx),
                 SessionEvent::Pixels
                 | SessionEvent::Selection(_)
@@ -321,6 +330,7 @@ impl CanvasView {
             presence_timer: None,
             menu: MenuSlot::default(),
             agent,
+            compare: None,
             _subscriptions: vec![subscription, agent_changes],
             _ticking: ticking,
         };
@@ -392,6 +402,67 @@ impl CanvasView {
         self.motion.map_or(self.view, |motion| motion.current())
     }
 
+    /// Shows the page without `run`, or without the latest run with `None`,
+    /// until [`CanvasView::end_compare`]; `held` if releasing the key ends
+    /// it. Asking again for the run shown ends it.
+    pub fn compare_run(&mut self, run: Option<RunId>, held: bool, cx: &mut Context<Self>) {
+        let editor = self.session.read(cx).editor();
+        let Some(run) = run.or_else(|| editor.latest_revertible_run()) else {
+            return;
+        };
+        if self.compare.as_ref().is_some_and(|shown| shown.run == run) {
+            self.end_compare(cx);
+            return;
+        }
+        let (Some(document), Some(details)) =
+            (editor.document_without(run), editor.history().run(run))
+        else {
+            return;
+        };
+        let request = details.request.clone().into();
+        let renderer = self.session.read(cx).renderer().clone();
+        let projection = self.projection();
+        let region = projection.region();
+        let area = misketch_core::geometry::Rect::from_points(
+            projection.to_page(region.origin),
+            projection.to_page(region.bottom_right()),
+        );
+        let scale = projection.zoom() * projection.scale_factor();
+        let page = self.page;
+        let drawing = cx.spawn(async move |canvas, cx| {
+            let picture = cx
+                .background_executor()
+                .spawn(async move {
+                    let image = renderer.render_area(&document, page, area, scale);
+                    Arc::new(thumbnail::upload(&image))
+                })
+                .await;
+            let _ = canvas.update(cx, |canvas, cx| {
+                if let Some(compare) = canvas.compare.as_mut() {
+                    compare.picture = Some(picture);
+                    cx.notify();
+                }
+            });
+        });
+        self.compare = Some(Compare {
+            run,
+            request,
+            held,
+            picture: None,
+            _drawing: drawing,
+        });
+        cx.notify();
+    }
+
+    /// Goes back to the file as it is. Returns whether it was comparing.
+    pub fn end_compare(&mut self, cx: &mut Context<Self>) -> bool {
+        let comparing = self.compare.take().is_some();
+        if comparing {
+            cx.notify();
+        }
+        comparing
+    }
+
     fn projection(&self) -> Projection {
         let page = self.page;
         Projection::new(page, self.current_view(), self.region, self.scale_factor)
@@ -426,6 +497,7 @@ impl CanvasView {
         let page = you.page;
         self.following = you.following.is_some();
         if self.page != page || self.written.is_none() {
+            self.compare = None;
             self.page = page;
             self.view = target;
             self.motion = None;
@@ -436,6 +508,7 @@ impl CanvasView {
             .written
             .is_none_or(|written| !same_view(written, target));
         if moved {
+            self.compare = None;
             self.written = Some(target);
             self.animate_to(target, cx);
         }
@@ -928,6 +1001,17 @@ impl CanvasView {
         if !self.focus_handle.is_focused(window) {
             return;
         }
+        if event.keystroke.key == "\\" && event.keystroke.modifiers == Modifiers::default() {
+            if !event.is_held {
+                self.compare_run(None, true, cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
+        if event.keystroke.key == "escape" && self.end_compare(cx) {
+            cx.stop_propagation();
+            return;
+        }
         if event.keystroke.key == "escape" && self.session.read(cx).picking_for().is_some() {
             self.session
                 .update(cx, |session, cx| session.stop_picking(cx));
@@ -1204,6 +1288,10 @@ impl CanvasView {
     }
 
     fn key_up(&mut self, event: &KeyUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.key == "\\" && self.compare.as_ref().is_some_and(|compare| compare.held)
+        {
+            self.end_compare(cx);
+        }
         if event.keystroke.key == "space" {
             self.space_held = false;
             cx.notify();
@@ -1214,6 +1302,10 @@ impl CanvasView {
     /// them: the canvas takes the ones that mean something else here.
     fn command(&mut self, action: &RunCommand, window: &mut Window, cx: &mut Context<Self>) {
         let id = action.id.as_ref();
+        // Esc ends a comparison before it clears the selection.
+        if id == "selection.clear" && self.end_compare(cx) {
+            return;
+        }
         if self.editing.is_some() {
             let key = match id {
                 "clipboard.copy" => Some("c"),
@@ -1884,6 +1976,8 @@ impl Render for CanvasView {
         let _ = window;
         div()
             .id("canvas")
+            .role(Role::Canvas)
+            .aria_label("Canvas")
             .key_context("Canvas")
             .when(self.editing.is_some(), |this| {
                 this.key_context(text_input::KEY_CONTEXT)
@@ -1933,6 +2027,7 @@ impl Render for CanvasView {
             .children(annotation_pins)
             .children(comment_popover)
             .children(jump)
+            .children(self.compare.as_ref().map(|compare| compare.overlay(cx)))
             .children(
                 self.menu
                     .render(cx, |canvas: &mut CanvasView| &mut canvas.menu),

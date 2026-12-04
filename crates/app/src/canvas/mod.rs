@@ -19,6 +19,7 @@
 
 pub mod annotations;
 pub mod comments;
+pub mod compare;
 #[cfg(debug_assertions)]
 pub mod demo;
 pub mod grid;
