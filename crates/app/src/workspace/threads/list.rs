@@ -86,7 +86,7 @@ impl ThreadsPanel {
             .map(|text| problem_line(text, cx));
         let content = if rows.is_empty() {
             let offered = problem.is_none() && !self.selection(cx).is_empty();
-            let line = EmptyState::new(problem.unwrap_or_else(|| EMPTY.to_owned()));
+            let line = EmptyState::new(problem.unwrap_or_else(|| EMPTY.to_owned())).marked();
             if offered {
                 line.rows(quick_action_rows()).into_any_element()
             } else {

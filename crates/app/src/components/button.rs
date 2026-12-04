@@ -269,7 +269,8 @@ impl RenderOnce for IconButton {
             (false, true) => colors.text,
             (false, false) => colors.text_2,
         };
-        let primary = self.primary;
+        // The toolbar's active tool is the one in your hand: your color.
+        let primary = self.primary || (self.active && self.in_toolbar);
         div()
             .id(self.id)
             .role(Role::Button)

@@ -1,4 +1,8 @@
+<img src="packaging/icons/misketch.svg" alt="" width="112" align="right">
+
 # misketch
+
+One canvas, two hands.
 
 misketch is a local design tool with an infinite canvas, where a person and Claude work on the same file with the same abilities. Claude is another participant in the file: it has a cursor, a name tag, a selection and entries in the history, like anyone else. Every change is a named command, and menus, shortcuts, the command bar and the agent all call the same commands, so you can watch the agent work and undo or revert what it did. A project is a plain folder on your disk.
 
@@ -14,7 +18,7 @@ misketch is built for macOS 11 or later on Apple silicon. You need:
 ```sh
 git clone https://github.com/Chris-Kode/misketch
 cd misketch
-cargo run --release -p misketch              # start screen, or the last project
+cargo run --release -p misketch              # welcome page, or the last project
 cargo run --release -p misketch -- ~/Designs/Site   # open or create a project
 ```
 

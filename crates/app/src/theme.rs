@@ -73,7 +73,8 @@ pub struct Colors {
     pub text_2: Hsla,
     /// Placeholders and disabled states only.
     pub text_3: Hsla,
-    /// Your own selection, focus ring, primary button, links.
+    /// Your color: your selection, focus ring, primary button, links and
+    /// the tool in your hand.
     pub accent: Hsla,
     /// Your selection fill, marquee, selected row tint, focus ring halo.
     pub accent_wash: Hsla,
@@ -104,8 +105,8 @@ impl Colors {
             text: hex(0x17140F),
             text_2: hex(0x6B665E),
             text_3: hex(0x8A8478),
-            accent: hex(0x1F5EFF),
-            accent_wash: rgba(31, 94, 255, 0.10),
+            accent: hex(0x17804A),
+            accent_wash: rgba(23, 128, 74, 0.12),
             on_accent: hex(0xFFFFFF),
             danger: hex(0xC9321F),
             warning: hex(0x9A6A00),
@@ -127,8 +128,8 @@ impl Colors {
             text: hex(0xEDECEC),
             text_2: hex(0xA8A49C),
             text_3: hex(0x76726A),
-            accent: hex(0x6E9BFF),
-            accent_wash: rgba(110, 155, 255, 0.16),
+            accent: hex(0x6CC287),
+            accent_wash: rgba(108, 194, 135, 0.18),
             on_accent: hex(0x100F0A),
             danger: hex(0xF0705E),
             warning: hex(0xE0B040),
@@ -167,6 +168,8 @@ impl PresenceColor {
 /// The type scale (DESIGN.md §4.2). Apply with [`ThemeStyled::type_style`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TypeStyle {
+    /// The name beside the mark: UI 28/32, 500.
+    Wordmark,
     /// Dialog titles, empty-state heading: UI 16/24, 500.
     Title,
     /// Thread messages, comments, dialog text: UI 13/20, 400.
@@ -204,6 +207,7 @@ impl TypeStyle {
     /// The concrete font settings of this style.
     pub fn font(self) -> Font {
         let (mono, size, line_height, weight) = match self {
+            Self::Wordmark => (false, 28., 32., FontWeight::MEDIUM),
             Self::Title => (false, 16., 24., FontWeight::MEDIUM),
             Self::Body => (false, 13., 20., FontWeight::NORMAL),
             Self::Ui => (false, 12., 16., FontWeight::NORMAL),
@@ -278,13 +282,29 @@ pub mod metrics {
     pub const PANEL_PADDING: Pixels = SPACE_3;
     /// Gap between groups inside a panel section.
     pub const GROUP_GAP: Pixels = SPACE_2;
-    /// A recent project's picture on the start screen (DESIGN.md §8,
-    /// *Start screen*).
-    pub const PROJECT_PICTURE_WIDTH: Pixels = SPACE_7;
+    /// The mark in the top bar (DESIGN.md §8, *Mark*).
+    pub const MARK_BAR: Pixels = ICON;
+    /// The mark above an empty page or an empty Agent view.
+    pub const MARK_EMPTY: Pixels = SPACE_6;
+    /// The mark on the welcome page and in About.
+    pub const MARK_HERO: Pixels = SPACE_7;
+    /// A recent project's picture on the welcome page (DESIGN.md §8,
+    /// *Welcome page*).
+    pub const PROJECT_PICTURE_WIDTH: Pixels = px(232.);
     /// Its height.
-    pub const PROJECT_PICTURE_HEIGHT: Pixels = SPACE_6;
-    /// Most height of the recent projects before they scroll.
-    pub const RECENT_LIST_MAX: Pixels = px(320.);
+    pub const PROJECT_PICTURE_HEIGHT: Pixels = px(144.);
+    /// The welcome page's column: three projects and the gaps between them.
+    pub const WELCOME_WIDTH: Pixels = px(744.);
+    /// The welcome window's opening width.
+    pub const WELCOME_WINDOW_WIDTH: Pixels = px(1040.);
+    /// Its opening height.
+    pub const WELCOME_WINDOW_HEIGHT: Pixels = px(760.);
+    /// Between the dots of the welcome page's grid.
+    pub const DOT_SPACING: Pixels = SPACE_4;
+    /// Where Claude's cursor sets off from, right of the mark's anchor.
+    pub const ARRIVAL_FROM_X: Pixels = px(192.);
+    /// And below it.
+    pub const ARRIVAL_FROM_Y: Pixels = px(96.);
     /// The thumbnail well of an asset tile (DESIGN.md §8).
     pub const ASSET_THUMBNAIL: Pixels = px(64.);
     /// How far the pointer moves with the button held before a press on
@@ -507,6 +527,10 @@ pub mod motion {
     pub const DONE_OUTLINE: Duration = Duration::from_millis(600);
     /// How long a `done · N changes` status stays.
     pub const DONE_STATUS: Duration = Duration::from_secs(4);
+    /// How long the welcome page waits before Claude arrives.
+    pub const ARRIVAL_PAUSE: Duration = Duration::from_millis(480);
+    /// How long Claude's cursor travels to the mark there.
+    pub const ARRIVAL_TRAVEL: Duration = Duration::from_millis(640);
     /// Popovers slide this far while fading in.
     pub const POPOVER_RISE: f32 = 4.;
 

@@ -34,22 +34,55 @@ impl CommandInfo {
     }
 }
 
-/// A project the start screen lists.
+/// The most characters of [`RecentProject::location`]: what fits under a
+/// project's picture.
+const LOCATION_CHARS: usize = 34;
+
+/// A project the welcome page lists.
 #[derive(Clone, Debug)]
 pub struct RecentProject {
     /// Project name.
     pub name: SharedString,
     /// The project folder.
     pub folder: std::path::PathBuf,
+    /// When it was last opened, in milliseconds since the Unix epoch, where
+    /// that is known.
+    pub opened: Option<u64>,
 }
 
 impl RecentProject {
-    /// The folder for display, with the home folder shortened to `~`.
-    pub fn display_path(&self) -> SharedString {
+    /// The folder the project is in, with the home folder shortened to `~`
+    /// and, where it is long, cut at its start (`…/Work/Designs`), since
+    /// the nearest folders tell projects apart.
+    pub fn location(&self) -> SharedString {
+        let parent = self.folder.parent().unwrap_or(&self.folder);
         let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-        match home.and_then(|home| self.folder.strip_prefix(home).ok().map(ToOwned::to_owned)) {
-            Some(relative) => format!("~/{}", relative.display()).into(),
-            None => self.folder.display().to_string().into(),
+        let whole = match home.and_then(|home| parent.strip_prefix(home).ok()) {
+            Some(relative) if relative.as_os_str().is_empty() => "~".to_owned(),
+            Some(relative) => format!("~/{}", relative.display()),
+            None => parent.display().to_string(),
+        };
+        cut_at_start(&whole).into()
+    }
+}
+
+/// `path` within [`LOCATION_CHARS`]: its last folders after `…/`, or the end
+/// of the last one when even that is too long.
+fn cut_at_start(path: &str) -> String {
+    let length = |text: &str| text.chars().count();
+    if length(path) <= LOCATION_CHARS {
+        return path.to_owned();
+    }
+    let room = LOCATION_CHARS - length("…/");
+    let kept = path
+        .match_indices('/')
+        .map(|(at, _)| &path[at + 1..])
+        .find(|tail| length(tail) <= room);
+    match kept {
+        Some(tail) => format!("…/{tail}"),
+        None => {
+            let skipped = length(path) - room;
+            format!("…{}", path.chars().skip(skipped).collect::<String>())
         }
     }
 }

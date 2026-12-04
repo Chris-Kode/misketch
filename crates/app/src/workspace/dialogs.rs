@@ -13,8 +13,9 @@ use serde_json::json;
 use super::Workspace;
 use crate::{
     components::{
-        Button, ButtonKind, CheckState, Checkbox, Dialog, Field, FieldEvent, ScrollArea, Select,
-        TextInput, TextInputEvent, expression::NumberEdit, field::FieldChange, select::SelectEvent,
+        Button, ButtonKind, CheckState, Checkbox, Dialog, Field, FieldEvent, Lockup, ScrollArea,
+        Select, TextInput, TextInputEvent, expression::NumberEdit, field::FieldChange,
+        select::SelectEvent,
     },
     keymap::RunCommand,
     settings::Settings,
@@ -134,13 +135,14 @@ impl Workspace {
     }
 
     pub(super) fn open_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let about = cx.new(|_| About);
         let dialog = cx.new(|cx| {
-            Dialog::new("About misketch", cx)
-                .body(format!(
-                    "misketch {}. A local design tool where people and Claude work on the same file.",
-                    env!("CARGO_PKG_VERSION")
-                ))
-                .action("Done", ButtonKind::Primary, |_, _| {}, cx)
+            Dialog::new("About misketch", cx).content(about).action(
+                "Done",
+                ButtonKind::Primary,
+                |_, _| {},
+                cx,
+            )
         });
         self.open_dialog(dialog, window, cx);
     }
@@ -151,6 +153,32 @@ impl Workspace {
         let (dialog, search) = super::shortcuts::dialog(commands, registry, window, cx);
         self.open_dialog(dialog, window, cx);
         window.focus(&search, cx);
+    }
+}
+
+/// The About dialog's content (DESIGN.md §8, *About*).
+struct About;
+
+impl Render for About {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = *Theme::of(cx).colors();
+        div()
+            .flex()
+            .flex_col()
+            .gap(metrics::SPACE_3)
+            .child(Lockup)
+            .child(
+                div()
+                    .type_style(TypeStyle::Body)
+                    .text_color(colors.text)
+                    .child("A local design tool where you and Claude work on the same file."),
+            )
+            .child(
+                div()
+                    .type_style(TypeStyle::Label)
+                    .text_color(colors.text_2)
+                    .child(concat!("Version ", env!("CARGO_PKG_VERSION"))),
+            )
     }
 }
 

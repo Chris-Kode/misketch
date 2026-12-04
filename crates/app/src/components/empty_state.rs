@@ -1,13 +1,16 @@
 //! Empty state (DESIGN.md §8): one line of `--type-body` in `--text-2` and one
-//! quiet button, or full-width rows under it. No illustration.
+//! quiet button, or full-width rows under it. No illustration; where work
+//! starts, the mark stands above the line.
 
 use gpui::{AnyElement, App, IntoElement, Role, SharedString, Window, div, prelude::*};
 
+use super::Mark;
 use crate::theme::{Theme, ThemeStyled, TypeStyle, metrics};
 
 /// A centered line of text with an optional quiet action below.
 #[derive(IntoElement)]
 pub struct EmptyState {
+    marked: bool,
     text: SharedString,
     actions: Vec<AnyElement>,
     rows: Vec<AnyElement>,
@@ -17,10 +20,17 @@ impl EmptyState {
     /// An empty state saying `text`.
     pub fn new(text: impl Into<SharedString>) -> Self {
         Self {
+            marked: false,
             text: text.into(),
             actions: Vec::new(),
             rows: Vec::new(),
         }
+    }
+
+    /// Puts the mark above the line, for a place where work starts.
+    pub fn marked(mut self) -> Self {
+        self.marked = true;
+        self
     }
 
     /// Adds an action, normally one quiet [`super::Button`].
@@ -48,6 +58,9 @@ impl RenderOnce for EmptyState {
             .gap(metrics::SPACE_2)
             .py(metrics::SPACE_4)
             .size_full()
+            .when(self.marked, |this| {
+                this.child(Mark::new(metrics::MARK_EMPTY))
+            })
             .child(
                 div()
                     .id("empty-state")

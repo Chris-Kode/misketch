@@ -229,6 +229,8 @@ const MENUS: &[(&str, &[Entry])] = &[
             Command("window.minimize"),
             Command("window.zoom"),
             Separator,
+            Command("app.welcome"),
+            Separator,
             Command("window.previous_tab"),
             Command("window.next_tab"),
             Command("window.move_tab_to_new_window"),

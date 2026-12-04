@@ -19,7 +19,7 @@ Tier 3 followed and was checked the same way, including a prototype played in th
 | Feature | Figma behavior | Tier | Status |
 |---|---|---|---|
 | New project | Creates a file in a team or drafts | 1 | done — the save panel takes the project's name and place, and the folder is created there; all project data lives in it |
-| Open / recent projects | File browser | 1 | done — open folder, recent list on the start screen |
+| Open / recent projects | File browser | 1 | done — open folder; the welcome page (*Welcome*) shows recent projects as artboards |
 | Autosave | Continuous | 1 | done — atomic writes shortly after each change |
 | Pages | Add, rename, reorder, duplicate, delete; page background color | 1 | done |
 | Version history | Named versions, restore | 3 | done — named versions kept in `.misketch/versions/` (File > Save version, Version history); the folder also works with git |
@@ -167,6 +167,7 @@ Figma's collaboration features, reinterpreted for one person and one or more age
 | Feature | Figma behavior | Tier | Status |
 |---|---|---|---|
 | Light and dark themes | System, light, dark | 1 | done |
+| Welcome and brand | — | 3 | done — the mark (a curve from your anchor to Claude's) in the top bar, filled for Claude while it is in the file; *Welcome* (`app.welcome`) and About; your color is the accent |
 | Keyboard shortcuts | Figma-compatible defaults, shortcut reference | 1 | done |
 | Menus and context menus | Main menu, right-click | 1 | done |
 | Preferences | Nudge amounts, snapping toggles, theme | 2 | done — *Settings*, which also holds Claude's default model and thinking, notifications and the Claude Code in use |

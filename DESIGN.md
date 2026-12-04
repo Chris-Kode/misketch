@@ -15,7 +15,7 @@ The brief that every screen is held to:
 | | |
 |---|---|
 | **Signature** | *Presence.* Claude is drawn as an actor: a cursor, a name tag and a selection outline in its color. It appears on the canvas, in the layer list, in the inspector, in the history, in threads and in comments. |
-| **Support 1** | *Monochrome chrome.* The interface is paper, ink and greys. Color belongs to the work on the canvas and to the actors in the file. |
+| **Support 1** | *Two hands.* The interface is paper, ink and greys. Color belongs to the work on the canvas and to the two in the file: you in green, Claude in orange. |
 | **Support 2** | *Instrument type.* Monospace for every measurement, coordinate, token name, shortcut and status. Hairlines instead of boxes. |
 | **Borrowed** | The restraint of a sober professional document: small type, one weight, plain declarative words. |
 | **Refusals** | 1. No "AI look": no sparkles, wands, glows, shimmer, gradient text or purple reserved for the agent. 2. No agent-only surface: no feature that exists only in a chat sidebar. 3. No shadows, glass or rounded cards on docked panels. |
@@ -51,12 +51,12 @@ Both themes are warm. Never use blue-greys or pure `#000` / `#FFF` for chrome.
 
 ### 3.2 Accent
 
-One accent, used only for *your own* interaction state.
+One accent, used only for *your own* interaction state. It is your color: `--presence-you` made deep enough (light) or bright enough (dark) to read on chrome. Beside Claude's orange it makes the two hands of the file.
 
 | Token | Light | Dark | Role |
 |---|---|---|---|
-| `--accent` | `#1F5EFF` | `#6E9BFF` | Your selection outline and handles, focus ring, primary button, links |
-| `--accent-wash` | `rgba(31,94,255,.10)` | `rgba(110,155,255,.16)` | Your selection fill, marquee, selected row tint |
+| `--accent` | `#17804A` | `#6CC287` | Your selection outline and handles, focus ring, primary button, links, the tool in your hand |
+| `--accent-wash` | `rgba(23,128,74,.12)` | `rgba(108,194,135,.18)` | Your selection fill, marquee, selected row tint, your message in a thread |
 | `--on-accent` | `#FFFFFF` | `#100F0A` | Text on an accent fill |
 
 ### 3.3 Presence
@@ -66,7 +66,7 @@ The actors' colors. Tag text is always `--presence-ink` (`#17140F`) in both them
 | Token | Value | Used for |
 |---|---|---|
 | `--presence-agent` | `#F2662B` | Every agent actor: cursor, name tag, selection outline, markers. Reserved: nothing else uses it |
-| `--presence-you` | `#5FA868` | You, where an author is marked beside Claude: the history marker and the comment pin |
+| `--presence-you` | `#5FA868` | You, where an author is marked beside Claude: the history marker, the comment pin and your anchor in the mark |
 
 Every agent actor is named Claude and shares `--presence-agent`: one joins the file per working thread, and its status line and its thread tell them apart.
 
@@ -83,7 +83,7 @@ Status colors mark text and 1px outlines, with a matching icon. Never use color 
 ### 3.5 Rules
 
 - No gradients anywhere in chrome.
-- Presence and accent colors never appear as panel, button or icon decoration.
+- Presence and accent colors never appear as decoration. They show who: your selection and the tool in your hand, Claude's cursor and outlines, and the two anchors of the mark (section 8, *Mark*).
 - The canvas shows the user's colors unaltered: no tint, overlay or dimming on content, except the 40% dim outside an isolated frame.
 
 ## 4. Typography
@@ -95,10 +95,11 @@ Status colors mark text and 1px outlines, with a matching icon. Never use color 
 
 ### 4.2 Scale
 
-One scale. Nothing in the client is larger than 16px except content on the canvas.
+One scale. Nothing in the client is larger than 16px except content on the canvas and the wordmark.
 
 | Token | Font | Size / line | Weight | Tracking | Use |
 |---|---|---|---|---|---|
+| `--type-wordmark` | UI | 28 / 32 | 500 | 0 | The name beside the mark, on the welcome page and in About; nothing else |
 | `--type-title` | UI | 16 / 24 | 500 | -0.16px | Dialog titles, empty-state heading |
 | `--type-body` | UI | 13 / 20 | 400 | 0 | Thread messages, comments, dialog text |
 | `--type-code` | Mono | 13 / 20 | 400 | 0 | Inline code in a reply of Claude's |
@@ -162,7 +163,7 @@ No blur, no translucency, no inner glows, no stacked shadows.
 
 ```
 ┌──────────────────────────────────────────────────────────────────────┐
-│ top bar 40px: file · page ▾                             update · zoom│
+│ top bar 40px: mark · file · page ▾                      update · zoom│
 ├──────────┬──────────────────────────────────────────┬────────────────┤
 │ layers   │                                          │ Design ·       │
 │ 240px    │                  canvas                  │ Prototype ·    │
@@ -173,7 +174,7 @@ No blur, no translucency, no inner glows, no stacked shadows.
 ```
 
 - **Canvas** fills everything not taken by a panel. It is the only region with color. A 1px dot grid in `--rule` appears from 400% zoom; rulers are optional and off by default.
-- **Top bar** (40px): file name and page switcher at the left; at the right, only the zoom level in mono, with the update affordance before it while there is one. On macOS, dragging empty top bar space more than 4px moves the window and a double-click there does the system's title bar action; a click stays a click.
+- **Top bar** (40px): the live mark (section 8, *Mark*), then the file name and page switcher at the left; at the right, only the zoom level in mono, with the update affordance before it while there is one. On macOS, dragging empty top bar space more than 4px moves the window and a double-click there does the system's title bar action; a click stays a click.
 - **Project tabs**: a project window holds one or more projects, the app's own tabs (not the system's). With two or more, a 28px strip under the top bar in `--surface` with a `--rule` hairline below shows one tab per project, sharing the width equally, divided by hairlines. Each tab shows the project name centered in `--type-ui`, truncated; the shown project's tab is `--surface-raised` with `--text`, the others `--text-2` (hover `--surface-hover`). A tab whose project has a thread at work in the background carries the agent's 6px square marker after its name. A quiet close icon button appears at a tab's left on hover; middle-click also closes. Pressing a tab shows that project (tabs act on press, as system tabs do). New and opened projects become tabs of the current window; Move tab to new window and Merge all windows split and join them. With one project there is no strip. Quitting keeps the open windows and their tabs: the next launch reopens the same projects as tabs in the same order and windows, each showing the tab it showed (a project whose folder is gone is left out, silently); `misketch <folder>` opens that project instead, and when every tab was closed before quitting, launch reopens the last project as before.
 - **Left panel** (240px, resizable 200–400): *Layers* above, *History* below, split by a draggable hairline. The upper region has two modes, *Layers* and *Assets*: both names sit in its title row, the current one in `--text`, the other in `--text-2` (hover `--text`); click a name to switch. No tabs, no underline.
 - **Right panel** (264px at first; resizable 264–480px by dragging the hairline on its left edge): one 28px title row names three modes, *Design* (how the selection looks), *Prototype* (what it does when the prototype is played) and *Agent* (your threads with Claude), switched exactly as *Layers* and *Assets* are: the current one in `--text`, the others in `--text-2` (hover `--text`). *Design* and *Prototype* sit at the left; *Agent* stands apart at the row's right end, inset 12px as the left names are. While any thread works or needs an answer, a 6px `--presence-agent` square follows the *Agent* name, 4px after it, whichever mode shows. *Design* and *Prototype* are the Inspector for the current selection; *Agent* takes the panel's full height, and the canvas stays as the last Inspector mode left it. The title row stays put while the content scrolls. Where the hairline is left when a drag ends is kept app-wide, as the window's size and place are (it suits this machine's screen, not one project): every project window opens with it, after a restart too.
@@ -256,7 +257,7 @@ Shown wherever an agent run is visible (open thread, thread row menu, comment po
 
 **Button.** 24px tall, `--radius-2`, `--type-ui`. Three kinds: *primary* (`--accent` fill, `--on-accent` text, at most one per view), *default* (1px `--rule-strong` border, `--text`), *quiet* (no border, `--text-2`, fill on hover). Destructive actions use the default kind with `--danger` text.
 
-**Icon button.** 24px square (28px in the toolbar), 16px icon in `--text-2`; hover `--surface-hover` and `--text`; active tool `--surface-active` and `--text`. Every icon button has a tooltip with its name and shortcut.
+**Icon button.** 24px square (28px in the toolbar), 16px icon in `--text-2`; hover `--surface-hover` and `--text`; a toggled state `--surface-active` and `--text`; the toolbar's active tool `--accent` fill with an `--on-accent` icon, the tool in your hand. Every icon button has a tooltip with its name and shortcut.
 
 **Field.** 24px tall, `--surface-raised`, 1px `--rule` border, `--radius-2`. A mono label sits inside at the left in `--text-3` (`X`, `Y`, `W`, `H`, `°`); the value is mono, right-aligned. Dragging the label scrubs the value. Focus: 1px `--accent` border plus a 2px `--accent-wash` ring. Fields accept arithmetic (`240/3`) and units. A field whose value can come from a variable shows a variable button at its right on hover; while bound it shows the variable's name in the token treatment (mono `--type-label`, `--surface-active` fill, `--radius-1`, 4px side padding) with a detach button after it. Numbers with a unit (`%`) may have no letter label.
 
@@ -299,7 +300,7 @@ Hover `--surface-hover`, and the time gives way to a quiet *More* icon button wi
 
 **Open thread.** Messages 16px apart, 12px side padding, kept scrolled to the newest while a reply streams. No avatar, name or header: the shape says who wrote. Hovering a message shows its time as a tooltip (`14:05`, with the date before today).
 
-- *Your message*: a block filled `--surface-raised` (in the comment popover, whose ground is that already, `--surface-hover`), `--radius-2`, 8px padding: the text in `--type-body` `--text` with its layer tags, and 8px under it the reference images it carried.
+- *Your message*: a block filled `--accent-wash`, your color, `--radius-2`, 8px padding: the text in `--type-body` `--text` with its layer tags, and 8px under it the reference images it carried.
 - *Claude's reply*: plain text in `--type-body` `--text`, no fill and no border, with light formatting only: paragraphs 8px apart; bulleted and numbered lists, items 4px apart with the marker in `--text-2` in a 16px column; bold in weight 500; inline code in `--type-code` on `--surface-active` with `--radius-1`. No headings, tables, quotes or images; anything else shows as written. A problem is `--danger` text after a 16px warning icon.
 
 Under a reply, 4px apart, whichever apply:
@@ -381,7 +382,21 @@ The commands that need a selection (`thread.ask_about_selection`, `thread.quick_
 
 **Settings** (`⌘,`). A dialog: *Appearance*, *Nudge* and *Shift-nudge* as rows (name at the left, its control 144px at the right), the two snapping checkboxes, then under the heading *Claude* in `--type-ui-strong`: *Model* and *Thinking* for new threads, the checkbox *Notify when Claude finishes*, and the Claude Code in use in mono `--type-label` `--text-2` (`Claude Code <version> · <path>`, or what to do in `--danger`) with a quiet *Look again* under it.
 
-**Start screen.** Centered, 400px wide: the line `Open a project folder, or start a new one.`, quiet *New project* and *Open project*, then *Recent*: 40px rows with a 48 × 32px picture of the project's first page (framed on its content, `--radius-2`, on `--canvas`; the well alone while it draws or when the page is empty), its name in `--type-ui` over its folder in mono `--type-label` `--text-2`, and on hover a quiet close icon button *Remove from recent*, which leaves the folder as it is. The rows scroll past 320px.
+**Mark.** misketch's sign: a curve between two 6px-or-larger square anchor points, the start of a path. The curve is `--text`; the lower left anchor is yours (`--presence-you`) and the upper right one Claude's (`--presence-agent`). Anchors are a quarter of the mark's side and never under 6px; the curve is 1.5px at 16px, in proportion above it. Three sizes: 16px in the top bar, 32px above an empty page or an empty Agent view, 48px on the welcome page and in About. The icon of the app is the same drawing on paper.
+
+- *Live mark* (top bar): your anchor is filled, since you are in the file. Claude's is filled only while an agent is in it (a thread works or waits on your answer, or an MCP client works), and otherwise a 1px `--text-2` outline. It is a quiet button in a 24px target: pressing it opens the welcome page (`app.welcome`); its tooltip reads `Welcome`, followed by `· Claude is in the file` while it is.
+- The name beside it is `misketch`, lowercase, in `--type-wordmark`. The line under the name is `One canvas, two hands`.
+
+**Welcome page** (*Welcome*, `app.welcome`; also shown at launch when there is no project to reopen). A window on `--canvas` with a 1px dot grid in `--rule-strong` every 16px, opening at 1040 × 760px. A 744px column, left-aligned:
+
+- The mark at 48px, 16px, then `misketch` in `--type-wordmark` over `One canvas, two hands` in `--type-body` `--text-2`.
+- 24px under them, *New project* (primary) and *Open project* (default), 28px tall, 8px apart.
+- *Recent* in `--type-ui-strong`, then the projects three to a row, 24px apart, scrolling. Each is drawn as an artboard: its name above like a frame title (`--type-ui` `--text-2`); a 232 × 144px picture of its first page on `--surface` with a `--rule` hairline (the well alone while it draws or when the page is empty); under it the folder it is in and `opened 14:05`, each a line of mono `--type-label` `--text-2`, a long folder cut at its start (`…/Work/Designs`).
+- Hovering or focusing a project selects it as a layer is selected: the name turns `--accent`, a 1px `--accent` outline with four 8px handles goes round the picture, a badge on its lower edge reads its page count, and a quiet close icon button *Remove from recent* stands at the right of the name.
+- With no recent projects: `Open a project folder, or start a new one.` in `--type-body` `--text-2` in the list's place, and the column is centered in the window.
+- *Arrival*, once each time the page opens: Claude's anchor is hollow; 480ms in, Claude's cursor travels to it over 640ms, the anchor fills, and the tag reads `■ Claude · done` for 4s before cursor and tag fade out. No run happens and no command is sent: it is the page's one moment, and the only place the Actor is drawn without a run. With Reduce Motion the anchor is filled from the start and no cursor shows.
+
+**About** (`app.about`). A dialog: the mark at 48px beside `misketch` and its line as on the welcome page, then `A local design tool where you and Claude work on the same file.` in `--type-body`, the version in mono `--type-label` `--text-2`, and *Done*.
 
 **Usage.** What Claude Code reported its runs cost, in mono `--type-label` `--text-2`: under the thread list `All threads · $1.24 · 182.0k tokens` (12px side padding), and after an open thread's messages `This thread · …`. Nothing when nothing was reported; deleted threads no longer count.
 
@@ -411,7 +426,7 @@ The pin is its author's avatar with the pin point at the bottom-left corner. A r
 
 **Libraries.** Other projects linked as libraries appear in the Assets panel after the file's own components, one group per library headed by its name, with the same asset tiles. When a library has changed components, styles or variables this file uses, a 6px `--accent` square follows the *Assets* name in the panel's title row and a row at the top of the Assets panel reads `N library updates` in `--text-2` with a quiet *Review* button. The *Libraries* dialog (Assets panel, File menu, command bar) lists each linked library as name in `--type-ui`, folder and counts in mono `--type-label` `--text-2`, and a missing folder in `--danger`; per library a default *N updates* button opens the list of updates (a checkbox and name per update) with *Update selected* and *Update all*, and a quiet destructive *Unlink*. *Link a library…* opens the system folder picker.
 
-**Empty states.** One line of `--type-body` in `--text-2` and at most one quiet button (none where a field next to it is the action, as the Agent composer). No illustration.
+**Empty states.** One line of `--type-body` in `--text-2` and at most one quiet button (none where a field next to it is the action, as the Agent composer). No illustration; the two places where work starts, an empty page and an empty Agent view, put the mark at 32px above their line.
 
 **Icons.** One set: 16px grid, 1.5px stroke, square caps, no fill, `currentColor`. No emoji and no two-tone icons.
 
@@ -433,6 +448,7 @@ Motion explains what changed and who changed it. It never decorates.
 - **Agent actors come and go.** An agent's cursor and tag fade in over `--duration-2` at its first target when its run starts. When the run ends, the tag shows `done · N changes` or `stopped` for 4s, then cursor and tag fade out over `--duration-2` and the actor leaves the file. A question keeps the cursor until it is answered or dismissed; an answer that starts a run keeps the same cursor and it travels on.
 - **Claude builds in view.** A new tree of layers appears one layer at a time: the frame first, then its children depth-first, the cursor travelling to each, `--build-step` apart (closer for large trees, so one build's pauses stay within `--build-limit`). While Claude is still writing the tree, its tag and steps line count the layers drafted, and each of the frame's children is built as soon as it is complete.
 - **Canvas edits are not animated**, with one exception: a layer an agent just created fades in over `--duration-2`, so the eye finds it. Everything else changes at once, whoever changed it; only the presence outline fades in.
+- **The arrival** on the welcome page (section 8) is the one motion that explains nothing but who is here. It runs once, never again while the page stays open.
 - **No loops.** No shimmer, pulse, spinner or typing dots. Work in progress is shown by the mono status and steps lines and their changing counts and seconds.
 - **Reduced motion:** all durations become 0 and new layers appear at once; remote cursors still update position; viewport moves cut; agent cursors appear and disappear at once, after the same 4s. The build keeps its pace, which is information rather than movement.
 
@@ -486,7 +502,7 @@ Thread copy:
 **Do**
 - Draw the agent with the Actor component and nothing more.
 - Give every new control a command first, then a place in the interface.
-- Keep chrome neutral; let the file and its participants carry all color.
+- Keep chrome neutral; let the file and its two participants, you and Claude, carry all color.
 - Set every value and machine name in mono.
 - Separate with hairlines and space.
 - Show what goes with a message to Claude (layer tags, images) before it is sent.
@@ -500,4 +516,5 @@ Thread copy:
 - Put Claude's replies in a bubble, or head a message with an avatar and a name.
 - Add a role, a share control or another person.
 - Add a shadow or a card inside a docked panel; the only filled blocks there are fields, the composer and your messages.
-- Introduce a third font weight, a second accent or a size above 16px.
+- Introduce a third font weight, a second accent or a size above 16px (the wordmark is the one).
+- Use the mark as a bullet, a watermark or a loading sign, or recolor its anchors.

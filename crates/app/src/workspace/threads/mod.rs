@@ -35,7 +35,7 @@ use misketch_editor::{CommentId, RunId};
 use serde_json::Value;
 
 pub(super) use self::composer::{Composer, ComposerEvent};
-pub(super) use self::transcript::{Ground, Transcript, said_message};
+pub(super) use self::transcript::{Transcript, said_message};
 use crate::{
     agent::{
         self, Agent, AgentEvent, Origin, QueuedId, Request, ThreadId, ThreadStatus, ThreadSummary,

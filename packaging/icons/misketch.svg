@@ -1,10 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
-  <!-- misketch application icon. Paper and ink from DESIGN.md (surface and text tokens):
-       one vector path between two anchor points. Regenerate the platform icons with
-       scripts/icons.sh after changing this file. -->
+  <!-- misketch application icon: the mark (DESIGN.md §8) on paper. One curve between two
+       anchor points, yours (presence-you) and Claude's (presence-agent). Regenerate the
+       platform icons with scripts/icons.sh after changing this file. -->
   <rect x="100" y="100" width="824" height="824" rx="184" fill="#F7F7F4"/>
   <rect x="101" y="101" width="822" height="822" rx="183" fill="none" stroke="#17140F" stroke-opacity="0.24" stroke-width="2"/>
   <path d="M 318 694 C 400 380, 624 644, 706 330" fill="none" stroke="#17140F" stroke-width="40" stroke-linecap="round"/>
-  <rect x="270" y="646" width="96" height="96" fill="#F7F7F4" stroke="#17140F" stroke-width="24"/>
-  <rect x="658" y="282" width="96" height="96" fill="#F7F7F4" stroke="#17140F" stroke-width="24"/>
+  <rect x="258" y="634" width="120" height="120" fill="#5FA868"/>
+  <rect x="646" y="270" width="120" height="120" fill="#F2662B"/>
 </svg>

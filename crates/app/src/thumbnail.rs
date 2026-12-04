@@ -1,5 +1,5 @@
-//! Small pictures of work: rendered images made ready for GPUI, and the
-//! picture of a project folder.
+//! Small pictures of work: rendered images made ready for GPUI, and what a
+//! project folder looks like.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -20,12 +20,27 @@ pub fn upload(image: &Image) -> RenderImage {
     RenderImage::new(vec![ImageFrame::new(buffer)])
 }
 
-/// The first page of the project in `folder`, framed on its content, as a
-/// picture `width` by `height` pixels. `None` for an empty page or a project
-/// that cannot be read. Reads the whole project: call it off the UI thread.
-pub fn of_project(folder: &Path, width: u32, height: u32) -> Option<Arc<RenderImage>> {
+/// What a project looks like from outside.
+pub struct ProjectPicture {
+    /// Its first page, framed on its content; `None` for an empty page.
+    pub image: Option<Arc<RenderImage>>,
+    /// How many pages it has.
+    pub pages: usize,
+}
+
+/// The project in `folder`, its picture `width` by `height` pixels. `None`
+/// for a project that cannot be read. Reads the whole project: call it off
+/// the UI thread.
+pub fn of_project(folder: &Path, width: u32, height: u32) -> Option<ProjectPicture> {
     let project = Project::open(folder).ok()?;
     text::fonts::register_folder(&project.fonts_folder());
+    Some(ProjectPicture {
+        image: first_page(&project, width, height),
+        pages: project.document().canvas_pages().len(),
+    })
+}
+
+fn first_page(project: &Project, width: u32, height: u32) -> Option<Arc<RenderImage>> {
     let document = project.document();
     let page = *document.canvas_pages().first()?;
     let content = document

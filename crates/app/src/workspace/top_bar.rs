@@ -1,17 +1,18 @@
-//! The top bar (DESIGN.md §6): 40px; file name and page switcher at the
-//! left; the update affordance and the zoom level in mono at the right.
+//! The top bar (DESIGN.md §6): 40px; the live mark, file name and page
+//! switcher at the left; the update affordance and the zoom level in mono at
+//! the right.
 
 use gpui::{
-    App, Context, IntoElement, MouseButton, SharedString, Window, div, prelude::*, relative,
+    App, Context, IntoElement, MouseButton, Role, SharedString, Window, div, prelude::*, relative,
 };
 use misketch_core::NodeId;
-use misketch_editor::Editor;
+use misketch_editor::{ActorKind, Editor};
 use serde_json::json;
 
 use super::Workspace;
 use crate::{
     app, commands,
-    components::{Button, Menu, tooltip::Tooltip},
+    components::{Button, Mark, Menu, button::focus_handle_for, tooltip::Tooltip},
     icons::Icon,
     keymap::RunCommand,
     theme::{Theme, ThemeStyled, TypeStyle, metrics, motion, radius},
@@ -116,6 +117,11 @@ impl Workspace {
                     .min_w_0()
                     .child(
                         div()
+                            .on_mouse_down(MouseButton::Left, app::keep_press)
+                            .child(self.render_mark(window, cx)),
+                    )
+                    .child(
+                        div()
                             .type_style(TypeStyle::UiStrong)
                             .text_color(colors.text)
                             .truncate()
@@ -138,6 +144,49 @@ impl Workspace {
                     .children(self.render_update(cx))
                     .child(zoom_control),
             )
+    }
+
+    /// The live mark: Claude's anchor is filled while an agent is in the
+    /// file. Pressing it opens the welcome page.
+    fn render_mark(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let id = gpui::ElementId::from("mark");
+        let focus = focus_handle_for(&id, window, cx);
+        let claude_present = self.agent.read(cx).needs_attention()
+            || self
+                .session
+                .read(cx)
+                .editor()
+                .actors()
+                .any(|actor| actor.kind == ActorKind::Agent);
+        let name = if claude_present {
+            "Welcome · Claude is in the file"
+        } else {
+            "Welcome"
+        };
+        let theme = Theme::of(cx);
+        let colors = *theme.colors();
+        div()
+            .id(id)
+            .role(Role::Button)
+            .aria_label(name)
+            .track_focus(&focus)
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(metrics::HIT_TARGET)
+            .rounded(radius::R2)
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .cursor_pointer()
+            .hover(|style| style.bg(colors.surface_hover))
+            .focus_visible(|style| style.focus_ring(theme))
+            .tooltip(Tooltip::builder(name, None))
+            .tooltip_show_delay(motion::TOOLTIP_DELAY)
+            .on_click(|_, window, cx| {
+                window.dispatch_action(Box::new(RunCommand::new("app.welcome")), cx)
+            })
+            .child(Mark::new(metrics::MARK_BAR).claude_present(claude_present))
     }
 
     /// The update affordance: progress or an answer in `--text-2`, an error

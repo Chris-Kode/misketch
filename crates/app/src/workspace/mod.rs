@@ -942,6 +942,7 @@ impl Workspace {
                         .occlude()
                         .type_style(crate::theme::TypeStyle::Body)
                         .text_color(Theme::of(cx).colors().text_2)
+                        .child(crate::components::Mark::new(metrics::MARK_EMPTY))
                         .child("This page is empty.")
                         .child(
                             div()

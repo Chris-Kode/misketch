@@ -22,6 +22,7 @@ use crate::{
 /// Commands only the shell can do: id, label, JSON arguments, shortcut.
 const SHELL: &[(&str, &str, &str, Option<&str>)] = &[
     ("app.about", "About misketch", NO_ARGUMENTS, None),
+    ("app.welcome", "Welcome", NO_ARGUMENTS, None),
     ("app.preferences", "Settings…", NO_ARGUMENTS, Some("cmd-,")),
     ("app.hide", "Hide misketch", NO_ARGUMENTS, Some("cmd-h")),
     (
@@ -573,7 +574,7 @@ pub fn init(cx: &mut App) {
 pub fn is_app_command(id: &str) -> bool {
     matches!(
         id,
-        "app.quit" | "app.hide" | "app.hide_others" | "app.show_all"
+        "app.quit" | "app.welcome" | "app.hide" | "app.hide_others" | "app.show_all"
     ) || id.starts_with("file.")
 }
 
@@ -602,6 +603,7 @@ pub fn run_window_command(id: &str, window: &mut Window, cx: &mut App) -> bool {
 pub fn run_app_command(id: &str, cx: &mut App) {
     match id {
         "app.quit" => cx.quit(),
+        "app.welcome" => crate::start_screen::show(cx),
         "app.hide" => cx.hide(),
         "app.hide_others" => cx.hide_other_apps(),
         "app.show_all" => cx.unhide_other_apps(),
