@@ -79,7 +79,7 @@ impl DesignCheck {
         let editor = self.session.read(cx).editor();
         let findings = editor
             .actor(editor.you())
-            .map(|you| editor.document().check_design(you.page))
+            .map(|you| editor.document().check_design(you.page, &[]))
             .unwrap_or_default();
         if findings != self.findings {
             self.chosen = None;

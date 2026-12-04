@@ -85,6 +85,10 @@ const SHELL: &[(&str, &str, &str, Option<&str>)] = &[
         Some("shift-f6"),
     ),
     ("file.import", "Import…", NO_ARGUMENTS, None),
+    ("file.import_web", "Import web page…", NO_ARGUMENTS, None),
+    ("file.import_tokens", "Import tokens…", NO_ARGUMENTS, None),
+    ("file.export_tokens", "Export tokens…", NO_ARGUMENTS, None),
+    ("project.sample", "New sample project…", NO_ARGUMENTS, None),
     ("library.manage", "Libraries…", NO_ARGUMENTS, None),
     ("version.save_named", "Save version…", NO_ARGUMENTS, None),
     ("version.history", "Version history…", NO_ARGUMENTS, None),
@@ -155,6 +159,24 @@ const SHELL: &[(&str, &str, &str, Option<&str>)] = &[
         r#"{"action":"variations"}"#,
         None,
     ),
+    (
+        "thread.example",
+        "Try: Design a mobile sign-in screen",
+        r#"{"example":"sign_in"}"#,
+        None,
+    ),
+    (
+        "thread.example",
+        "Try: Design a three-plan pricing section",
+        r#"{"example":"pricing"}"#,
+        None,
+    ),
+    (
+        "thread.example",
+        "Try: Check this page and fix problems",
+        r#"{"example":"check"}"#,
+        None,
+    ),
     // Escape twice is watched for by the agent itself (DESIGN.md §7.5); the
     // shortcut is shown, never bound.
     (
@@ -199,6 +221,15 @@ pub fn quick_actions() -> impl Iterator<Item = (&'static str, &'static str)> {
         .iter()
         .filter(|(id, ..)| *id == "thread.quick_action")
         .map(|(_, label, arguments, _)| (*label, *arguments))
+}
+
+/// The example requests an empty Agent view offers: each one's words and its
+/// arguments for `thread.example`, as JSON.
+pub fn example_requests() -> impl Iterator<Item = (&'static str, &'static str)> {
+    SHELL
+        .iter()
+        .filter(|(id, ..)| *id == "thread.example")
+        .map(|(_, label, arguments, _)| (label.trim_start_matches("Try: "), *arguments))
 }
 
 /// Shell commands that act on the selection, disabled without one.
@@ -574,8 +605,13 @@ pub fn init(cx: &mut App) {
 pub fn is_app_command(id: &str) -> bool {
     matches!(
         id,
-        "app.quit" | "app.welcome" | "app.hide" | "app.hide_others" | "app.show_all"
-    ) || id.starts_with("file.")
+        "app.quit"
+            | "app.welcome"
+            | "app.hide"
+            | "app.hide_others"
+            | "app.show_all"
+            | "project.sample"
+    )
 }
 
 /// Runs a window command on `window`: close, minimize, zoom, full screen.
@@ -609,6 +645,7 @@ pub fn run_app_command(id: &str, cx: &mut App) {
         "app.show_all" => cx.unhide_other_apps(),
         "project.new" => prompt_for_new_project(open_window, cx),
         "project.open" => prompt_for_project(open_window, cx),
+        "project.sample" => prompt_for_sample_project(open_window, cx),
         _ => {}
     }
 }
@@ -626,7 +663,25 @@ pub fn open_window(folder: PathBuf, cx: &mut App) {
 /// Linux session used only for verification), `open` receives
 /// `~/misketch/Untitled`.
 pub fn prompt_for_new_project(open: impl FnOnce(PathBuf, &mut App) + 'static, cx: &mut App) {
-    let chosen = cx.prompt_for_new_path(&new_project_home(), Some("Untitled"));
+    prompt_for_folder_to_make("Untitled", open, cx);
+}
+
+/// Asks where the sample project goes, as [`prompt_for_new_project`] does,
+/// fills it, and hands the folder to `open`.
+pub fn prompt_for_sample_project(open: impl FnOnce(PathBuf, &mut App) + 'static, cx: &mut App) {
+    let make = |folder: PathBuf, cx: &mut App| match crate::sample::create(&folder) {
+        Ok(()) => open(folder, cx),
+        Err(message) => crate::workspace::show_error(message, cx),
+    };
+    prompt_for_folder_to_make("misketch sample", make, cx);
+}
+
+fn prompt_for_folder_to_make(
+    name: &str,
+    open: impl FnOnce(PathBuf, &mut App) + 'static,
+    cx: &mut App,
+) {
+    let chosen = cx.prompt_for_new_path(&new_project_home(), Some(name));
     cx.spawn(async move |cx| {
         let Some(folder) = chosen_or_fallback(chosen.await) else {
             return;

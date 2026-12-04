@@ -42,6 +42,11 @@ pub(crate) fn write(painter: &Painter, root: NodeId, bounds: Option<Rect>) -> St
             painter.document.world_transform(parent)
         });
     writer.write_node(&mut body, root, parent);
+    // The view box is in page coordinates, while a layer's transform is
+    // relative to its parent.
+    if parent != Affine::IDENTITY {
+        body = format!(r#"<g transform="{}">{body}</g>"#, matrix(parent));
+    }
     let zoom = painter.zoom;
     let mut svg = String::new();
     let _ = write!(

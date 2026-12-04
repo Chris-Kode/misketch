@@ -23,7 +23,7 @@ Tier 3 followed and was checked the same way, including a prototype played in th
 | Autosave | Continuous | 1 | done — atomic writes shortly after each change |
 | Pages | Add, rename, reorder, duplicate, delete; page background color | 1 | done |
 | Version history | Named versions, restore | 3 | done — named versions kept in `.misketch/versions/` (File > Save version, Version history); the folder also works with git |
-| Import | `.fig`, Sketch, images, SVG, PDF | 2 | done for images and SVG (File > Import, drop, paste); `.fig` and Sketch are `out` (closed or large formats) |
+| Import | `.fig`, Sketch, images, SVG, PDF | 2 | done for images and SVG (File > Import, drop, paste) and for web pages (File > Import web page…, `import.web`: a running page or site, rendered in a headless Chromium-based browser, as editable layers); `.fig` and Sketch are `out` (closed or large formats) |
 | Export | PNG, JPG, SVG, PDF, WebP; scales; suffixes; slices; export presets per layer | 2 | done |
 | Libraries across files | Publish and consume team libraries | 3 | done — link project folders (File › Libraries…), insert their components from Assets, review and accept updates |
 | Branching, teams, permissions, sharing links | Cloud collaboration | — | out — one person with their agent: no roles, sharing or other people |
@@ -138,7 +138,8 @@ Tier 3 followed and was checked the same way, including a prototype played in th
 | Feature | Figma behavior | Tier | Status |
 |---|---|---|---|
 | Inspect | Sizes, spacing, colors, typography of the selection | 2 | done — the inspector already shows exact values in mono |
-| Code | CSS, iOS, Android snippets | 3 | done — CSS, SwiftUI and Jetpack Compose snippets in the Handoff section, copy as SVG and PNG; what a language cannot say exactly is left out with a comment |
+| Code | CSS, iOS, Android snippets | 3 | done — CSS, SwiftUI and Jetpack Compose snippets in the Handoff section, copy as SVG and PNG; what a language cannot say exactly is left out with a comment. A whole frame as an HTML document or a React component with Tailwind classes (`layer.html`, `layer.react`), saved with its images by `code.export` |
+| Token sync | Variables to and from a codebase | 2 | done — `tokens.import` and `tokens.export`: CSS custom properties (theme blocks as modes, Tailwind `@theme`) and design token JSON; writing into an existing CSS file changes only the values that differ. On demand, not watched |
 | Annotations, measurements, ready-for-dev status | Dev Mode | 3 | done — a status on frames, components and sections with a badge on the canvas, annotations with pinned property values, ⌥-hover measurements (`layer.measure` for the agent) |
 | MCP for code agents | Figma's Dev Mode MCP server | 1 | done — `misketch mcp` exposes the whole command set, not only read access |
 
@@ -157,7 +158,7 @@ Figma's collaboration features, reinterpreted for one person and one or more age
 | Agent control | — | 1 | done — stop, revert run, follow, from the thread, the history and the comment; *Show changes* selects what a run touched; *Jump to Claude* on the canvas edge goes to a working cursor out of view; with several threads at work each cursor tag names its thread; `esc` twice stops all runs |
 | External MCP servers | Plugins and widgets | 2 | done — local and remote MCP servers passed to Claude Code, a project's own only once the person allows them; plugins as such are `out` |
 | Variations | — | 3 | done — *Ask Claude for 3 variations*, then *Keep this variation* (`variation.keep`) |
-| Design check | Accessibility and design lint plugins | 3 | done — `design.check` and the *Check design…* panel: text contrast, tap target size, colors outside variables and styles |
+| Design check | Accessibility and design lint plugins | 3 | done — `design.check` and the *Check design…* panel: text contrast, clipped text, tap target size, colors outside variables and styles, near-miss alignment and uneven spacing; Claude runs it on what it changed before it finishes |
 | Project brief | — | 3 | done — *Project brief…* edits the project's `CLAUDE.md` |
 | Usage | — | 3 | done — cost and tokens per thread and for the project |
 | Figma AI features | First draft, rename layers, replace content, make image, remove background | 2 | covered by the agent using the command set, with quick actions (rename layers, tidy the layout, make it responsive) in a layer's context menu; image generation needs an MCP server that provides it |
@@ -167,7 +168,7 @@ Figma's collaboration features, reinterpreted for one person and one or more age
 | Feature | Figma behavior | Tier | Status |
 |---|---|---|---|
 | Light and dark themes | System, light, dark | 1 | done |
-| Welcome and brand | — | 3 | done — the mark (a curve from your anchor to Claude's) in the top bar, filled for Claude while it is in the file; *Welcome* (`app.welcome`) and About; your color is the accent |
+| Welcome and brand | — | 3 | done — the mark (a curve from your anchor to Claude's) in the top bar, filled for Claude while it is in the file; *Welcome* (`app.welcome`) and About; your color is the accent. A sample project (`project.sample`) and example requests in an empty Agent view |
 | Keyboard shortcuts | Figma-compatible defaults, shortcut reference | 1 | done |
 | Menus and context menus | Main menu, right-click | 1 | done |
 | Preferences | Nudge amounts, snapping toggles, theme | 2 | done — *Settings*, which also holds Claude's default model and thinking, notifications and the Claude Code in use |

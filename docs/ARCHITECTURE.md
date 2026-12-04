@@ -7,14 +7,14 @@ misketch is a local design tool (in the spirit of Figma) where a person and an a
 ```
 crates/core     misketch-core     document model, edits, geometry, text layout, auto layout, project files
 crates/render   misketch-render   document → pixels, tiles for the canvas, export (PNG, JPG, WebP, SVG, PDF)
-crates/import   misketch-import   files from other tools → layers (SVG)
+crates/import   misketch-import   files and web pages from elsewhere → layers
 crates/editor   misketch-editor   actors, selection, the command set, per-actor history
 crates/agent    misketch-agent    Claude Code process driver, MCP server exposing the command set
 crates/update   misketch-update   self-update from GitHub releases
 crates/app      misketch (bin)    the GPUI client: canvas, panels, tools, command bar, thread
 ```
 
-Dependencies point one way: `core ← render, import ← editor ← agent ← app`, and `update ← app`. Only `app` depends on GPUI. Everything below `app` is headless, so the whole product can run without a window (`misketch mcp`, exports, the agent editing a project that is not open).
+Dependencies point one way: `core ← render, import ← editor ← agent ← app`, and `update ← app` (`agent` and `app` also use `import` directly, to capture a web page off the editor's thread). Only `app` depends on GPUI. Everything below `app` is headless, so the whole product can run without a window (`misketch mcp`, exports, the agent editing a project that is not open).
 
 Each crate hides one body of knowledge behind a small interface:
 
@@ -22,7 +22,7 @@ Each crate hides one body of knowledge behind a small interface:
 |---|---|---|
 | `core` | How the tree stays consistent, how undo data is captured, fonts and shaping, flex layout, the on-disk format | `Document`, `document.edit()` → `Change`, `text::layout`, `Project::open/save` |
 | `render` | Rasterization, caching, tiling, encoders | `Renderer::render(&Document, node, scale) -> Image`, a canvas tile source, `export(...)` |
-| `import` | Foreign file formats | `import_svg(&mut edit, &assets, svg, parent) -> NodeId` |
+| `import` | Foreign file formats, driving a headless browser | `import_svg(&mut edit, &assets, svg, parent) -> NodeId`, `capture_page(url, width)`, `import_page(&mut edit, &assets, capture, parent)` |
 | `editor` | Actor state, command dispatch, history bookkeeping | `Editor::run(actor, command)`, `Editor::commands()`, read accessors |
 | `agent` | The Claude Code stream-json protocol, MCP wire protocol, process lifecycle | `Agent::send(prompt)`, an event stream, `serve_mcp(editor)` |
 | `update` | GitHub API, asset selection, verification, swapping the binary | `Updater::check()`, `Updater::install(release)` |
@@ -74,6 +74,12 @@ The parity rules in DESIGN.md §2 are implemented here, not in the UI.
 - **History** is one list; every entry names its actor and command. Undo is per actor. Consecutive entries of one agent request form a **run** that anyone can revert as one step; a run that changed nothing leaves no group behind.
 - Direct manipulation (dragging, scrubbing a field) previews through the same command with a gesture id, and the gesture is coalesced into one history entry when it ends.
 - Things only the host application can do (open a file dialog, toggle a panel, quit) are still commands; the editor queues a `HostAction` that the app drains.
+
+## Design and code
+
+- **Web import** is two steps, because one waits and one edits. `import::capture_page` starts the installed Chromium-based browser headless with a throwaway profile, talks to it over the DevTools protocol, and runs `snapshot.js`, which returns measured boxes with colors and shadows already parsed, so no CSS is read in Rust. `import.web` takes that capture; the tool server and the app capture on their own threads first. Only `https`, and `http` on this machine, are opened.
+- **Code export** (`editor`, `web.rs`) builds one element tree from the same declarations `layer.css` shows, and writes it as HTML or as React with Tailwind classes. Shapes CSS cannot draw become SVG images.
+- **Tokens** (`editor`, `tokens.rs`) owns CSS and design token JSON in both directions. A token and a variable are the same when their names make the same custom property.
 
 ## Rendering (`render`)
 

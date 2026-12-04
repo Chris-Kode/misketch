@@ -1,4 +1,7 @@
-//! Code for developer handoff: a layer's CSS and its SVG markup.
+//! Code for developer handoff: a layer as CSS, SVG, HTML, React, SwiftUI or
+//! Compose.
+
+use std::path::PathBuf;
 
 use misketch_core::{ExportFormat, ExportSetting, NodeId};
 use schemars::JsonSchema;
@@ -7,13 +10,154 @@ use serde::{Deserialize, Serialize};
 pub use crate::css::LayerCss;
 use crate::css::layer_css;
 use crate::registry::Registry;
-use crate::{Category, Command, CommandError, CommandKind, Context, Targets};
+use crate::web::{self, WebCode, WebFormat};
+use crate::{
+    Category, Command, CommandError, CommandKind, Context, ExportFile, HostAction, Targets,
+};
 
 pub(super) fn register(registry: &mut Registry) {
     registry.add::<LayerCssQuery>();
     registry.add::<LayerSvg>();
     registry.add::<LayerSwiftUi>();
     registry.add::<LayerCompose>();
+    registry.add::<LayerHtml>();
+    registry.add::<LayerReact>();
+    registry.add::<CodeExport>();
+}
+
+/// Reads a layer as an HTML document.
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
+pub struct LayerHtml {
+    /// The layer. Defaults to the first selected layer.
+    pub layer: Option<NodeId>,
+}
+
+impl Command for LayerHtml {
+    type Output = WebCode;
+    const ID: &'static str = "layer.html";
+    const LABEL: &'static str = "Copy as HTML";
+    const DESCRIPTION: &'static str = "Writes one HTML document, with its style sheet, for a layer and everything in it: auto layout as flexbox, other containers with absolute positions, bound variables as custom properties, shapes CSS cannot draw as inline SVG images. Returns `code`, `variables` and `images` (files the code refers to: copy each `source` to `path` beside the HTML).";
+    const CATEGORY: Category = Category::Handoff;
+    const KIND: CommandKind = CommandKind::Query;
+    const NEEDS_SELECTION: bool = true;
+
+    fn run(self, context: &mut Context) -> Result<WebCode, CommandError> {
+        web_code(context, self.layer, WebFormat::Html)
+    }
+}
+
+/// Reads a layer as a React component styled with Tailwind.
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
+pub struct LayerReact {
+    /// The layer. Defaults to the first selected layer.
+    pub layer: Option<NodeId>,
+}
+
+impl Command for LayerReact {
+    type Output = WebCode;
+    const ID: &'static str = "layer.react";
+    const LABEL: &'static str = "Copy as React";
+    const DESCRIPTION: &'static str = "Writes a React component (JSX) with Tailwind CSS classes for a layer and everything in it: auto layout as flexbox, other containers with absolute positions, bound variables as `var(--name, value)`. Returns `code`, `variables` and `images` (files the code refers to: copy each `source` to `path`). Adapt it to the codebase's own components and tokens before using it.";
+    const CATEGORY: Category = Category::Handoff;
+    const KIND: CommandKind = CommandKind::Query;
+    const NEEDS_SELECTION: bool = true;
+
+    fn run(self, context: &mut Context) -> Result<WebCode, CommandError> {
+        web_code(context, self.layer, WebFormat::React)
+    }
+}
+
+fn web_code(
+    context: &mut Context,
+    layer: Option<NodeId>,
+    format: WebFormat,
+) -> Result<WebCode, CommandError> {
+    let layer = one_layer(context, layer)?;
+    context.note_read([layer]);
+    Ok(write_web(context, layer, format))
+}
+
+fn write_web(context: &Context, layer: NodeId, format: WebFormat) -> WebCode {
+    web::write(
+        context.document(),
+        context.assets(),
+        context.renderer(),
+        layer,
+        format,
+    )
+    .expect("targets exist")
+}
+
+/// The kind of files [`CodeExport`] writes.
+#[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CodeFormat {
+    /// An HTML document.
+    #[default]
+    Html,
+    /// A React component with Tailwind classes.
+    React,
+}
+
+/// Writes layers as code files.
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
+pub struct CodeExport {
+    /// Layers to write, one file each. Omit to use the selection.
+    #[serde(default)]
+    pub layers: Targets,
+    /// `html` (the default) or `react`.
+    #[serde(default)]
+    pub format: CodeFormat,
+    /// Folder to write to. Defaults to the project's `exports/` folder.
+    pub path: Option<PathBuf>,
+}
+
+impl Command for CodeExport {
+    type Output = Vec<String>;
+    const ID: &'static str = "code.export";
+    const LABEL: &'static str = "Export code";
+    const DESCRIPTION: &'static str = "Has the application write each layer as an HTML or React file, with the images it refers to in `assets/`, to a folder. Returns the file names.";
+    const CATEGORY: Category = Category::Export;
+    const KIND: CommandKind = CommandKind::Host;
+    const NEEDS_SELECTION: bool = true;
+
+    fn run(self, context: &mut Context) -> Result<Vec<String>, CommandError> {
+        let layers = context.targets(&self.layers)?;
+        let format = match self.format {
+            CodeFormat::Html => WebFormat::Html,
+            CodeFormat::React => WebFormat::React,
+        };
+        let mut files: Vec<ExportFile> = Vec::new();
+        for layer in layers {
+            let written = write_web(context, layer, format);
+            let name = context
+                .document()
+                .node(layer)
+                .map(|node| node.name.clone())
+                .unwrap_or_default();
+            files.push(ExportFile {
+                name: web::file_name(&name, format),
+                bytes: written.code.into_bytes(),
+            });
+            for image in written.images {
+                if files.iter().any(|file| file.name == image.path) {
+                    continue;
+                }
+                if let Some(bytes) = context.assets().get(&image.asset) {
+                    files.push(ExportFile {
+                        name: image.path,
+                        bytes: bytes.to_vec(),
+                    });
+                }
+            }
+        }
+        let names = files.iter().map(|file| file.name.clone()).collect();
+        context.host(HostAction::WriteFiles {
+            folder: self.path,
+            files,
+        });
+        Ok(names)
+    }
 }
 
 /// Code in a language other than CSS, as returned by [`LayerSwiftUi`] and
@@ -99,7 +243,7 @@ impl Command for LayerCssQuery {
     fn run(self, context: &mut Context) -> Result<LayerCss, CommandError> {
         let layer = one_layer(context, self.layer)?;
         context.note_read([layer]);
-        Ok(layer_css(context.document(), layer).expect("targets exist"))
+        Ok(layer_css(context.document(), context.assets(), layer).expect("targets exist"))
     }
 }
 

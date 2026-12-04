@@ -2,8 +2,8 @@
 
 use base64::Engine;
 use kurbo::Point;
-use misketch_core::NodeId;
-use misketch_import::import_svg;
+use misketch_core::{Edit, NodeId, NodeKind};
+use misketch_import::{import_page, import_svg};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -15,6 +15,7 @@ use crate::{Category, Command, CommandError, CommandKind, Context};
 pub(super) fn register(registry: &mut Registry) {
     registry.add::<ImportSvg>();
     registry.add::<ImageImport>();
+    registry.add::<ImportWeb>();
 }
 
 /// Imports SVG as layers.
@@ -47,15 +48,83 @@ impl Command for ImportSvg {
         let id = context.edit(|edit| {
             let id = import_svg(edit, &assets, &self.svg, parent)
                 .map_err(|error| CommandError::failed(error.to_string()))?;
-            let size = edit.node(id).map(|node| node.size).unwrap_or_default();
-            let position = match (self.x, self.y) {
-                (None, None) => Point::new(
-                    (center.x - size.width / 2.0).round(),
-                    (center.y - size.height / 2.0).round(),
-                ),
-                (x, y) => Point::new(x.unwrap_or_default(), y.unwrap_or_default()),
-            };
-            edit.update(id, |node| node.set_position(position));
+            place(edit, id, center, self.x, self.y);
+            Ok(id)
+        })?;
+        context.select([id]);
+        Ok(CreatedLayer { id })
+    }
+}
+
+/// Puts the imported layer at `x`, `y`, or centers it on `center` when
+/// neither is given.
+fn place(edit: &mut Edit, id: NodeId, center: Point, x: Option<f64>, y: Option<f64>) {
+    let size = edit.node(id).map(|node| node.size).unwrap_or_default();
+    let position = match (x, y) {
+        (None, None) => Point::new(
+            (center.x - size.width / 2.0).round(),
+            (center.y - size.height / 2.0).round(),
+        ),
+        (x, y) => Point::new(x.unwrap_or_default(), y.unwrap_or_default()),
+    };
+    edit.update(id, |node| node.set_position(position));
+}
+
+/// The room between a page's content and what is put beside it.
+const BESIDE_GAP: f64 = 80.0;
+
+/// Where something large goes without covering anything: right of what is on
+/// the page `parent`, level with its top. `None` if `parent` is not a page
+/// with content.
+fn beside_page_content(context: &Context, parent: NodeId) -> Option<Point> {
+    let document = context.document();
+    if document.node(parent)?.kind != NodeKind::Page {
+        return None;
+    }
+    let content = document.bounds_of(document.children(parent).iter().copied())?;
+    Some(Point::new(
+        (content.x1 + BESIDE_GAP).round(),
+        content.y0.round(),
+    ))
+}
+
+/// Imports a captured web page as layers.
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
+pub struct ImportWeb {
+    /// The page as misketch captured it.
+    pub capture: String,
+    /// The frame, group, section or page to import into. Defaults to the
+    /// current page.
+    pub parent: Option<NodeId>,
+    /// X of the imported frame in the parent's coordinates. Omit `x` and `y`
+    /// to put it beside what is on the page (or center it in the parent
+    /// container, or in the view of an empty page).
+    pub x: Option<f64>,
+    /// Y of the imported frame in the parent's coordinates.
+    pub y: Option<f64>,
+}
+
+impl Command for ImportWeb {
+    type Output = CreatedLayer;
+    const ID: &'static str = "import.web";
+    const LABEL: &'static str = "Import web page";
+    const DESCRIPTION: &'static str = "Turns a rendered web page into editable layers inside a new frame the size of the page, and selects it: boxes as frames with their fills, borders, radii and shadows, text as text layers, images and inline SVG, with auto layout where children are evenly stacked. Returns the frame's id. Check the result with canvas.screenshot.";
+    const CATEGORY: Category = Category::Create;
+    const KIND: CommandKind = CommandKind::Edit;
+
+    fn run(self, context: &mut Context) -> Result<CreatedLayer, CommandError> {
+        let parent = container(context, self.parent)?;
+        let center = default_center(context, parent);
+        let beside = beside_page_content(context, parent);
+        let (x, y) = match (self.x, self.y, beside) {
+            (None, None, Some(free)) => (Some(free.x), Some(free.y)),
+            (x, y, _) => (x, y),
+        };
+        let assets = context.assets().clone();
+        let id = context.edit(|edit| {
+            let id = import_page(edit, &assets, &self.capture, parent)
+                .map_err(|error| CommandError::failed(error.to_string()))?;
+            place(edit, id, center, x, y);
             Ok(id)
         })?;
         context.select([id]);

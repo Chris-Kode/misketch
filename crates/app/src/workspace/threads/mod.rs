@@ -40,6 +40,7 @@ use crate::{
     agent::{
         self, Agent, AgentEvent, Origin, QueuedId, Request, ThreadId, ThreadStatus, ThreadSummary,
     },
+    commands,
     components::{
         Button, ButtonKind, Dialog, IconButton, Menu, MenuSlot, TextInput, TextInputEvent,
         row::rename_field,
@@ -190,7 +191,7 @@ impl ThreadsPanel {
         });
         // The empty list offers quick actions while something is selected.
         let selecting = cx.subscribe(&session, |this, _, event: &SessionEvent, cx| {
-            if matches!(event, SessionEvent::Selection(_)) && this.shown == Shown::List {
+            if matches!(event, SessionEvent::Selection(_)) && this.open_id().is_none() {
                 cx.notify();
             }
         });
@@ -291,6 +292,17 @@ impl ThreadsPanel {
                 self.show_draft(window, cx);
                 self.composer
                     .update(cx, |composer, cx| composer.show_selection(cx));
+            }
+            "thread.example" => {
+                let words = commands::example_requests()
+                    .find(|(_, example)| {
+                        serde_json::from_str::<Value>(example).is_ok_and(|it| it == arguments)
+                    })
+                    .map(|(words, _)| words);
+                if let Some(words) = words {
+                    self.composer
+                        .update(cx, |composer, cx| composer.suggest(words, window, cx));
+                }
             }
             "thread.quick_action" => {
                 let action = arguments

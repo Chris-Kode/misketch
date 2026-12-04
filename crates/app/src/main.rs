@@ -24,6 +24,7 @@ mod keymap;
 mod menu_bar;
 mod presentation;
 mod recent_projects;
+mod sample;
 mod seams;
 mod session;
 mod settings;

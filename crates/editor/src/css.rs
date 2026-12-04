@@ -5,9 +5,9 @@
 use std::collections::BTreeMap;
 
 use misketch_core::{
-    BlendMode, BoundProperty, Color, CrossAlign, Document, Effect, GradientKind, LayoutMode,
-    LetterSpacing, LineHeight, Node, NodeId, NodeKind, Paint, PaintKind, PrimaryAlign, Sizing,
-    StrokeAlign, TextAlign, TextCase, TextDecoration, VariableValue,
+    Assets, BlendMode, BoundProperty, Color, CrossAlign, Document, Effect, GradientKind,
+    LayoutMode, LetterSpacing, LineHeight, Node, NodeId, NodeKind, Paint, PaintKind, PrimaryAlign,
+    Sizing, StrokeAlign, TextAlign, TextCase, TextDecoration, VariableValue,
 };
 
 /// A layer's CSS: declarations, and the custom properties they use with
@@ -22,13 +22,48 @@ pub struct LayerCss {
 }
 
 /// The CSS for layer `id`, or `None` if it does not exist.
-pub(crate) fn layer_css(document: &Document, id: NodeId) -> Option<LayerCss> {
+pub(crate) fn layer_css(document: &Document, assets: &Assets, id: NodeId) -> Option<LayerCss> {
+    let name = document.node(id)?.name.replace("*/", "* /");
+    let declarations = declarations(document, assets, id)?;
+    let mut lines = vec![format!("/* {name} */")];
+    lines.extend(
+        declarations
+            .list
+            .iter()
+            .map(|(property, value)| format!("{property}: {value};")),
+    );
+    if declarations.mixed_text {
+        lines.push("/* Parts of this text have their own style. */".to_owned());
+    }
+    Some(LayerCss {
+        css: lines.join("\n"),
+        variables: declarations.variables,
+    })
+}
+
+/// A layer's CSS as data, for writers that build on it.
+pub(crate) struct Declarations {
+    /// Property and value, in the order they are written.
+    pub(crate) list: Vec<(&'static str, String)>,
+    /// Each custom property used, with its value for this layer.
+    pub(crate) variables: BTreeMap<String, String>,
+    /// Parts of the layer's text are styled differently from `list`.
+    pub(crate) mixed_text: bool,
+}
+
+/// The declarations for layer `id`, or `None` if it does not exist.
+pub(crate) fn declarations(
+    document: &Document,
+    assets: &Assets,
+    id: NodeId,
+) -> Option<Declarations> {
     let node = document.node(id)?;
     let mut writer = Writer {
         document,
+        assets,
         id,
         node,
-        lines: vec![format!("/* {} */", node.name.replace("*/", "* /"))],
+        list: Vec::new(),
         variables: BTreeMap::new(),
     };
     writer.write_box();
@@ -41,23 +76,35 @@ pub(crate) fn layer_css(document: &Document, id: NodeId) -> Option<LayerCss> {
         writer.write_border();
     }
     writer.write_effects();
-    Some(LayerCss {
-        css: writer.lines.join("\n"),
+    Some(Declarations {
+        list: writer.list,
         variables: writer.variables,
+        mixed_text: node.kind == NodeKind::Text && !node.text.spans.is_empty(),
     })
+}
+
+/// Where code written for a project refers to the image asset `hash`,
+/// relative to the code.
+pub(crate) fn asset_path(assets: &Assets, hash: &str) -> String {
+    let file = assets.path(hash).and_then(|path| {
+        path.file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+    });
+    format!("assets/{}", file.as_deref().unwrap_or(hash))
 }
 
 struct Writer<'a> {
     document: &'a Document,
+    assets: &'a Assets,
     id: NodeId,
     node: &'a Node,
-    lines: Vec<String>,
+    list: Vec<(&'static str, String)>,
     variables: BTreeMap<String, String>,
 }
 
 impl Writer<'_> {
-    fn declare(&mut self, property: &str, value: impl AsRef<str>) {
-        self.lines.push(format!("{property}: {};", value.as_ref()));
+    fn declare(&mut self, property: &'static str, value: impl AsRef<str>) {
+        self.list.push((property, value.as_ref().to_owned()));
     }
 
     /// `value`, or `var(--name, value)` when `property` is bound to a
@@ -229,7 +276,7 @@ impl Writer<'_> {
                         BoundProperty::FillColor { paint: *index },
                         css_color(*color, paint.opacity),
                     ),
-                    _ => paint_image(paint),
+                    _ => paint_image(self.assets, paint),
                 };
                 self.declare("background", value);
             }
@@ -247,7 +294,7 @@ impl Writer<'_> {
                             );
                             format!("linear-gradient(0deg, {color} 0%, {color} 100%)")
                         }
-                        _ => paint_image(paint),
+                        _ => paint_image(self.assets, paint),
                     })
                     .collect();
                 self.declare("background", layers.join(", "));
@@ -410,16 +457,12 @@ impl Writer<'_> {
             TextDecoration::Underline => self.declare("text-decoration-line", "underline"),
             TextDecoration::Strikethrough => self.declare("text-decoration-line", "line-through"),
         }
-        if !node.text.spans.is_empty() {
-            self.lines
-                .push("/* Parts of this text have their own style. */".to_owned());
-        }
     }
 }
 
 /// A CSS custom property name for a variable name: `Colors/Brand primary`
 /// becomes `--colors-brand-primary`.
-fn custom_property(name: &str) -> String {
+pub(crate) fn custom_property(name: &str) -> String {
     let mut property = String::from("--");
     let mut dash = false;
     for character in name.chars() {
@@ -447,13 +490,13 @@ fn variable_value(value: &VariableValue) -> String {
 }
 
 /// A number with at most two decimals and no trailing zeros.
-fn number(value: f64) -> String {
+pub(crate) fn number(value: f64) -> String {
     let rounded = (value * 100.0).round() / 100.0;
     let rounded = if rounded == 0.0 { 0.0 } else { rounded };
     format!("{rounded}")
 }
 
-fn px(value: f64) -> String {
+pub(crate) fn px(value: f64) -> String {
     format!("{}px", number(value))
 }
 
@@ -468,7 +511,7 @@ fn shorthand(values: &[String]) -> String {
     }
 }
 
-fn css_color(color: Color, opacity: f64) -> String {
+pub(crate) fn css_color(color: Color, opacity: f64) -> String {
     let alpha = f64::from(color.a) / 255.0 * opacity.clamp(0.0, 1.0);
     if alpha >= 0.999 {
         format!("#{:02X}{:02X}{:02X}", color.r, color.g, color.b)
@@ -484,7 +527,7 @@ fn css_color(color: Color, opacity: f64) -> String {
 }
 
 /// A gradient or image paint as a CSS background layer.
-fn paint_image(paint: &Paint) -> String {
+fn paint_image(assets: &Assets, paint: &Paint) -> String {
     match &paint.kind {
         PaintKind::Solid { color } => css_color(*color, paint.opacity),
         PaintKind::Gradient(gradient) => {
@@ -536,7 +579,8 @@ fn paint_image(paint: &Paint) -> String {
             } else {
                 "no-repeat"
             };
-            format!("url(\"assets/{}\") 50% / {size} {repeat}", image.asset)
+            let path = asset_path(assets, &image.asset);
+            format!("url(\"{path}\") 50% / {size} {repeat}")
         }
     }
 }
