@@ -446,6 +446,9 @@ impl Workspace {
             "view.next_region" => self.cycle_region(1, window, cx),
             "view.previous_region" => self.cycle_region(-1, window, cx),
             "file.import" => self.open_import(cx),
+            "file.import_web" => self.open_web_import(window, cx),
+            "file.import_tokens" => self.open_token_import(cx),
+            "file.export_tokens" => self.open_token_export(cx),
             "version.save_named" => self.open_save_version(window, cx),
             "version.history" => self.open_version_history(window, cx),
             "find.open" => self.open_find(window, cx),
@@ -521,7 +524,8 @@ impl Workspace {
                     | "thread.list"
                     | "thread.rename"
                     | "thread.ask_about_selection"
-                    | "thread.quick_action" => self.show_agent(window, cx),
+                    | "thread.quick_action"
+                    | "thread.example" => self.show_agent(window, cx),
                     _ => self.threads.clone(),
                 };
                 threads.update(cx, |threads, cx| threads.run_command(command, window, cx));

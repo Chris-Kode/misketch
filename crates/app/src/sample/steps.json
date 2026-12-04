@@ -1,0 +1,506 @@
+[
+  {
+    "command": "page.rename",
+    "arguments": {
+      "name": "Streak"
+    }
+  },
+  {
+    "command": "layer.create",
+    "arguments": {
+      "layers": [
+        {
+          "kind": "frame",
+          "name": "Sign in",
+          "x": 0,
+          "y": 0,
+          "width": 390,
+          "height": 844,
+          "fills": [
+            "#FFFFFF"
+          ],
+          "layout": {
+            "direction": "vertical",
+            "gap": 16,
+            "padding": {
+              "top": 96,
+              "right": 24,
+              "bottom": 32,
+              "left": 24
+            }
+          },
+          "sizing": {
+            "width": "fixed",
+            "height": "fixed"
+          },
+          "children": [
+            {
+              "kind": "text",
+              "name": "Title",
+              "characters": "Welcome back",
+              "font_size": 28,
+              "font_weight": 700,
+              "fills": [
+                "#14161A"
+              ]
+            },
+            {
+              "kind": "text",
+              "name": "Subtitle",
+              "characters": "Sign in to keep your streak going.",
+              "font_size": 15,
+              "font_weight": 400,
+              "fills": [
+                "#5B616E"
+              ]
+            },
+            {
+              "kind": "frame",
+              "name": "Email field",
+              "fills": [
+                "#FFFFFF"
+              ],
+              "strokes": [
+                "#D9DCE3"
+              ],
+              "corner_radius": 10,
+              "layout": {
+                "direction": "horizontal",
+                "padding": 16
+              },
+              "sizing": {
+                "width": "fill",
+                "height": "hug"
+              },
+              "children": [
+                {
+                  "kind": "text",
+                  "name": "Placeholder",
+                  "characters": "you@example.com",
+                  "font_size": 15,
+                  "font_weight": 400,
+                  "fills": [
+                    "#5B616E"
+                  ]
+                }
+              ]
+            },
+            {
+              "kind": "frame",
+              "name": "Password field",
+              "fills": [
+                "#FFFFFF"
+              ],
+              "strokes": [
+                "#D9DCE3"
+              ],
+              "corner_radius": 10,
+              "layout": {
+                "direction": "horizontal",
+                "padding": 16
+              },
+              "sizing": {
+                "width": "fill",
+                "height": "hug"
+              },
+              "children": [
+                {
+                  "kind": "text",
+                  "name": "Placeholder",
+                  "characters": "Password",
+                  "font_size": 15,
+                  "font_weight": 400,
+                  "fills": [
+                    "#5B616E"
+                  ]
+                }
+              ]
+            },
+            {
+              "kind": "frame",
+              "name": "Sign in button",
+              "fills": [
+                "#1F5EFF"
+              ],
+              "corner_radius": 10,
+              "layout": {
+                "direction": "horizontal",
+                "padding": 16,
+                "primary_align": "center",
+                "cross_align": "center"
+              },
+              "sizing": {
+                "width": "fill",
+                "height": "hug"
+              },
+              "children": [
+                {
+                  "kind": "text",
+                  "name": "Label",
+                  "characters": "Sign in",
+                  "font_size": 16,
+                  "font_weight": 600,
+                  "fills": [
+                    "#FFFFFF"
+                  ]
+                }
+              ]
+            },
+            {
+              "kind": "text",
+              "name": "Forgot password",
+              "characters": "Forgot your password?",
+              "font_size": 13,
+              "font_weight": 400,
+              "fills": [
+                "#B4B8C2"
+              ]
+            },
+            {
+              "kind": "frame",
+              "name": "Help button",
+              "width": 32,
+              "height": 32,
+              "fills": [
+                "#F5F6F8"
+              ],
+              "corner_radius": 16,
+              "layout": {
+                "direction": "horizontal",
+                "primary_align": "center",
+                "cross_align": "center"
+              },
+              "sizing": {
+                "width": "fixed",
+                "height": "fixed"
+              },
+              "children": [
+                {
+                  "kind": "text",
+                  "name": "Label",
+                  "characters": "?",
+                  "font_size": 15,
+                  "font_weight": 600,
+                  "fills": [
+                    "#14161A"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "kind": "frame",
+          "name": "Pricing",
+          "x": 486,
+          "y": 0,
+          "width": 952,
+          "height": 520,
+          "fills": [
+            "#F5F6F8"
+          ],
+          "children": [
+            {
+              "kind": "text",
+              "name": "Heading",
+              "characters": "Pick a plan",
+              "font_size": 28,
+              "font_weight": 700,
+              "fills": [
+                "#14161A"
+              ],
+              "x": 32,
+              "y": 48
+            },
+            {
+              "kind": "text",
+              "name": "Subheading",
+              "characters": "Change or cancel whenever you like.",
+              "font_size": 15,
+              "font_weight": 400,
+              "fills": [
+                "#5B616E"
+              ],
+              "x": 32,
+              "y": 96
+            },
+            {
+              "kind": "frame",
+              "name": "Free",
+              "x": 32,
+              "y": 144,
+              "width": 280,
+              "height": 320,
+              "fills": [
+                "#FFFFFF"
+              ],
+              "strokes": [
+                "#D9DCE3"
+              ],
+              "corner_radius": 16,
+              "layout": {
+                "direction": "vertical",
+                "gap": 16,
+                "padding": 24
+              },
+              "sizing": {
+                "width": "fixed",
+                "height": "fixed"
+              },
+              "children": [
+                {
+                  "kind": "text",
+                  "name": "Plan",
+                  "characters": "Free",
+                  "font_size": 15,
+                  "font_weight": 600,
+                  "fills": [
+                    "#5B616E"
+                  ]
+                },
+                {
+                  "kind": "text",
+                  "name": "Price",
+                  "characters": "$0",
+                  "font_size": 32,
+                  "font_weight": 700,
+                  "fills": [
+                    "#14161A"
+                  ]
+                },
+                {
+                  "kind": "text",
+                  "name": "What you get",
+                  "characters": "Three habits and a weekly summary.",
+                  "font_size": 15,
+                  "font_weight": 400,
+                  "fills": [
+                    "#5B616E"
+                  ],
+                  "sizing": {
+                    "width": "fill"
+                  },
+                  "text_auto_resize": "height"
+                },
+                {
+                  "kind": "frame",
+                  "name": "Choose button",
+                  "fills": [
+                    "#1F5EFF"
+                  ],
+                  "corner_radius": 10,
+                  "layout": {
+                    "direction": "horizontal",
+                    "padding": 16,
+                    "primary_align": "center",
+                    "cross_align": "center"
+                  },
+                  "sizing": {
+                    "width": "fill",
+                    "height": "hug"
+                  },
+                  "children": [
+                    {
+                      "kind": "text",
+                      "name": "Label",
+                      "characters": "Choose free",
+                      "font_size": 16,
+                      "font_weight": 600,
+                      "fills": [
+                        "#FFFFFF"
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "kind": "frame",
+              "name": "Plus",
+              "x": 336,
+              "y": 144,
+              "width": 280,
+              "height": 320,
+              "fills": [
+                "#FFFFFF"
+              ],
+              "strokes": [
+                "#D9DCE3"
+              ],
+              "corner_radius": 16,
+              "layout": {
+                "direction": "vertical",
+                "gap": 16,
+                "padding": 24
+              },
+              "sizing": {
+                "width": "fixed",
+                "height": "fixed"
+              },
+              "children": [
+                {
+                  "kind": "text",
+                  "name": "Plan",
+                  "characters": "Plus",
+                  "font_size": 15,
+                  "font_weight": 600,
+                  "fills": [
+                    "#5B616E"
+                  ]
+                },
+                {
+                  "kind": "text",
+                  "name": "Price",
+                  "characters": "$4",
+                  "font_size": 32,
+                  "font_weight": 700,
+                  "fills": [
+                    "#14161A"
+                  ]
+                },
+                {
+                  "kind": "text",
+                  "name": "What you get",
+                  "characters": "Unlimited habits, reminders and history.",
+                  "font_size": 15,
+                  "font_weight": 400,
+                  "fills": [
+                    "#5B616E"
+                  ],
+                  "sizing": {
+                    "width": "fill"
+                  },
+                  "text_auto_resize": "height"
+                },
+                {
+                  "kind": "frame",
+                  "name": "Choose button",
+                  "fills": [
+                    "#1F5EFF"
+                  ],
+                  "corner_radius": 10,
+                  "layout": {
+                    "direction": "horizontal",
+                    "padding": 16,
+                    "primary_align": "center",
+                    "cross_align": "center"
+                  },
+                  "sizing": {
+                    "width": "fill",
+                    "height": "hug"
+                  },
+                  "children": [
+                    {
+                      "kind": "text",
+                      "name": "Label",
+                      "characters": "Choose plus",
+                      "font_size": 16,
+                      "font_weight": 600,
+                      "fills": [
+                        "#FFFFFF"
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "kind": "frame",
+              "name": "Family",
+              "x": 643,
+              "y": 146,
+              "width": 280,
+              "height": 320,
+              "fills": [
+                "#FFFFFF"
+              ],
+              "strokes": [
+                "#D9DCE3"
+              ],
+              "corner_radius": 16,
+              "layout": {
+                "direction": "vertical",
+                "gap": 16,
+                "padding": 24
+              },
+              "sizing": {
+                "width": "fixed",
+                "height": "fixed"
+              },
+              "children": [
+                {
+                  "kind": "text",
+                  "name": "Plan",
+                  "characters": "Family",
+                  "font_size": 15,
+                  "font_weight": 600,
+                  "fills": [
+                    "#5B616E"
+                  ]
+                },
+                {
+                  "kind": "text",
+                  "name": "Price",
+                  "characters": "$9",
+                  "font_size": 32,
+                  "font_weight": 700,
+                  "fills": [
+                    "#14161A"
+                  ]
+                },
+                {
+                  "kind": "text",
+                  "name": "What you get",
+                  "characters": "Plus for up to five people, with shared streaks.",
+                  "font_size": 15,
+                  "font_weight": 400,
+                  "fills": [
+                    "#5B616E"
+                  ],
+                  "sizing": {
+                    "width": "fill"
+                  },
+                  "text_auto_resize": "height"
+                },
+                {
+                  "kind": "frame",
+                  "name": "Choose button",
+                  "fills": [
+                    "#1F5EFF"
+                  ],
+                  "corner_radius": 10,
+                  "layout": {
+                    "direction": "horizontal",
+                    "padding": 16,
+                    "primary_align": "center",
+                    "cross_align": "center"
+                  },
+                  "sizing": {
+                    "width": "fill",
+                    "height": "hug"
+                  },
+                  "children": [
+                    {
+                      "kind": "text",
+                      "name": "Label",
+                      "characters": "Choose family",
+                      "font_size": 16,
+                      "font_weight": 600,
+                      "fills": [
+                        "#FFFFFF"
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "command": "selection.clear",
+    "arguments": {}
+  }
+]

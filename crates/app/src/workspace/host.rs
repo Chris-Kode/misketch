@@ -120,10 +120,14 @@ impl Workspace {
         let folder = folder.unwrap_or_else(|| self.session.read(cx).folder().join("exports"));
         let names = unique_names(files.iter().map(|file| file.name.as_str()));
         let written = std::fs::create_dir_all(&folder).and_then(|()| {
-            files
-                .iter()
-                .zip(&names)
-                .try_for_each(|(file, name)| std::fs::write(folder.join(name), &file.bytes))
+            files.iter().zip(&names).try_for_each(|(file, name)| {
+                let path = folder.join(name);
+                // Code exports put their images in a folder beside them.
+                if let Some(parent) = path.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                std::fs::write(path, &file.bytes)
+            })
         });
         match written {
             Ok(()) => {

@@ -32,6 +32,15 @@ Linux builds compile and run for development only (`scripts/setup-linux.sh` inst
 
 Connect frames with interactions in the inspector, then press `⌥⌘↩` (View › Present) to play the prototype in a window of its own: transitions run at the durations and easings you set, scrolling frames scroll, overlays open over the screen. Esc closes it. Claude plays prototypes through the same commands, in its own player, so it can click through a flow and check where it ends up.
 
+## Design and code
+
+- *Import web page…* (File menu) turns a page into editable layers: your running app (`http://localhost:3000`) or any `https` address. It is rendered without your logins by Google Chrome, Chromium, Microsoft Edge or Brave, one of which must be installed. Boxes, text, images, SVG, shadows and gradients come across, with auto layout where things are evenly stacked.
+- The inspector's *Handoff › Code* writes a frame as HTML or as a React component with Tailwind classes (also CSS, SwiftUI and Compose). *Save to exports* writes the file and its images. Treat the result as a faithful starting point: it does not use your codebase's components.
+- *Import tokens…* and *Export tokens…* sync variables with CSS custom properties (including Tailwind's `@theme`) or design token JSON. Exporting over an existing CSS file changes only the values that differ.
+- Claude has all of these (`import.web`, `layer.html`, `layer.react`, `tokens.import`, `tokens.export`), and so does Claude Code in your repository through `misketch mcp`.
+
+New to misketch? *Sample project* on the welcome page makes a small file to try things on.
+
 ## The agent
 
 misketch uses the Claude Code you have installed, with your own login and settings. You talk to Claude in threads: start one in the right panel's Agent tab, from the command bar (`⌘K`, or `⌘↩` to continue the open thread), from a layer's context menu (*Ask Claude about this*, or a quick action such as renaming layers), or by pinning a comment on the canvas, which is a thread with Claude about that spot. Each thread has its own conversation and its own model and thinking level, and several threads can work at once, up to 100; the others wait their turn. Say which layers you mean with tags in the message: your selection is offered as tags, `@` finds a layer by name, and *Tag layers* turns clicks on the canvas into tags. Reference images go with a message too.
@@ -40,7 +49,7 @@ misketch runs Claude Code in the project folder and gives it misketch's commands
 
 - *Compare* under a reply (or holding `\` on the canvas) shows the page without that run before you decide to revert it.
 - *Ask Claude for 3 variations* puts alternatives beside a layer; *Keep this variation* swaps one in.
-- *Check design…* lists low-contrast text, buttons under 44 × 44px and colors outside the file's tokens, and asks Claude to fix them. Claude has the same check (`design.check`).
+- *Check design…* lists low-contrast and clipped text, buttons under 44 × 44px, colors outside the file's tokens, and near-miss alignment and spacing, and asks Claude to fix them. Claude has the same check (`design.check`) and runs it on its own work before finishing.
 - *Project brief…* edits the project's `CLAUDE.md`, which Claude follows in every thread.
 - While misketch is in the background, a system notification says when a run ends or asks something.
 - Install Claude Code and sign in once in a terminal (`claude`). If misketch cannot find it, the thread says what to do.
@@ -78,7 +87,7 @@ Release builds check GitHub releases at launch and download a new version in the
 ```
 crates/core     document model, edits, geometry, text, auto layout, project files
 crates/render   document to pixels, canvas tiles, export
-crates/import   SVG import
+crates/import   SVG and web page import
 crates/editor   actors, selection, the command set, per-actor history
 crates/agent    Claude Code driver and MCP server
 crates/update   self-update from GitHub releases

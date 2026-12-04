@@ -35,6 +35,8 @@ enum StartChoice {
     New,
     /// Open a project folder (the folder panel asks which).
     Open,
+    /// Create the sample project (the folder panel asks where).
+    Sample,
     /// Open this recent project.
     Recent(PathBuf),
 }
@@ -306,6 +308,7 @@ impl StartScreen {
             }
             StartChoice::New => commands::prompt_for_new_project(open, cx),
             StartChoice::Open => commands::prompt_for_project(open, cx),
+            StartChoice::Sample => commands::prompt_for_sample_project(open, cx),
         }
     }
 
@@ -539,6 +542,11 @@ impl Render for StartScreen {
                 Button::new("open-project", "Open project")
                     .in_dialog()
                     .on_click(choose(StartChoice::Open)),
+            )
+            .child(
+                Button::new("sample-project", "Sample project")
+                    .in_dialog()
+                    .on_click(choose(StartChoice::Sample)),
             );
         let projects = if recent.is_empty() {
             div()

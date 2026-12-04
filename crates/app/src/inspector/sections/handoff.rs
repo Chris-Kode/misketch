@@ -2,13 +2,15 @@
 //! developers. Its dev status (None, Ready for dev, Completed) on top-level
 //! frames, components and sections; its annotations, each a note with
 //! pinned properties shown at their current values, to add, edit and
-//! remove; and its code (CSS, SwiftUI or Compose, collapsed by default)
-//! with Copy and Copy SVG. Code and annotation values are read through the
+//! remove; and its code (CSS, HTML, React, SwiftUI or Compose, collapsed by
+//! default) with Copy and Copy SVG, and for HTML and React Save to exports.
+//! Code and annotation values are read through the
 //! `layer.*` and `annotation.list` queries only when the layer or the file
 //! changed since the last read.
 
 use gpui::{
-    App, ClipboardItem, Context, Entity, IntoElement, SharedString, Window, div, prelude::*,
+    App, ClipboardItem, Context, Entity, IntoElement, SharedString, Subscription, Window, div,
+    prelude::*,
 };
 use misketch_core::{
     AnnotatedProperty, DevStatus, Document, LayoutMode, Node, NodeId, NodeKind, prototype,
@@ -17,7 +19,8 @@ use misketch_editor::{
     Targets,
     commands::{
         AnnotationAdd, AnnotationEntry, AnnotationList, AnnotationRemove, AnnotationSet,
-        DevStatusSet, LayerCompose, LayerCssQuery, LayerSvg, LayerSwiftUi,
+        CodeExport, CodeFormat, DevStatusSet, LayerCompose, LayerCssQuery, LayerHtml, LayerReact,
+        LayerSvg, LayerSwiftUi,
     },
 };
 use serde_json::Value;
@@ -25,8 +28,8 @@ use serde_json::Value;
 use super::{Controls, labeled, row, side_popover};
 use crate::{
     components::{
-        Button, ButtonKind, Checkbox, Field, IconButton, PanelSection, checkbox::CheckState,
-        segmented::Segmented,
+        Button, ButtonKind, Checkbox, Field, IconButton, PanelSection, Select,
+        checkbox::CheckState, select::SelectEvent,
     },
     icons::Icon,
     inspector::{
@@ -41,15 +44,54 @@ use crate::{
 enum Language {
     #[default]
     Css,
+    Html,
+    React,
     SwiftUi,
     Compose,
 }
 
-const LANGUAGES: [(Language, &str); 3] = [
+const LANGUAGES: [(Language, &str); 5] = [
     (Language::Css, "CSS"),
+    (Language::Html, "HTML"),
+    (Language::React, "React"),
     (Language::SwiftUi, "SwiftUI"),
     (Language::Compose, "Compose"),
 ];
+
+/// The most lines of code the well shows, and characters of each.
+const SHOWN_LINES: usize = 200;
+const SHOWN_COLUMNS: usize = 200;
+
+/// Code as read for one layer.
+struct Code {
+    language: Language,
+    /// All of it, for Copy.
+    text: String,
+    /// What the well shows of it.
+    lines: Vec<SharedString>,
+    /// Lines past what the well shows.
+    more: usize,
+}
+
+impl Code {
+    fn new(language: Language, text: String) -> Self {
+        let lines = text
+            .lines()
+            .take(SHOWN_LINES)
+            .map(|line| match line.char_indices().nth(SHOWN_COLUMNS) {
+                Some((cut, _)) => SharedString::from(format!("{}…", &line[..cut])),
+                None => SharedString::from(line.to_string()),
+            })
+            .collect();
+        let more = text.lines().count().saturating_sub(SHOWN_LINES);
+        Self {
+            language,
+            text,
+            lines,
+            more,
+        }
+    }
+}
 
 /// Whether `node` takes a dev status: top-level frames, components,
 /// component sets and sections, as `dev_status.set` accepts.
@@ -137,8 +179,8 @@ struct Read {
     layer: NodeId,
     revision: u64,
     annotations: Vec<AnnotationEntry>,
-    /// The code, when the code is open, and in which language.
-    code: Option<(Language, Vec<SharedString>)>,
+    /// The code, when the code is open.
+    code: Option<Code>,
     variables: Vec<(SharedString, SharedString)>,
 }
 
@@ -161,7 +203,9 @@ pub struct HandoffSection {
     read: Option<Read>,
     code_open: bool,
     language: Language,
+    languages: Entity<Select>,
     editor: Option<NoteEditor>,
+    _choosing: Subscription,
 }
 
 impl Section for HandoffSection {
@@ -181,6 +225,13 @@ impl Section for HandoffSection {
                 },
             ),
         );
+        let languages = cx.new(|cx| Select::new(LANGUAGES.map(|(_, name)| name), Some(0), cx));
+        let choosing = cx.subscribe(&languages, |section, _, event: &SelectEvent, cx| {
+            let SelectEvent::Changed(index) = *event;
+            if let Some((language, _)) = LANGUAGES.get(index) {
+                section.set_language(*language, cx);
+            }
+        });
         Self {
             edits: edits.clone(),
             status,
@@ -190,7 +241,9 @@ impl Section for HandoffSection {
             read: None,
             code_open: false,
             language: Language::default(),
+            languages,
             editor: None,
+            _choosing: choosing,
         }
     }
 
@@ -223,7 +276,7 @@ impl HandoffSection {
         if self.read.as_ref().is_some_and(|read| {
             read.layer == layer
                 && read.revision == revision
-                && read.code.as_ref().map(|(language, _)| *language) == wanted
+                && read.code.as_ref().map(|code| code.language) == wanted
         }) {
             return;
         }
@@ -254,6 +307,12 @@ impl HandoffSection {
                                 written.css
                             })
                     }
+                    Language::Html => session
+                        .run(LayerHtml { layer: Some(layer) }, cx)
+                        .map(|written| written.code),
+                    Language::React => session
+                        .run(LayerReact { layer: Some(layer) }, cx)
+                        .map(|written| written.code),
                     Language::SwiftUi => session
                         .run(LayerSwiftUi { layer: Some(layer) }, cx)
                         .map(|snippet| snippet.code),
@@ -261,12 +320,7 @@ impl HandoffSection {
                         .run(LayerCompose { layer: Some(layer) }, cx)
                         .map(|snippet| snippet.code),
                 };
-                let lines = text
-                    .unwrap_or_else(|error| format!("// {error}"))
-                    .lines()
-                    .map(|line| SharedString::from(line.to_string()))
-                    .collect();
-                (language, lines)
+                Code::new(language, text.unwrap_or_else(|error| format!("// {error}")))
             });
             Read {
                 layer,
@@ -291,9 +345,25 @@ impl HandoffSection {
     }
 
     fn copy_code(&self, cx: &mut Context<Self>) {
-        if let Some((_, lines)) = self.read.as_ref().and_then(|read| read.code.as_ref()) {
-            cx.write_to_clipboard(ClipboardItem::new_string(lines.join("\n")));
+        if let Some(code) = self.read.as_ref().and_then(|read| read.code.as_ref()) {
+            cx.write_to_clipboard(ClipboardItem::new_string(code.text.clone()));
         }
+    }
+
+    /// Writes the layer's HTML or React, with its images, to the project's
+    /// exports.
+    fn save_code(&self, format: CodeFormat, cx: &mut Context<Self>) {
+        let Some((layer, _)) = self.layer else {
+            return;
+        };
+        self.edits.commit(
+            Write::command(CodeExport {
+                layers: Targets::layers([layer]),
+                format,
+                path: None,
+            }),
+            cx,
+        );
     }
 
     fn copy_svg(&self, cx: &mut Context<Self>) {
@@ -557,25 +627,19 @@ impl HandoffSection {
         let code = read
             .and_then(|read| read.code.as_ref())
             .filter(|_| self.code_open);
-        let Some((_, lines)) = code else {
+        let Some(code) = code else {
             return div().child(header);
         };
-        let languages = LANGUAGES
-            .iter()
-            .fold(Segmented::new("code-language"), |segmented, (_, name)| {
-                segmented.label(*name)
-            });
-        let selected = LANGUAGES
-            .iter()
-            .position(|(language, _)| *language == self.language);
-        let languages =
-            languages
-                .selected(selected)
-                .on_change(cx.listener(|section, index: &usize, _, cx| {
-                    if let Some((language, _)) = LANGUAGES.get(*index) {
-                        section.set_language(*language, cx);
-                    }
-                }));
+        let saves = match self.language {
+            Language::Html => Some(CodeFormat::Html),
+            Language::React => Some(CodeFormat::React),
+            Language::Css | Language::SwiftUi | Language::Compose => None,
+        };
+        let more = (code.more > 0).then(|| {
+            div()
+                .text_color(colors.text_3)
+                .child(format!("{} more lines", code.more))
+        });
         let variables = read
             .map(|read| read.variables.as_slice())
             .unwrap_or_default();
@@ -609,7 +673,7 @@ impl HandoffSection {
             .flex_col()
             .gap(metrics::GROUP_GAP)
             .child(header)
-            .child(languages)
+            .child(labeled("Language", self.languages.clone(), cx))
             .child(
                 div()
                     .id("code")
@@ -620,7 +684,8 @@ impl HandoffSection {
                     .border_color(colors.rule)
                     .type_style(TypeStyle::Label)
                     .text_color(colors.text)
-                    .children(lines.iter().map(|line| div().child(line.clone()))),
+                    .children(code.lines.iter().map(|line| div().child(line.clone())))
+                    .children(more),
             )
             .child(row([
                 Button::new("copy-code", format!("Copy {copy_name}"))
@@ -632,6 +697,11 @@ impl HandoffSection {
                     .on_click(cx.listener(|section, _, _, cx| section.copy_svg(cx)))
                     .into_any_element(),
             ]))
+            .children(saves.map(|format| {
+                Button::new("save-code", "Save to exports")
+                    .kind(ButtonKind::Default)
+                    .on_click(cx.listener(move |section, _, _, cx| section.save_code(format, cx)))
+            }))
             .when(!variables.is_empty(), |this| {
                 this.child(
                     div()

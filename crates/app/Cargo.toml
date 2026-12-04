@@ -17,6 +17,7 @@ imagesize = "0.13"
 misketch-agent.workspace = true
 misketch-core.workspace = true
 misketch-editor.workspace = true
+misketch-import.workspace = true
 misketch-render.workspace = true
 misketch-update.workspace = true
 rustix = { version = "1", features = ["time"] }

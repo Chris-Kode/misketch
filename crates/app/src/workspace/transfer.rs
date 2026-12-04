@@ -1,21 +1,28 @@
 //! Files in and out of the project: File › Import… and files dropped on
 //! the window (images through `image.import`, SVG through `import.svg`),
-//! and the Export dialog (format, scale and folder for the selection or the
-//! page's frames).
+//! web pages (`import.web`), token files (`tokens.import`,
+//! `tokens.export`), and the Export dialog (format, scale and folder for the
+//! selection or the page's frames).
 
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    Context, Entity, IntoElement, PathPromptOptions, SharedString, Subscription, Window, div,
-    prelude::*,
+    Context, Entity, Focusable, IntoElement, PathPromptOptions, SharedString, Subscription, Window,
+    div, prelude::*,
 };
 use misketch_core::{ExportConstraint, ExportFormat, ExportSetting, NodeId, NodeKind};
-use misketch_editor::ExportFile;
+use misketch_editor::{
+    ExportFile,
+    commands::{ImportWeb, TokenFormat, TokensExport, TokensImport},
+};
+use misketch_import::capture_page;
 use serde_json::json;
 
 use super::Workspace;
 use crate::{
-    components::{Button, ButtonKind, Dialog, Select, select::SelectEvent, toast::ToastKind},
+    components::{
+        Button, ButtonKind, Dialog, Field, Select, select::SelectEvent, toast::ToastKind,
+    },
     theme::{Theme, ThemeStyled, TypeStyle, metrics},
 };
 
@@ -97,6 +104,185 @@ impl Workspace {
         };
         let arguments = json!({ "svg": svg });
         self.run_editor_command("import.svg", arguments, cx);
+    }
+
+    /// The dialog that asks which page to import and how wide to render it.
+    pub(super) fn open_web_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let form = cx.new(|cx| WebImportForm::new(window, cx));
+        let focus = form.read(cx).address.focus_handle(cx);
+        let workspace = cx.entity();
+        let dialog = cx.new(|cx| {
+            Dialog::new("Import web page", cx)
+                .body(WEB_IMPORT_EXPLANATION)
+                .content(form.clone())
+                .action("Cancel", ButtonKind::Default, |_, _| {}, cx)
+                .action(
+                    "Import",
+                    ButtonKind::Primary,
+                    move |_, cx| {
+                        let (address, width) = form.read(cx).choice(cx);
+                        workspace
+                            .update(cx, |workspace, cx| workspace.import_web(address, width, cx));
+                    },
+                    cx,
+                )
+        });
+        self.open_dialog(dialog, window, cx);
+        window.focus(&focus, cx);
+    }
+
+    /// Captures the page at `address` off the UI thread, then adds it as
+    /// layers and brings them into view.
+    fn import_web(&mut self, address: String, width: u32, cx: &mut Context<Self>) {
+        if address.is_empty() {
+            return;
+        }
+        self.show_toast(ToastKind::Notice, "Capturing the page…", cx);
+        let capturing = cx
+            .background_executor()
+            .spawn(async move { capture_page(&address, width) });
+        cx.spawn(async move |workspace, cx| {
+            let captured = capturing.await;
+            workspace
+                .update(cx, |workspace, cx| match captured {
+                    Ok(capture) => workspace.add_web_page(capture, cx),
+                    Err(error) => workspace.show_toast(ToastKind::Error, error.to_string(), cx),
+                })
+                .ok();
+        })
+        .detach();
+    }
+
+    /// Adds a captured page and brings it into view.
+    fn add_web_page(&mut self, capture: String, cx: &mut Context<Self>) {
+        let command = ImportWeb {
+            capture,
+            ..ImportWeb::default()
+        };
+        match self
+            .session
+            .update(cx, |session, cx| session.run(command, cx))
+        {
+            Ok(_) => {
+                self.run_editor_command("view.zoom_to_selection", json!({}), cx);
+                self.show_toast(ToastKind::Notice, "Imported the page", cx);
+            }
+            Err(error) => self.show_toast(ToastKind::Error, error.to_string(), cx),
+        }
+    }
+
+    /// Asks for a CSS or design token JSON file and syncs it into variables.
+    pub(super) fn open_token_import(&mut self, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Import".into()),
+        });
+        cx.spawn(async move |workspace, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            workspace
+                .update(cx, |workspace, cx| workspace.import_tokens(&path, cx))
+                .ok();
+        })
+        .detach();
+    }
+
+    fn import_tokens(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let text = match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(error) => {
+                let message = format!("Could not read {}: {error}.", file_name(path));
+                self.show_toast(ToastKind::Error, message, cx);
+                return;
+            }
+        };
+        let command = TokensImport {
+            text,
+            collection: None,
+        };
+        match self
+            .session
+            .update(cx, |session, cx| session.run(command, cx))
+        {
+            Ok(done) => {
+                let created = count("variable", "variables", done.created);
+                let mut words = format!(
+                    "{created} created, {} updated, {} unchanged",
+                    done.updated, done.unchanged
+                );
+                if !done.skipped.is_empty() {
+                    words.push_str(&format!(", {} skipped", done.skipped.len()));
+                }
+                self.show_toast(ToastKind::Notice, words, cx);
+            }
+            Err(error) => self.show_toast(ToastKind::Error, error.to_string(), cx),
+        }
+    }
+
+    /// Asks where the token file goes. An existing CSS file there is updated
+    /// in place.
+    pub(super) fn open_token_export(&mut self, cx: &mut Context<Self>) {
+        let folder = self.session.read(cx).folder().to_owned();
+        let chosen = cx.prompt_for_new_path(&folder, Some("tokens.css"));
+        cx.spawn(async move |workspace, cx| {
+            let Ok(Ok(Some(path))) = chosen.await else {
+                return;
+            };
+            workspace
+                .update(cx, |workspace, cx| workspace.export_tokens(&path, cx))
+                .ok();
+        })
+        .detach();
+    }
+
+    fn export_tokens(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let json = path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("json"));
+        let base = match std::fs::read_to_string(path) {
+            Ok(text) if !json => Some(text),
+            Ok(_) => None,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            // Writing over a file that cannot be read would lose it.
+            Err(error) => {
+                let message = format!("Could not read {}: {error}.", file_name(path));
+                self.show_toast(ToastKind::Error, message, cx);
+                return;
+            }
+        };
+        let command = TokensExport {
+            format: if json {
+                TokenFormat::Json
+            } else {
+                TokenFormat::Css
+            },
+            base,
+        };
+        let written = self
+            .session
+            .update(cx, |session, cx| session.run(command, cx))
+            .map_err(|error| error.to_string())
+            .and_then(|tokens| {
+                std::fs::write(path, tokens.text).map_err(|error| {
+                    format!(
+                        "Could not write {}: {error}. Check that you can write there.",
+                        file_name(path)
+                    )
+                })
+            });
+        match written {
+            Ok(()) => {
+                let words = format!("Exported tokens to {}", file_name(path));
+                self.show_toast(ToastKind::Notice, words, cx);
+            }
+            Err(message) => self.show_toast(ToastKind::Error, message, cx),
+        }
     }
 
     /// The Export dialog for the selection, or for the page's frames when
@@ -209,6 +395,88 @@ fn count(one: &str, many: &str, number: usize) -> SharedString {
         format!("1 {one}").into()
     } else {
         format!("{number} {many}").into()
+    }
+}
+
+/// The web page import dialog's sentence (DESIGN.md §10).
+const WEB_IMPORT_EXPLANATION: &str = "misketch renders the page in a headless browser, without \
+     your logins, and adds it as editable layers. Use an https address, or an http one on this \
+     computer.";
+
+/// The window widths a page is captured at, with their labels.
+const PAGE_WIDTHS: [(u32, &str); 3] = [
+    (1440, "Desktop 1440px"),
+    (768, "Tablet 768px"),
+    (390, "Phone 390px"),
+];
+
+/// The web page import dialog's fields.
+struct WebImportForm {
+    address: Entity<Field>,
+    width: Entity<Select>,
+    width_index: usize,
+    _subscription: Subscription,
+}
+
+impl WebImportForm {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let address = cx
+            .new(|cx| Field::text("URL", "", window, cx).placeholder("http://localhost:3000", cx));
+        let width = cx.new(|cx| Select::new(PAGE_WIDTHS.map(|(_, label)| label), Some(0), cx));
+        let subscription = cx.subscribe(&width, |this, _, event: &SelectEvent, _| {
+            let SelectEvent::Changed(index) = *event;
+            this.width_index = index;
+        });
+        Self {
+            address,
+            width,
+            width_index: 0,
+            _subscription: subscription,
+        }
+    }
+
+    /// The address and window width chosen. An address typed without a
+    /// scheme gets the one it can be opened with.
+    fn choice(&self, cx: &gpui::App) -> (String, u32) {
+        let typed = self.address.read(cx).typed(cx);
+        let typed = typed.trim();
+        let local = ["localhost", "127.0.0.1", "[::1]"]
+            .iter()
+            .any(|host| typed.starts_with(host));
+        let address = if typed.is_empty() || typed.contains("://") {
+            typed.to_owned()
+        } else if local {
+            format!("http://{typed}")
+        } else {
+            format!("https://{typed}")
+        };
+        (address, PAGE_WIDTHS[self.width_index].0)
+    }
+}
+
+impl Render for WebImportForm {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = *Theme::of(cx).colors();
+        div()
+            .flex()
+            .flex_col()
+            .gap(metrics::SPACE_2)
+            .child(self.address.clone())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(metrics::SPACE_3)
+                    .h(metrics::ROW_HEIGHT)
+                    .child(
+                        div()
+                            .type_style(TypeStyle::Ui)
+                            .text_color(colors.text)
+                            .child("Window"),
+                    )
+                    .child(div().w(metrics::SPACE_7 * 3.).child(self.width.clone())),
+            )
     }
 }
 

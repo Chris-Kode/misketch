@@ -223,6 +223,21 @@ impl Composer {
 
     /// Offers your selection as tags again, even the removed ones, if
     /// nothing else is written.
+    /// Writes an example request in the field, to change before sending,
+    /// in place of nothing or of another example; words of yours stay.
+    pub(crate) fn suggest(&mut self, words: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let written = self.text.read(cx).text().to_owned();
+        let example = crate::commands::example_requests().any(|(other, _)| other == written);
+        if example || self.only_offered(cx) {
+            self.tagged.clear();
+            self.offered = 0..0;
+            self.offered_for = None;
+            self.text.update(cx, |text, cx| text.set_text(words, cx));
+            cx.notify();
+        }
+        self.focus(window, cx);
+    }
+
     pub(crate) fn show_selection(&mut self, cx: &mut Context<Self>) {
         self.offered_for = None;
         self.offer_selection(cx);

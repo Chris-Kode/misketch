@@ -85,13 +85,15 @@ impl ThreadsPanel {
             .filter(|_| !rows.is_empty())
             .map(|text| problem_line(text, cx));
         let content = if rows.is_empty() {
-            let offered = problem.is_none() && !self.selection(cx).is_empty();
+            let working = problem.is_none();
+            let selected = !self.selection(cx).is_empty();
             let line = EmptyState::new(problem.unwrap_or_else(|| EMPTY.to_owned())).marked();
-            if offered {
-                line.rows(quick_action_rows()).into_any_element()
-            } else {
-                line.into_any_element()
+            match (working, selected) {
+                (true, true) => line.rows(quick_action_rows()),
+                (true, false) => line.rows(example_rows()),
+                (false, _) => line,
             }
+            .into_any_element()
         } else {
             let rows: Vec<AnyElement> = rows.iter().map(|row| self.render_row(row, cx)).collect();
             ScrollArea::new("thread-list")
@@ -351,6 +353,21 @@ fn quick_action_rows() -> impl Iterator<Item = Row> {
                 .panel_text()
                 .on_click(move |_, window, cx| {
                     let run = RunCommand::with_arguments("thread.quick_action", arguments.clone());
+                    window.dispatch_action(Box::new(run), cx);
+                })
+        })
+}
+
+/// The example requests, as rows of their own words.
+pub(super) fn example_rows() -> impl Iterator<Item = Row> {
+    commands::example_requests()
+        .enumerate()
+        .map(|(index, (words, arguments))| {
+            let arguments: Value = serde_json::from_str(arguments).unwrap_or_default();
+            Row::new(("example", index), words)
+                .panel_text()
+                .on_click(move |_, window, cx| {
+                    let run = RunCommand::with_arguments("thread.example", arguments.clone());
                     window.dispatch_action(Box::new(run), cx);
                 })
         })

@@ -2,11 +2,13 @@
 //! libraries) often answer with a URL, and Claude cannot carry a file's bytes
 //! over itself, so the commands that take a file also take `url` when Claude
 //! calls them: misketch downloads it on the tool call's own thread, never the
-//! editor's, and hands the command the file.
+//! editor's, and hands the command the file. For `import.web` the link is a
+//! page, which misketch captures the same way.
 
 use std::time::Duration;
 
 use misketch_editor::CommandInfo;
+use misketch_import::capture_page;
 use serde_json::{Value, json};
 use ureq::http::Uri;
 use ureq::tls::{RootCerts, TlsConfig};
@@ -17,6 +19,9 @@ use crate::claude::media_type;
 
 /// The argument that names a file by its link.
 const URL: &str = "url";
+/// The width of the window a page is captured in.
+const WIDTH: &str = "width";
+const DEFAULT_WIDTH: u64 = 1440;
 /// The largest file a link may give, in megabytes.
 const MAX_MEGABYTES: u64 = 20;
 /// How long a server has to accept the connection.
@@ -31,6 +36,8 @@ enum Linked {
     Image,
     /// An SVG document, passed on as its text.
     Svg,
+    /// A web page, passed on as its capture.
+    Page,
 }
 
 impl Linked {
@@ -39,6 +46,7 @@ impl Linked {
         match command {
             "image.import" | "fill.set_image" => Some(Linked::Image),
             "import.svg" => Some(Linked::Svg),
+            "import.web" => Some(Linked::Page),
             _ => None,
         }
     }
@@ -48,6 +56,7 @@ impl Linked {
         match self {
             Linked::Image => "asset",
             Linked::Svg => "svg",
+            Linked::Page => "capture",
         }
     }
 }
@@ -60,13 +69,33 @@ pub(super) fn contract(info: &CommandInfo) -> (String, Value) {
         return (info.description.to_owned(), arguments);
     };
     let argument = linked.argument();
-    arguments["properties"][URL] = json!({
-        "type": "string",
-        "description": format!(
+    let link = match linked {
+        Linked::Page => "The page's address, such as a running app: misketch renders it in a \
+                         headless browser without the person's logins. https, or http on this \
+                         machine."
+            .to_owned(),
+        Linked::Image | Linked::Svg => format!(
             "A link to the file, instead of `{argument}`: misketch downloads it. \
              https, or http on this machine; up to {MAX_MEGABYTES} MB."
         ),
-    });
+    };
+    arguments["properties"][URL] = json!({ "type": "string", "description": link });
+    if matches!(linked, Linked::Page) {
+        // Only misketch can write a capture, so Claude is not offered the
+        // argument at all.
+        if let Some(properties) = arguments["properties"].as_object_mut() {
+            properties.remove(argument);
+        }
+        arguments["properties"][WIDTH] = json!({
+            "type": "integer",
+            "description": format!(
+                "Width of the browser window in pixels: {DEFAULT_WIDTH} (the default) for \
+                 desktop, 390 for a phone."
+            ),
+        });
+        arguments["required"] = json!([URL]);
+        return (info.description.to_owned(), arguments);
+    }
     if let Some(required) = arguments.get_mut("required").and_then(Value::as_array_mut) {
         required.retain(|name| name != argument);
     }
@@ -99,6 +128,9 @@ pub(super) fn download(
         return Ok(arguments);
     };
     let url = match fields.remove(URL) {
+        None | Some(Value::Null) if matches!(linked, Linked::Page) => {
+            return Err("Give the page's address as `url`.".to_owned());
+        }
         None | Some(Value::Null) => return Ok(arguments),
         Some(Value::String(url)) => url,
         Some(_) => return Err("`url` is a string.".to_owned()),
@@ -111,6 +143,16 @@ pub(super) fn download(
         return Err(format!(
             "Give the file once: `url` without `{argument}` or `data`."
         ));
+    }
+    if matches!(linked, Linked::Page) {
+        let width = fields
+            .remove(WIDTH)
+            .and_then(|width| width.as_u64())
+            .unwrap_or(DEFAULT_WIDTH);
+        let page = capture_page(&url, u32::try_from(width).unwrap_or(u32::MAX))
+            .map_err(|error| error.to_string())?;
+        fields.insert(argument.to_owned(), Value::String(page));
+        return Ok(arguments);
     }
     let bytes = fetch(url.trim())?;
     let file = match linked {
@@ -131,6 +173,7 @@ pub(super) fn download(
             "The link does not give SVG text. For a PNG, JPEG, WebP or GIF use image.import."
                 .to_owned()
         })?,
+        Linked::Page => unreachable!("pages are captured above"),
     };
     fields.insert(argument.to_owned(), Value::String(file));
     Ok(arguments)

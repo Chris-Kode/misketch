@@ -6,7 +6,12 @@ use std::rc::Rc;
 
 use gpui::{AnyElement, Context, IntoElement, div, point, prelude::*, px};
 
-use super::{ThreadsEvent, ThreadsPanel, list::EMPTY, transcript::Transcript, usage_line};
+use super::{
+    ThreadsEvent, ThreadsPanel,
+    list::{EMPTY, example_rows},
+    transcript::Transcript,
+    usage_line,
+};
 use crate::{
     agent,
     components::{EmptyState, ScrollArea},
@@ -37,8 +42,15 @@ impl ThreadsPanel {
             .and_then(|id| self.agent.read(cx).usage(Some(id)))
             .map(|spent| usage_line(format!("This thread · {spent}"), cx));
         if messages.is_empty() {
-            let text = agent::claude_problem(cx).unwrap_or_else(|| EMPTY.to_owned());
-            return EmptyState::new(text).marked().into_any_element();
+            let problem = agent::claude_problem(cx);
+            let offered = problem.is_none() && self.selection(cx).is_empty();
+            let line = EmptyState::new(problem.unwrap_or_else(|| EMPTY.to_owned())).marked();
+            return if offered {
+                line.rows(example_rows())
+            } else {
+                line
+            }
+            .into_any_element();
         }
         ScrollArea::new("thread-messages")
             .track_scroll(&self.messages_scroll)

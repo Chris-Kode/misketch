@@ -37,6 +37,7 @@ const CREATING: &[&str] = &[
     "image.import",
     "image.place",
     "import.svg",
+    "import.web",
     "component.create",
     "component.combine_variants",
     "instance.create",
