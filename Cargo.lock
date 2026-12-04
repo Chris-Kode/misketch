@@ -3164,7 +3164,7 @@ dependencies = [
 
 [[package]]
 name = "misketch"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "accesskit",
  "anyhow",
@@ -3188,7 +3188,7 @@ dependencies = [
 
 [[package]]
 name = "misketch-agent"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "async-channel",
  "base64 0.22.1",
@@ -3207,7 +3207,7 @@ dependencies = [
 
 [[package]]
 name = "misketch-core"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "blake3",
  "cosmic-text",
@@ -3225,7 +3225,7 @@ dependencies = [
 
 [[package]]
 name = "misketch-editor"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "base64 0.22.1",
  "image",
@@ -3241,7 +3241,7 @@ dependencies = [
 
 [[package]]
 name = "misketch-import"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "base64 0.22.1",
  "kurbo 0.13.1",
@@ -3254,7 +3254,7 @@ dependencies = [
 
 [[package]]
 name = "misketch-render"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "image",
  "imbl",
@@ -3267,7 +3267,7 @@ dependencies = [
 
 [[package]]
 name = "misketch-update"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "flate2",
  "humantime",
