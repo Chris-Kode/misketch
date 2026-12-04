@@ -218,7 +218,7 @@ fn main_argument(name: &str, input: &Value) -> Option<String> {
         cut(&name.map_or_else(|| value.into(), |name| name.to_string_lossy()))
     };
     match name {
-        "WebSearch" => text("query").map(quoted),
+        "WebSearch" | "ToolSearch" => text("query").map(quoted),
         "Grep" | "Glob" => text("pattern").map(quoted),
         "Read" | "Write" | "Edit" => text("file_path").map(file),
         "NotebookEdit" => text("notebook_path").map(file),

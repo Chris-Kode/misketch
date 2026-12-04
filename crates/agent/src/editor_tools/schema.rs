@@ -14,6 +14,40 @@ pub(super) fn compact(schema: &Value) -> Value {
     }
 }
 
+/// `schema` without any description but those of the arguments named in
+/// `keep`, for a tool whose other arguments another tool already explains.
+pub(super) fn without_descriptions(schema: &Value, keep: &[&str]) -> Value {
+    let mut stripped = strip_descriptions(schema);
+    for name in keep {
+        if let Some(description) = schema["properties"][name].get("description") {
+            stripped["properties"][name]["description"] = description.clone();
+        }
+    }
+    stripped
+}
+
+fn strip_descriptions(schema: &Value) -> Value {
+    match schema {
+        Value::Object(object) => Value::Object(
+            object
+                .iter()
+                .filter(|(keyword, _)| keyword.as_str() != "description")
+                .map(|(keyword, value)| {
+                    let value = match value {
+                        Value::Object(named) if holds_names(keyword) => {
+                            each_member(named, strip_descriptions)
+                        }
+                        other => strip_descriptions(other),
+                    };
+                    (keyword.clone(), value)
+                })
+                .collect(),
+        ),
+        Value::Array(items) => Value::Array(items.iter().map(strip_descriptions).collect()),
+        other => other.clone(),
+    }
+}
+
 fn compact_object(object: &Map<String, Value>) -> Value {
     // `anyOf: [X, {type: null}]` is how an optional field is written; keep X
     // with the field's own description.
@@ -50,6 +84,7 @@ fn compact_object(object: &Map<String, Value>) -> Value {
             continue;
         }
         let value = match (key.as_str(), value) {
+            (keyword, Value::Object(named)) if holds_names(keyword) => each_member(named, compact),
             ("type", Value::Array(types)) => {
                 let kept: Vec<Value> = types
                     .iter()
@@ -77,6 +112,22 @@ fn compact_object(object: &Map<String, Value>) -> Value {
         compacted.insert(key.clone(), value);
     }
     Value::Object(compacted)
+}
+
+/// Whether `keyword`'s members are keyed by names (of properties, of types)
+/// rather than keywords, so a property called `format` is not taken for one.
+fn holds_names(keyword: &str) -> bool {
+    matches!(keyword, "properties" | "$defs")
+}
+
+/// `named` with `apply` run on each member's schema, every name kept.
+fn each_member(named: &Map<String, Value>, apply: impl Fn(&Value) -> Value) -> Value {
+    Value::Object(
+        named
+            .iter()
+            .map(|(name, schema)| (name.clone(), apply(schema)))
+            .collect(),
+    )
 }
 
 fn is_null_type(schema: &Value) -> bool {

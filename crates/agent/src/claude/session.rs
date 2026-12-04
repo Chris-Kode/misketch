@@ -31,6 +31,9 @@ const INSTRUCTIONS: &str = include_str!("../instructions.md");
 /// left out so every change to the design goes through misketch's commands
 /// and shows up on the canvas and in the history.
 const BUILT_IN_TOOLS: &str = "Read,Glob,Grep,WebFetch,WebSearch";
+/// Claude Code's tool search. With it, the tools of MCP servers other than
+/// misketch load when Claude looks for them instead of with every request.
+const TOOL_SEARCH: &str = "ToolSearch";
 
 /// How long a stopping process gets to exit before each stronger step.
 const STOP_GRACE: Duration = Duration::from_millis(500);
@@ -318,6 +321,13 @@ fn arguments(
         .map(|name| format!("mcp__{name}__*"))
         .chain(["WebFetch".to_owned(), "WebSearch".to_owned()])
         .collect();
+    // misketch is always among the servers; with it alone there is nothing to
+    // defer but the web tools, which would only add a round trip.
+    let built_in_tools = if server_names.len() > 1 {
+        format!("{BUILT_IN_TOOLS},{TOOL_SEARCH}")
+    } else {
+        BUILT_IN_TOOLS.to_owned()
+    };
     let mut arguments: Vec<OsString> = [
         "--print",
         "--input-format",
@@ -332,7 +342,7 @@ fn arguments(
         "--allowedTools",
         &allowed_tools.join(","),
         "--tools",
-        BUILT_IN_TOOLS,
+        &built_in_tools,
         "--append-system-prompt",
         &instructions,
     ]

@@ -4,6 +4,7 @@
 
 mod activity;
 mod build;
+mod discovery;
 mod drafts;
 mod partial;
 mod presence;
@@ -25,6 +26,7 @@ use crate::tools::{Tool, ToolHost, ToolOutput};
 use activity::describe_draft;
 pub use activity::{ToolSource, describe_step, describe_tool_call};
 use build::Build;
+use discovery::DESCRIBE_COMMANDS;
 use drafts::Drafts;
 pub use presence::RunEnd;
 use presence::{FILE_CLOSED, OutsideRuns, Presence, RUN_OVER};
@@ -34,11 +36,12 @@ use travel::Target;
 /// Every other command is reached through `run_commands`, and described by
 /// `describe_commands`.
 ///
-/// Measured with Claude Code 2.1.333: one tool per command adds about 31,000
-/// tokens to every request (Claude Code loads MCP tools upfront because
-/// misketch leaves out its tool search), and with tool search the model
-/// built screens one element at a time; this set adds about 10,000 tokens,
-/// cached, and the model builds a screen with one `layer_create` call.
+/// One tool per command would cost far more in every request, and with these
+/// tools behind tool search the model built screens one element at a time,
+/// so misketch's server is always loaded and this set is all it offers.
+/// Measured with Claude Code 2.1.332: the set adds about 22,000 tokens to
+/// every request, cached, most of them the schema of `layer.create`, and the
+/// model builds a screen with one `layer_create` call.
 const FEATURED: &[&str] = &[
     "document.summary",
     "layer.tree",
@@ -70,9 +73,10 @@ const BATCH_TRAVEL_LIMIT: usize = 20;
 
 /// The command whose trees are built a layer at a time.
 const LAYER_CREATE: &str = "layer.create";
+/// The command whose property descriptions `layer.create` already carries.
+const LAYER_SET: &str = "layer.set";
 
 const RUN_COMMANDS: &str = "run_commands";
-const DESCRIBE_COMMANDS: &str = "describe_commands";
 
 /// A command's tool name: its id with `.` written `_` (`fill.set` is
 /// `fill_set`).
@@ -85,6 +89,29 @@ fn find_command(catalog: &'static [CommandInfo], id_or_tool: &str) -> Option<&'s
     catalog
         .iter()
         .find(|info| info.id == id_or_tool || tool_name(info.id) == id_or_tool)
+}
+
+/// A featured command as a tool.
+///
+/// `layer.set` takes the properties `layer.create`'s layers take, so their
+/// descriptions are sent once, in `layer.create`'s schema: names and types
+/// stay, and the units are restated because the editor clamps out of range
+/// values rather than refusing them.
+fn featured_tool(info: &CommandInfo) -> Tool {
+    let name = tool_name(info.id);
+    let arguments = schema::compact(&info.arguments);
+    if info.id != LAYER_SET {
+        return Tool::new(name, info.description, arguments);
+    }
+    Tool::new(
+        name,
+        format!(
+            "{} Properties mean what they do in layer_create: lengths are pixels, rotation degrees, \
+             opacity and other fractions 0 to 1.",
+            info.description
+        ),
+        schema::without_descriptions(&arguments, &["layers"]),
+    )
 }
 
 /// How tool calls reach the editor, which lives on another thread (the
@@ -392,8 +419,9 @@ impl<A: EditorAccess> EditorTools<A> {
                 .unwrap_or_default();
             let Some(info) = self.command(id) else {
                 return ToolOutput::error(format!(
-                    "Command {} (`{id}`) does not exist; nothing ran. Call describe_commands for the list.",
-                    index + 1
+                    "Command {} did not exist, so nothing ran. {}",
+                    index + 1,
+                    discovery::unknown(self.catalog(), &[id])
                 ));
             };
             let arguments = step.get("arguments").cloned().unwrap_or(Value::Null);
@@ -443,52 +471,6 @@ impl<A: EditorAccess> EditorTools<A> {
         }
         output.finish()
     }
-
-    fn describe_commands(&self, arguments: &Value) -> ToolOutput {
-        let ids: Vec<&str> = arguments
-            .get("commands")
-            .and_then(Value::as_array)
-            .map(|ids| ids.iter().filter_map(Value::as_str).collect())
-            .unwrap_or_default();
-        if ids.is_empty() {
-            // Grouped by category so families (auto layout, components,
-            // styles, variables) read as one block.
-            let mut groups: Vec<(String, Vec<String>)> = Vec::new();
-            for info in self
-                .catalog()
-                .iter()
-                .filter(|info| info.kind != CommandKind::Host)
-            {
-                let category = serde_json::to_value(info.category)
-                    .ok()
-                    .and_then(|value| value.as_str().map(str::to_owned))
-                    .unwrap_or_default();
-                let line = format!("{}: {}", info.id, first_sentence(info.description));
-                match groups.iter_mut().find(|(name, _)| *name == category) {
-                    Some((_, lines)) => lines.push(line),
-                    None => groups.push((category, vec![line])),
-                }
-            }
-            let text: Vec<String> = groups
-                .into_iter()
-                .map(|(category, lines)| format!("[{category}]\n{}", lines.join("\n")))
-                .collect();
-            return ToolOutput::text(text.join("\n\n"));
-        }
-        let mut described = serde_json::Map::new();
-        for id in ids {
-            let Some(info) = self.command(id) else {
-                return ToolOutput::error(format!(
-                    "There is no command `{id}`. Call describe_commands without ids for the list."
-                ));
-            };
-            described.insert(
-                info.id.to_owned(),
-                json!({ "description": info.description, "arguments": schema::compact(&info.arguments) }),
-            );
-        }
-        ToolOutput::text(Value::Object(described).to_string())
-    }
 }
 
 impl<A: EditorAccess> ToolHost for EditorTools<A> {
@@ -498,11 +480,7 @@ impl<A: EditorAccess> ToolHost for EditorTools<A> {
             .iter()
             .filter(|info| FEATURED.contains(&info.id))
             .map(|info| {
-                let tool = Tool::new(
-                    tool_name(info.id),
-                    info.description,
-                    schema::compact(&info.arguments),
-                );
+                let tool = featured_tool(info);
                 if info.kind == CommandKind::Query {
                     tool.read_only()
                 } else {
@@ -512,7 +490,7 @@ impl<A: EditorAccess> ToolHost for EditorTools<A> {
             .collect();
         tools.push(Tool::new(
             RUN_COMMANDS,
-            "Runs any misketch commands in order in one call and returns each result; stops at the first failure \
+            "Runs any misketch commands in order in one call and returns the results of those that have one; stops at the first failure \
              (earlier commands stay applied). Use it for several edits at once and for every command without a tool \
              of its own (alignment, auto layout, effects, pages, undo, …). Each step is {\"command\": id such as \
              \"auto_layout.add\", \"arguments\": {...}}; call describe_commands for ids, and for the arguments of a command before you first use it.",
@@ -534,24 +512,7 @@ impl<A: EditorAccess> ToolHost for EditorTools<A> {
                 "required": ["commands"]
             }),
         ));
-        tools.push(
-            Tool::new(
-                DESCRIBE_COMMANDS,
-                "Without `commands`: lists every misketch command id with what it does. With `commands`: returns \
-                 those commands' full descriptions and argument schemas, to use with run_commands.",
-                json!({
-                    "type": "object",
-                    "properties": {
-                        "commands": {
-                            "type": "array",
-                            "items": { "type": "string" },
-                            "description": "Command ids to describe, such as [\"auto_layout.set\", \"effect.add\"]."
-                        }
-                    }
-                }),
-            )
-            .read_only(),
-        );
+        tools.push(discovery::tool());
         tools
     }
 
@@ -561,7 +522,7 @@ impl<A: EditorAccess> ToolHost for EditorTools<A> {
 
     fn call(&self, name: &str, arguments: Value) -> ToolOutput {
         if name == DESCRIBE_COMMANDS {
-            return self.describe_commands(&arguments);
+            return discovery::describe(self.catalog(), &arguments);
         }
         let command = match name {
             RUN_COMMANDS => None,
@@ -611,13 +572,29 @@ impl Output {
             .push(json!({ "command": info.id, "result": result }));
     }
 
+    /// One command's result alone; of several, how many ran and what those
+    /// with something to say answered, by their position in the batch.
     fn text(&self) -> String {
-        match self.results.as_slice() {
-            [single] => match &single["result"] {
+        if let [single] = self.results.as_slice() {
+            return match &single["result"] {
                 Value::Null => "Done.".to_owned(),
                 result => result.to_string(),
-            },
-            results => Value::Array(results.to_vec()).to_string(),
+            };
+        }
+        let answered: Vec<Value> = self
+            .results
+            .iter()
+            .zip(1..)
+            .filter(|(entry, _)| !entry["result"].is_null())
+            .map(|(entry, step): (_, usize)| {
+                json!({ "step": step, "command": entry["command"], "result": entry["result"] })
+            })
+            .collect();
+        let ran = format!("{} commands ran.", self.results.len());
+        if answered.is_empty() {
+            ran
+        } else {
+            format!("{ran} Results: {}", Value::Array(answered))
         }
     }
 
@@ -640,12 +617,5 @@ impl Output {
             output = output.with_image(png, "image/png");
         }
         output
-    }
-}
-
-fn first_sentence(text: &str) -> &str {
-    match text.find(". ") {
-        Some(end) => &text[..=end],
-        None => text,
     }
 }
