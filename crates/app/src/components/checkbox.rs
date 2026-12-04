@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use gpui::{App, ElementId, IntoElement, SharedString, Window, div, prelude::*};
+use gpui::{App, ElementId, IntoElement, Role, SharedString, Toggled, Window, div, prelude::*};
 
 use super::{Handler, button::focus_handle_for};
 use crate::{
@@ -96,6 +96,13 @@ impl RenderOnce for Checkbox {
         let state = self.state;
         div()
             .id(self.id)
+            .role(Role::CheckBox)
+            .aria_toggled(match self.state {
+                CheckState::Checked => Toggled::True,
+                CheckState::Unchecked => Toggled::False,
+                CheckState::Mixed => Toggled::Mixed,
+            })
+            .when_some(self.label.clone(), |this, label| this.aria_label(label))
             .track_focus(&focus)
             .flex()
             .items_center()

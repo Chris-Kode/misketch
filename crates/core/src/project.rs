@@ -69,6 +69,17 @@ pub struct Project {
     written: HashMap<PathBuf, blake3::Hash>,
 }
 
+/// The history a project kept from an earlier session.
+#[derive(Clone, Debug)]
+pub struct KeptHistory {
+    /// The history as the editor gave it to [`Project::save_history`].
+    pub history: Vec<u8>,
+    /// Whether the document's files are still those it was kept with. When
+    /// they changed elsewhere (a version control checkout, an edit by hand),
+    /// the history no longer applies.
+    pub current: bool,
+}
+
 /// The on-disk format version this client writes and the newest it can read.
 const FORMAT: u32 = 1;
 const MANIFEST: &str = "misketch.json";
@@ -76,6 +87,7 @@ const STYLES: &str = "styles.json";
 const VARIABLES: &str = "variables.json";
 const PAGES: &str = "pages";
 const COMMENTS: &str = "comments.json";
+const HISTORY: &str = "history.jsonl";
 const VERSIONS: &str = "versions";
 const VERSION_INDEX: &str = "index.json";
 
@@ -302,6 +314,58 @@ impl Project {
     /// Fails if the file cannot be written.
     pub fn save_comments(&mut self, comments: &serde_json::Value) -> Result<(), ProjectError> {
         self.write_json(self.folder.join(COMMENTS), comments)
+    }
+
+    /// Keeps `history` in the state folder, marked as belonging to the
+    /// document as it was last opened or saved: save the document first. The
+    /// editor owns its format.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the file cannot be written.
+    pub fn save_history(&mut self, history: &[u8]) -> Result<(), ProjectError> {
+        let mut bytes = self.document_fingerprint().into_bytes();
+        bytes.push(b'\n');
+        bytes.extend_from_slice(history);
+        let hash = blake3::hash(&bytes);
+        let path = self.state_folder().join(HISTORY);
+        if self.written.get(&path) != Some(&hash) {
+            create_dir(&self.state_folder())?;
+            write_atomically(&path, &bytes)?;
+            self.written.insert(path, hash);
+        }
+        Ok(())
+    }
+
+    /// The history last kept for this project, or `None` if there is none it
+    /// can read. Call it before saving.
+    pub fn load_history(&self) -> Option<KeptHistory> {
+        let bytes = fs::read(self.state_folder().join(HISTORY)).ok()?;
+        let split = bytes.iter().position(|byte| *byte == b'\n')?;
+        Some(KeptHistory {
+            current: bytes[..split] == *self.document_fingerprint().as_bytes(),
+            history: bytes[split + 1..].to_vec(),
+        })
+    }
+
+    /// A fingerprint of the files that hold the document, as last read or
+    /// written.
+    fn document_fingerprint(&self) -> String {
+        let pages = self.folder.join(PAGES);
+        let whole = [MANIFEST, STYLES, VARIABLES].map(|file| self.folder.join(file));
+        let mut files: Vec<(&PathBuf, &blake3::Hash)> = self
+            .written
+            .iter()
+            .filter(|(path, _)| path.parent() == Some(&pages) || whole.contains(path))
+            .collect();
+        files.sort_by_key(|(path, _)| *path);
+        let mut hasher = blake3::Hasher::new();
+        for (path, hash) in files {
+            let relative = path.strip_prefix(&self.folder).unwrap_or(path);
+            hasher.update(relative.to_string_lossy().as_bytes());
+            hasher.update(hash.as_bytes());
+        }
+        hasher.finalize().to_hex().to_string()
     }
 
     /// The project's saved versions, kept in the state folder.

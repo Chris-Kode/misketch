@@ -218,6 +218,103 @@ impl Editor {
         (command.is_enabled)(self, actor)
     }
 
+    /// The file as it would be after reverting `run`, for looking at
+    /// without doing it. `None` when there is nothing of the run to revert.
+    pub fn document_without(&self, run: RunId) -> Option<Document> {
+        let history = &self.state.history;
+        if history.run(run)?.reverted {
+            return None;
+        }
+        let entries: Vec<_> = history
+            .run_entries(run)
+            .filter(|entry| !entry.undone)
+            .collect();
+        if entries.is_empty() {
+            return None;
+        }
+        let mut document = self.state.document.clone();
+        for entry in entries.into_iter().rev() {
+            document.revert(entry.change());
+        }
+        Some(document)
+    }
+
+    /// The latest run that [`Editor::document_without`] has something for.
+    pub fn latest_revertible_run(&self) -> Option<RunId> {
+        let history = &self.state.history;
+        history
+            .runs()
+            .rev()
+            .find(|run| !run.reverted && history.run_entries(run.id).any(|entry| !entry.undone))
+            .map(|run| run.id)
+    }
+
+    /// The history as it should be kept for the next session of this file:
+    /// every entry and run, who made them, and what you can redo. Cheap to
+    /// call after every change.
+    pub fn stored_history(&self) -> Vec<u8> {
+        let participants = self
+            .state
+            .history
+            .authors()
+            .into_iter()
+            .filter(|id| *id != self.you)
+            .filter_map(|id| self.participant(id))
+            .map(|actor| crate::history::Participant {
+                id: actor.id,
+                kind: actor.kind,
+                name: actor.name.clone(),
+            })
+            .collect();
+        self.state.history.store(
+            self.you,
+            self.next_actor,
+            self.state.document.next_id(),
+            participants,
+        )
+    }
+
+    /// Takes up `stored`, from [`Editor::stored_history`] of an earlier
+    /// session of the file exactly as it is now: its entries can be undone
+    /// and its runs reverted. Call it before anyone else joins. Data this
+    /// version cannot read is ignored.
+    pub fn restore_history(&mut self, stored: &[u8]) {
+        let Some(kept) = self.state.history.restore(self.you, stored) else {
+            return;
+        };
+        for participant in &kept.participants {
+            let departed = Actor {
+                id: participant.id,
+                kind: participant.kind,
+                name: participant.name.clone(),
+                page: self.state.document.root(),
+                selection: Vec::new(),
+                cursor: None,
+                viewport: Viewport::default(),
+                status: Status::Idle,
+                following: None,
+                view: crate::ViewOptions::default(),
+                editing: None,
+            };
+            self.departed.insert(participant.id, departed);
+        }
+        self.carry_ids(&kept);
+    }
+
+    /// Drops `stored`, the history of the file as it was before it changed
+    /// elsewhere, but never gives out its ids again, so nothing kept by id
+    /// (such as a thread's run) comes to name someone else's work.
+    pub fn retire_history(&mut self, stored: &[u8]) {
+        if let Some(kept) = self.state.history.retire(stored) {
+            self.carry_ids(&kept);
+        }
+    }
+
+    fn carry_ids(&mut self, kept: &crate::history::Kept) {
+        self.next_actor = self.next_actor.max(kept.next_actor);
+        self.state.document.reserve_ids(kept.next_id);
+    }
+
     /// Runs a command as `actor` and returns its typed result.
     ///
     /// # Errors

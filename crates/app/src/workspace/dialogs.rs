@@ -1,10 +1,11 @@
-//! The workspace's small dialogs: Preferences (⌘,), About, the keyboard
+//! The workspace's small dialogs: Settings (⌘,), About, the keyboard
 //! shortcut reference, name prompts, and saving and restoring versions.
 
 use gpui::{
-    App, Context, DismissEvent, Entity, Focusable, IntoElement, SharedString, Subscription,
-    WeakEntity, Window, div, prelude::*,
+    App, Context, DismissEvent, Entity, Focusable, IntoElement, Subscription, WeakEntity, Window,
+    div, prelude::*,
 };
+use misketch_agent::{Model, Thinking};
 use misketch_core::Version;
 use misketch_editor::commands::VersionList;
 use serde_json::json;
@@ -12,11 +13,11 @@ use serde_json::json;
 use super::Workspace;
 use crate::{
     components::{
-        Button, ButtonKind, CheckState, Checkbox, Dialog, Field, FieldEvent, ScrollArea, Select,
-        TextInput, TextInputEvent, expression::NumberEdit, field::FieldChange, select::SelectEvent,
+        Button, ButtonKind, CheckState, Checkbox, Dialog, Field, FieldEvent, Lockup, ScrollArea,
+        Select, TextInput, TextInputEvent, expression::NumberEdit, field::FieldChange,
+        select::SelectEvent,
     },
-    keymap::{self, RunCommand},
-    seams::CommandInfo,
+    keymap::RunCommand,
     settings::Settings,
     theme::{AppearancePreference, Theme, ThemeStyled, TypeStyle, metrics, radius},
 };
@@ -84,7 +85,7 @@ impl Workspace {
     pub(super) fn open_preferences(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let preferences = cx.new(|cx| Preferences::new(window, cx));
         let dialog = cx.new(|cx| {
-            Dialog::new("Preferences", cx).content(preferences).action(
+            Dialog::new("Settings", cx).content(preferences).action(
                 "Done",
                 ButtonKind::Primary,
                 |_, _| {},
@@ -134,26 +135,9 @@ impl Workspace {
     }
 
     pub(super) fn open_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let about = cx.new(|_| About);
         let dialog = cx.new(|cx| {
-            Dialog::new("About misketch", cx)
-                .body(format!(
-                    "misketch {}. A local design tool where people and Claude work on the same file.",
-                    env!("CARGO_PKG_VERSION")
-                ))
-                .action("Done", ButtonKind::Primary, |_, _| {}, cx)
-        });
-        self.open_dialog(dialog, window, cx);
-    }
-
-    pub(super) fn open_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let commands: Vec<CommandInfo> = self
-            .all_commands(cx)
-            .into_iter()
-            .filter(|command| command.shortcut.is_some())
-            .collect();
-        let list = cx.new(|_| ShortcutList { commands });
-        let dialog = cx.new(|cx| {
-            Dialog::new("Keyboard shortcuts", cx).content(list).action(
+            Dialog::new("About misketch", cx).content(about).action(
                 "Done",
                 ButtonKind::Primary,
                 |_, _| {},
@@ -162,13 +146,49 @@ impl Workspace {
         });
         self.open_dialog(dialog, window, cx);
     }
+
+    pub(super) fn open_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let commands = self.all_commands(cx);
+        let registry = self.session.read(cx).editor().commands();
+        let (dialog, search) = super::shortcuts::dialog(commands, registry, window, cx);
+        self.open_dialog(dialog, window, cx);
+        window.focus(&search, cx);
+    }
 }
 
-/// The Preferences dialog's content: appearance, which the theme keeps.
+/// The About dialog's content (DESIGN.md §8, *About*).
+struct About;
+
+impl Render for About {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = *Theme::of(cx).colors();
+        div()
+            .flex()
+            .flex_col()
+            .gap(metrics::SPACE_3)
+            .child(Lockup)
+            .child(
+                div()
+                    .type_style(TypeStyle::Body)
+                    .text_color(colors.text)
+                    .child("A local design tool where you and Claude work on the same file."),
+            )
+            .child(
+                div()
+                    .type_style(TypeStyle::Label)
+                    .text_color(colors.text_2)
+                    .child(concat!("Version ", env!("CARGO_PKG_VERSION"))),
+            )
+    }
+}
+
+/// The Settings dialog's content (DESIGN.md §8, *Settings*).
 struct Preferences {
     appearance: Entity<Select>,
     nudge: Entity<Field>,
     big_nudge: Entity<Field>,
+    model: Entity<Select>,
+    thinking: Entity<Select>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -194,6 +214,18 @@ impl Preferences {
         };
         let nudge = distance(settings.nudge, window, cx);
         let big_nudge = distance(settings.big_nudge, window, cx);
+        let model = cx.new(|cx| {
+            let selected = Model::ALL
+                .iter()
+                .position(|model| *model == settings.thread_model);
+            Select::new(Model::ALL.map(Model::label), selected, cx)
+        });
+        let thinking = cx.new(|cx| {
+            let selected = Thinking::ALL
+                .iter()
+                .position(|thinking| *thinking == settings.thread_thinking);
+            Select::new(Thinking::ALL.map(Thinking::label), selected, cx)
+        });
         let subscriptions = vec![
             cx.subscribe(&appearance, |_, _, event: &SelectEvent, cx| {
                 let SelectEvent::Changed(index) = *event;
@@ -211,13 +243,27 @@ impl Preferences {
                     Settings::change(cx, |settings| settings.big_nudge = value);
                 }
             }),
-            // Redraws the snapping boxes after a change from anywhere.
+            cx.subscribe(&model, |_, _, event: &SelectEvent, cx| {
+                let SelectEvent::Changed(index) = *event;
+                Settings::change(cx, |settings| settings.thread_model = Model::ALL[index]);
+            }),
+            cx.subscribe(&thinking, |_, _, event: &SelectEvent, cx| {
+                let SelectEvent::Changed(index) = *event;
+                Settings::change(cx, |settings| {
+                    settings.thread_thinking = Thinking::ALL[index]
+                });
+            }),
+            // Redraws the boxes after a change from anywhere, and the line
+            // about Claude Code once it is found.
             cx.observe_global::<Settings>(|_, cx| cx.notify()),
+            crate::agent::redraw_on_claude_install(cx),
         ];
         Self {
             appearance,
             nudge,
             big_nudge,
+            model,
+            thinking,
             _subscriptions: subscriptions,
         }
     }
@@ -252,6 +298,16 @@ impl Render for Preferences {
                         .child(label),
                 )
                 .child(div().w(metrics::SPACE_7 * 3.).child(control))
+        };
+        let heading = |name: &'static str| {
+            div()
+                .flex()
+                .items_center()
+                .h(metrics::ROW_HEIGHT)
+                .mt(metrics::SPACE_2)
+                .type_style(TypeStyle::UiStrong)
+                .text_color(colors.text)
+                .child(name)
         };
         let snapping =
             |id: &'static str, label: &'static str, on: bool, set: fn(&mut Settings, bool)| {
@@ -294,46 +350,53 @@ impl Render for Preferences {
                 settings.snap_to_pixels,
                 |settings, on| settings.snap_to_pixels = on,
             ))
+            .child(heading("Claude"))
+            .child(row("Model", self.model.clone().into_any_element()))
+            .child(row("Thinking", self.thinking.clone().into_any_element()))
+            .child(snapping(
+                "notify",
+                "Notify when Claude finishes",
+                settings.notify,
+                |settings, on| settings.notify = on,
+            ))
+            .child(claude_code(cx))
     }
 }
 
-/// Every command that has a shortcut, label and keys.
-struct ShortcutList {
-    commands: Vec<CommandInfo>,
-}
-
-impl Render for ShortcutList {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = *Theme::of(cx).colors();
-        let rows = self.commands.iter().map(|command| {
-            let keys: SharedString = command
-                .shortcut
-                .as_deref()
-                .map(keymap::display)
-                .unwrap_or_default()
-                .into();
+/// Which Claude Code misketch runs, or what to do about there being none,
+/// with a way to look again.
+fn claude_code(cx: &mut Context<Preferences>) -> impl IntoElement + use<> {
+    let colors = *Theme::of(cx).colors();
+    let (words, ink) = match crate::agent::claude_install(cx) {
+        Some(Ok((version, path))) => (
+            format!("Claude Code {version} · {}", path.display()),
+            colors.text_2,
+        ),
+        Some(Err(problem)) => (problem, colors.danger),
+        None => ("Looking for Claude Code…".to_owned(), colors.text_2),
+    };
+    div()
+        .flex()
+        .flex_col()
+        .items_start()
+        .gap(metrics::SPACE_1)
+        .child(
             div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .h(metrics::ROW_HEIGHT)
-                .child(
-                    div()
-                        .type_style(TypeStyle::Ui)
-                        .text_color(colors.text)
-                        .child(command.label.clone()),
-                )
-                .child(
-                    div()
-                        .type_style(TypeStyle::Label)
-                        .text_color(colors.text_2)
-                        .child(keys),
-                )
-        });
-        div()
-            .h(metrics::ROW_HEIGHT * 10.)
-            .child(ScrollArea::new("shortcuts").child(div().pr(metrics::SPACE_3).children(rows)))
-    }
+                .w_full()
+                .type_style(TypeStyle::Label)
+                .text_color(ink)
+                .child(words),
+        )
+        .child(
+            div().ml(-metrics::SPACE_2).child(
+                Button::new("find-claude", "Look again")
+                    .kind(ButtonKind::Quiet)
+                    .on_click(cx.listener(|_, _, _, cx| {
+                        crate::agent::find_claude_again(cx);
+                        cx.notify();
+                    })),
+            ),
+        )
 }
 
 /// The single text field of a name dialog.

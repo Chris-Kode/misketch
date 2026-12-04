@@ -6,8 +6,9 @@ use std::{rc::Rc, time::Duration};
 
 use gpui::{
     Anchor, AnimationExt, AnyElement, App, Bounds, Context, DismissEvent, ElementId, Entity,
-    EventEmitter, FocusHandle, Focusable, IntoElement, KeyBinding, Pixels, Point, SharedString,
-    Subscription, Window, actions, anchored, canvas, deferred, div, prelude::*, px, relative,
+    EventEmitter, FocusHandle, Focusable, IntoElement, KeyBinding, Pixels, Point, Role,
+    SharedString, Subscription, Window, actions, anchored, canvas, deferred, div, prelude::*, px,
+    relative,
 };
 
 use super::row::Row;
@@ -475,6 +476,8 @@ impl Render for Menu {
                         ..
                     } => {
                         let mut row = Row::new(("menu-item", index), label.clone())
+                            .role(Role::MenuItem)
+                            .checked(*checked)
                             .rounded()
                             .highlighted(highlighted)
                             .disabled(*disabled)
@@ -500,6 +503,7 @@ impl Render for Menu {
                     }
                     MenuEntry::Submenu { label, icon, .. } => {
                         let mut row = Row::new(("menu-submenu", index), label.clone())
+                            .role(Role::MenuItem)
                             .rounded()
                             .highlighted(highlighted || open)
                             .trailing_icon(Icon::ChevronRight)
@@ -552,6 +556,7 @@ impl Render for Menu {
             });
         div()
             .id("menu")
+            .role(Role::Menu)
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::select_next))

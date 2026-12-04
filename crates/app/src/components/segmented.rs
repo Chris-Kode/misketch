@@ -6,7 +6,7 @@
 
 use std::rc::Rc;
 
-use gpui::{App, ElementId, IntoElement, SharedString, Window, div, prelude::*};
+use gpui::{App, ElementId, IntoElement, Role, SharedString, Window, div, prelude::*};
 
 use super::{Handler, tooltip::Tooltip};
 use crate::{
@@ -83,8 +83,15 @@ impl RenderOnce for Segmented {
                 (false, true) => colors.text,
                 (false, false) => colors.text_2,
             };
+            let name = match &face {
+                Face::Icon(_, name) => name.clone(),
+                Face::Label(label) => label.clone(),
+            };
             let cell = div()
                 .id(index)
+                .role(Role::RadioButton)
+                .aria_label(name)
+                .aria_selected(chosen)
                 .flex()
                 .flex_1()
                 .min_w(metrics::HIT_TARGET)
@@ -114,6 +121,7 @@ impl RenderOnce for Segmented {
         });
         div()
             .id(self.id)
+            .role(Role::RadioGroup)
             .flex()
             .items_center()
             .w_full()

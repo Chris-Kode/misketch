@@ -20,7 +20,7 @@ use misketch_editor::{ActorId, RunId};
 
 use super::steps::RunLog;
 use super::store::{Author, Message, Outcome, Record};
-use super::{Agent, QueuedId};
+use super::{Agent, Happened, QueuedId};
 use crate::session::RemoteEditor;
 
 /// How long a thread's Claude Code process stays after its last run. The
@@ -58,6 +58,8 @@ pub(super) struct Thread {
     stop_deadline: Option<Task<()>>,
     /// Counts turns, so a late answer from an earlier turn is recognized.
     turns_begun: u64,
+    /// How the turn that ended last ended, until the agent tells of it.
+    ended: Option<Happened>,
     /// When the latest run started, in milliseconds since the Unix epoch:
     /// agent actors are listed in this order.
     last_run_started: u64,
@@ -100,6 +102,9 @@ struct Live {
     session: Arc<ClaudeSession>,
     model: Model,
     thinking: Thinking,
+    /// What the process was started with has changed since: the next run
+    /// starts another.
+    outdated: bool,
     _events: Task<()>,
 }
 
@@ -178,6 +183,7 @@ impl Thread {
             idle: None,
             stop_deadline: None,
             turns_begun: 0,
+            ended: None,
             last_run_started: 0,
         }
     }
@@ -651,6 +657,14 @@ impl Thread {
         true
     }
 
+    /// The next run starts a new process, which reads what the project and
+    /// the person allow as it is then.
+    pub fn restart_for_next_run(&mut self) {
+        if let Some(live) = &mut self.live {
+            live.outdated = true;
+        }
+    }
+
     /// Stops the process now, for quitting or closing the project; the
     /// caller waits for the returned sessions to end.
     pub fn take_process(&mut self) -> Option<Arc<ClaudeSession>> {
@@ -666,7 +680,7 @@ impl Thread {
     ) -> Result<(), String> {
         let (model, thinking) = (self.record.model, self.record.thinking);
         if let Some(live) = &self.live {
-            if live.model == model && live.thinking == thinking {
+            if live.model == model && live.thinking == thinking && !live.outdated {
                 return Ok(());
             }
             // The person chose another model or thinking level: the next
@@ -702,6 +716,7 @@ impl Thread {
             session,
             model,
             thinking,
+            outdated: false,
             _events: pump,
         });
         Ok(())
@@ -854,6 +869,7 @@ impl Thread {
             TurnEnd::Stopped(problem) => (true, problem),
         };
         let mut asks_question = false;
+        let made = changes;
         if let Some(reply) = self.record.messages.get_mut(turn.reply) {
             reply.run = turn.run.map(|run| run.0);
             reply.changes = changes;
@@ -883,6 +899,11 @@ impl Thread {
             !message.text.trim().is_empty() || !message.images.is_empty() || message.log.is_some()
         });
         self.record.last_activity = super::store::now_millis();
+        self.ended = Some(match (stopped, asks_question) {
+            (true, _) => Happened::Stopped,
+            (false, true) => Happened::NeedsAnswer,
+            (false, false) => Happened::Finished(made),
+        });
         self.save();
         if turn.actor.is_some()
             && let Some(tools) = &self.tools
@@ -893,6 +914,11 @@ impl Thread {
                 (false, false) => RunEnd::Done,
             });
         }
+    }
+
+    /// How the last turn ended, once.
+    pub fn take_ended(&mut self) -> Option<Happened> {
+        self.ended.take()
     }
 
     /// The working turn's run, for its change count.

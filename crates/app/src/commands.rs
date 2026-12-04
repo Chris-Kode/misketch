@@ -22,12 +22,8 @@ use crate::{
 /// Commands only the shell can do: id, label, JSON arguments, shortcut.
 const SHELL: &[(&str, &str, &str, Option<&str>)] = &[
     ("app.about", "About misketch", NO_ARGUMENTS, None),
-    (
-        "app.preferences",
-        "Preferences…",
-        NO_ARGUMENTS,
-        Some("cmd-,"),
-    ),
+    ("app.welcome", "Welcome", NO_ARGUMENTS, None),
+    ("app.preferences", "Settings…", NO_ARGUMENTS, Some("cmd-,")),
     ("app.hide", "Hide misketch", NO_ARGUMENTS, Some("cmd-h")),
     (
         "app.hide_others",
@@ -93,6 +89,14 @@ const SHELL: &[(&str, &str, &str, Option<&str>)] = &[
     ("version.save_named", "Save version…", NO_ARGUMENTS, None),
     ("version.history", "Version history…", NO_ARGUMENTS, None),
     ("find.open", "Find…", NO_ARGUMENTS, Some("cmd-f")),
+    ("design.review", "Check design…", NO_ARGUMENTS, None),
+    ("project.brief", "Project brief…", NO_ARGUMENTS, None),
+    (
+        "run.compare",
+        "Compare without the last run",
+        NO_ARGUMENTS,
+        None,
+    ),
     (
         "prototype.present",
         "Present",
@@ -145,6 +149,12 @@ const SHELL: &[(&str, &str, &str, Option<&str>)] = &[
         r#"{"action":"make_responsive"}"#,
         None,
     ),
+    (
+        "thread.quick_action",
+        "Ask Claude for 3 variations",
+        r#"{"action":"variations"}"#,
+        None,
+    ),
     // Escape twice is watched for by the agent itself (DESIGN.md §7.5); the
     // shortcut is shown, never bound.
     (
@@ -154,6 +164,7 @@ const SHELL: &[(&str, &str, &str, Option<&str>)] = &[
         Some(DOUBLE_ESCAPE),
     ),
     ("mcp.settings", "MCP servers…", NO_ARGUMENTS, None),
+    ("mcp.review", "Review project commands…", NO_ARGUMENTS, None),
     (
         "theme.set",
         "Use system appearance",
@@ -563,7 +574,7 @@ pub fn init(cx: &mut App) {
 pub fn is_app_command(id: &str) -> bool {
     matches!(
         id,
-        "app.quit" | "app.hide" | "app.hide_others" | "app.show_all"
+        "app.quit" | "app.welcome" | "app.hide" | "app.hide_others" | "app.show_all"
     ) || id.starts_with("file.")
 }
 
@@ -592,6 +603,7 @@ pub fn run_window_command(id: &str, window: &mut Window, cx: &mut App) -> bool {
 pub fn run_app_command(id: &str, cx: &mut App) {
     match id {
         "app.quit" => cx.quit(),
+        "app.welcome" => crate::start_screen::show(cx),
         "app.hide" => cx.hide(),
         "app.hide_others" => cx.hide_other_apps(),
         "app.show_all" => cx.unhide_other_apps(),

@@ -31,11 +31,18 @@ const LAYER_COMMANDS: &[Option<&str>] = &[
     Some("layer.bring_forward"),
     Some("layer.send_backward"),
     Some("layer.send_to_back"),
+    None,
+    Some("variation.keep"),
 ];
 
 /// The quick actions after *Ask Claude about this*, by their `action`
 /// argument.
-const QUICK_ACTIONS: [&str; 3] = ["rename_layers", "tidy_layout", "make_responsive"];
+const QUICK_ACTIONS: [&str; 4] = [
+    "rename_layers",
+    "tidy_layout",
+    "make_responsive",
+    "variations",
+];
 
 /// Builds the menu for your current selection from `catalog` (the
 /// project's commands as they stand now), focused and ready to open.

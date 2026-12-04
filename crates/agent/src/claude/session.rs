@@ -17,8 +17,10 @@ use thiserror::Error;
 use super::events::{Decoder, Event};
 use super::install::ClaudeCode;
 use super::prompt::Prompt;
+use crate::brief::ProjectBrief;
 use crate::mcp::HttpEndpoint;
 use crate::mcp_config::{McpConfigError, session_mcp_config};
+use crate::trust::ProjectTrust;
 
 /// The agent's standing instructions, appended to Claude Code's system
 /// prompt.
@@ -218,8 +220,9 @@ enum Outgoing {
 
 impl ClaudeCode {
     /// Starts a session with misketch's tools, the app-level MCP servers and
-    /// the project's. The process starts idle; Claude does nothing until
-    /// [`Session::send`].
+    /// what the person has allowed of the project's ([`ProjectTrust`]). The
+    /// project's `CLAUDE.md` is always read. The process starts idle; Claude
+    /// does nothing until [`Session::send`].
     ///
     /// # Errors
     ///
@@ -227,13 +230,21 @@ impl ClaudeCode {
     /// launched. Later problems (not signed in, a server that does not
     /// connect) arrive as events.
     pub fn start(&self, options: &SessionOptions) -> Result<Session, StartError> {
-        let mcp = session_mcp_config(&options.misketch, &options.project_dir)?;
+        let trust = ProjectTrust::app();
+        let mcp = session_mcp_config(&options.misketch, &options.project_dir, &trust)?;
+        let project = if trust.allows_claude_folder(&options.project_dir) {
+            ProjectSettings::Loaded
+        } else {
+            ProjectSettings::Ignored {
+                brief: ProjectBrief::new(&options.project_dir).for_session(),
+            }
+        };
         let launch_error = |source| StartError::Launch {
             path: self.path.clone(),
             source,
         };
         let mut child = Command::new(&self.path)
-            .args(arguments(options, &mcp.json, &mcp.server_names))
+            .args(arguments(options, &mcp.json, &mcp.server_names, &project))
             .current_dir(&options.project_dir)
             .env("PATH", &self.search_path)
             // Claude Code treats this as being nested inside another session.
@@ -280,8 +291,28 @@ impl ClaudeCode {
     }
 }
 
+/// Whether Claude Code reads the project's `.claude/` folder.
+enum ProjectSettings {
+    /// As it would in a terminal, which reads `CLAUDE.md` too.
+    Loaded,
+    /// Only the person's own settings, so nothing of the project's runs;
+    /// `CLAUDE.md` is then not read either, so misketch passes it on.
+    Ignored { brief: Option<String> },
+}
+
 /// Every command-line decision for a session, in one place.
-fn arguments(options: &SessionOptions, mcp_config: &str, server_names: &[String]) -> Vec<OsString> {
+fn arguments(
+    options: &SessionOptions,
+    mcp_config: &str,
+    server_names: &[String],
+    project: &ProjectSettings,
+) -> Vec<OsString> {
+    let instructions = match project {
+        ProjectSettings::Ignored { brief: Some(brief) } => {
+            format!("{INSTRUCTIONS}\n\n# The project's CLAUDE.md\n\n{brief}")
+        }
+        _ => INSTRUCTIONS.to_owned(),
+    };
     let allowed_tools: Vec<String> = server_names
         .iter()
         .map(|name| format!("mcp__{name}__*"))
@@ -303,11 +334,14 @@ fn arguments(options: &SessionOptions, mcp_config: &str, server_names: &[String]
         "--tools",
         BUILT_IN_TOOLS,
         "--append-system-prompt",
-        INSTRUCTIONS,
+        &instructions,
     ]
     .iter()
     .map(OsString::from)
     .collect();
+    if matches!(project, ProjectSettings::Ignored { .. }) {
+        arguments.extend(["--setting-sources".into(), "user".into()]);
+    }
     if let Some(model) = options.model {
         arguments.extend(["--model".into(), model.alias().into()]);
     }

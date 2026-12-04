@@ -7,8 +7,8 @@ use std::rc::Rc;
 
 use chrono::{Datelike, Local, TimeZone};
 use gpui::{
-    AnyElement, App, Entity, Hsla, ImageSource, IntoElement, SharedString, Stateful, Window, div,
-    prelude::*,
+    AnyElement, App, Entity, Hsla, ImageSource, IntoElement, Role, SharedString, Stateful, Window,
+    div, prelude::*,
 };
 use misketch_core::NodeId;
 use misketch_editor::{ActorKind, Message as Said, RunId};
@@ -38,15 +38,6 @@ enum Place {
     Queued(QueuedId),
 }
 
-/// What a thread's messages stand on, which sets how your block is filled.
-#[derive(Clone, Copy)]
-pub(crate) enum Ground {
-    /// A docked panel.
-    Panel,
-    /// A floating surface, as the comment popover.
-    Floating,
-}
-
 /// Draws a thread's messages. Their controls run the thread commands and
 /// reach the agent directly, so they work wherever they are drawn.
 pub(crate) struct Transcript {
@@ -56,8 +47,6 @@ pub(crate) struct Transcript {
     pub agent: Entity<Agent>,
     /// Shows a run in the history panel.
     pub reveal_run: RevealRun,
-    /// What the messages are drawn on.
-    pub ground: Ground,
 }
 
 impl Transcript {
@@ -127,8 +116,14 @@ impl Transcript {
         if let Place::Queued(queued) = place {
             parts.push(self.render_queued_line(view, queued, cx));
         }
+        let speaker = match message.author {
+            Author::You => "You",
+            Author::Claude => "Claude",
+        };
         div()
             .id(key)
+            .role(Role::Article)
+            .aria_label(format!("{speaker}: {}", message.text))
             .flex()
             .flex_col()
             .min_w_0()
@@ -160,7 +155,7 @@ impl Transcript {
                 .gap(metrics::SPACE_1)
                 .children(thumbnails)
         });
-        your_block(timed("yours", message.time), self.ground, cx)
+        your_block(timed("yours", message.time), cx)
             .children(text)
             .children(images)
             .into_any_element()
@@ -278,6 +273,12 @@ impl Transcript {
             );
             if !changes.reverted {
                 buttons.push(
+                    Button::new(("compare-run", run.0), "Compare")
+                        .kind(ButtonKind::Quiet)
+                        .on_click(run_command("run.compare", json!({ "run": run.0 })))
+                        .into_any_element(),
+                );
+                buttons.push(
                     Button::new(("revert-run", run.0), "Revert run")
                         .kind(ButtonKind::Quiet)
                         .on_click({
@@ -347,7 +348,7 @@ pub(crate) fn said_message(index: usize, said: &Said, cx: &App) -> AnyElement {
     let message = timed("said", said.time);
     let message = match said.author_kind {
         // Only the comment popover shows what was said without a thread.
-        ActorKind::Human => your_block(message, Ground::Floating, cx),
+        ActorKind::Human => your_block(message, cx),
         ActorKind::Agent => message,
     };
     div()
@@ -356,8 +357,8 @@ pub(crate) fn said_message(index: usize, said: &Said, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// `message` as one of yours: a quiet filled block.
-fn your_block(message: Stateful<gpui::Div>, ground: Ground, cx: &App) -> Stateful<gpui::Div> {
+/// `message` as one of yours: a block washed in your color.
+fn your_block(message: Stateful<gpui::Div>, cx: &App) -> Stateful<gpui::Div> {
     let colors = Theme::of(cx).colors();
     message
         .flex()
@@ -365,10 +366,7 @@ fn your_block(message: Stateful<gpui::Div>, ground: Ground, cx: &App) -> Statefu
         .gap(metrics::SPACE_2)
         .p(metrics::SPACE_2)
         .rounded(radius::R2)
-        .bg(match ground {
-            Ground::Panel => colors.surface_raised,
-            Ground::Floating => colors.surface_hover,
-        })
+        .bg(colors.accent_wash)
 }
 
 /// Stop for thread `id`'s working run or waiting request.

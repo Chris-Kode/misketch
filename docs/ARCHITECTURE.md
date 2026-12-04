@@ -51,7 +51,7 @@ A project is a folder the person chooses. Everything about the project lives in 
   fonts/               fonts that travel with the project
   exports/             default export destination
   .mcp.json            MCP servers for this project (Claude Code's own project format)
-  .misketch/           local state, not for version control: history, agent threads (agent/threads/<id>.json), view state
+  .misketch/           local state, not for version control: history (history.jsonl), agent threads (agent/threads/<id>.json), saved versions
 ```
 
 Saving is automatic and atomic (write to a temp file, then rename). `core::Project` owns this format; no other crate reads or writes these files.
@@ -70,6 +70,7 @@ The parity rules in DESIGN.md §2 are implemented here, not in the UI.
 - **One command set.** Every action is a command type with a stable id (`frame.create`, `layer.rename`, `fill.set`), a label, a description, a JSON schema for its arguments and an optional default shortcut. `Editor::run(actor, command)` is the only way anything changes. The toolbar, menus, shortcuts, command bar, inspector fields and the agent's MCP tools all go through it. A control without a command is not allowed to exist.
 - Commands are registered in a registry so the command bar, the keymap and the agent's tool list are generated from the same data. Commands can be invoked typed (`editor.run(actor, FillSet { .. })`) or by id with JSON arguments (`editor.run_json(actor, "fill.set", json)`).
 - Queries are commands too (`node.get`, `node.find`, `canvas.screenshot`): they return data and record nothing.
+- **History** outlives the session: the editor writes it (`Editor::stored_history`) and `core::Project` keeps it in `.misketch/history.jsonl`, tied to a fingerprint of the document's files. On open it is restored only if those files are unchanged; otherwise it is dropped, but its ids are still never given out again.
 - **History** is one list; every entry names its actor and command. Undo is per actor. Consecutive entries of one agent request form a **run** that anyone can revert as one step; a run that changed nothing leaves no group behind.
 - Direct manipulation (dragging, scrubbing a field) previews through the same command with a gesture id, and the gesture is coalesced into one history entry when it ends.
 - Things only the host application can do (open a file dialog, toggle a panel, quit) are still commands; the editor queues a `HostAction` that the app drains.
@@ -114,6 +115,7 @@ A frame at 120 Hz has 8.3 ms. The same card file on macOS runners at 2x (Apple M
 - Every working thread has its own Claude Code process, its own MCP tool server and its own agent actor, so several threads work side by side, each with its own cursor, selection and history runs. At most 100 threads of a project work at once; further ones wait until one finishes. A process stays a while after its run and is resumed for the next message.
 - A comment is a thread pinned to a point or a layer. The thread's record keeps what is said; `comments.json` keeps the pin's anchor, thread id and whether it is resolved, and the editor holds a copy of the messages for the canvas and `comment.list`. A `comment.reply` from an MCP client joins the thread. The app's `Agent` entity owns the threads and answers questions about them (a comment's thread, what an agent actor is doing, which actors are working), so the panels and the canvas read the same state.
 - Extra MCP servers (local stdio or remote HTTP) are configured in the project's `.mcp.json` or in the app's settings and passed through to Claude Code.
+- **A project's commands are not trusted by default.** `--print` skips Claude Code's folder trust prompt, so `agent::ProjectTrust` decides: a project's `.mcp.json` servers are left out, and sessions run with `--setting-sources user` (none of its `.claude/` settings, hooks, skills or commands), until the person allows them as written (SHA-256, kept in the app's config folder). That flag also stops Claude Code reading the project's `CLAUDE.md`, so the session appends it to the system prompt (`agent::ProjectBrief`).
 - `misketch mcp [project]` serves the same MCP server over stdio so that an external client (Claude Code in a terminal, or any MCP client) can drive a running window or a project headlessly.
 
 ## The client (`app`)

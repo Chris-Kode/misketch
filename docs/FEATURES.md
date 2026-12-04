@@ -12,14 +12,14 @@ Everything in tiers 1 and 2 below is built, and a feature counts as `done` only 
 
 How it was checked: each feature was exercised in the running client on Linux under a virtual display (screenshots and simulated input), and the engine pieces with measurements. The packaged app has been started and driven on a macOS Apple silicon runner: launch, the agent's tools, zoom, pan, drags, typing, the presentation window, the save panel, window tabs and a self-update all worked there. That run uses a virtual 2x display. It has also been used on a physical Mac (M5, built-in 2x display).
 
-Tier 3 followed and was checked the same way, including a prototype played in the presentation window, a library linked from a second project folder, and Claude designing a screen from the thread with the installed Claude Code: prototyping with a presentation window, component properties, grid auto layout, rich typography, the newer effects, native tabs, libraries across files, handoff (code, status, annotations). Vector networks and the paint bucket came last. No row below is still open.
+Tier 3 followed and was checked the same way, including a prototype played in the presentation window, a library linked from a second project folder, and Claude designing a screen from the thread with the installed Claude Code: prototyping with a presentation window, component properties, grid auto layout, rich typography, the newer effects, native tabs, libraries across files, handoff (code, status, annotations). Vector networks and the paint bucket came last. Of the rows below only screen reader support is still partial.
 
 ## 1. Files and projects
 
 | Feature | Figma behavior | Tier | Status |
 |---|---|---|---|
 | New project | Creates a file in a team or drafts | 1 | done — the save panel takes the project's name and place, and the folder is created there; all project data lives in it |
-| Open / recent projects | File browser | 1 | done — open folder, recent list on the start screen |
+| Open / recent projects | File browser | 1 | done — open folder; the welcome page (*Welcome*) shows recent projects as artboards |
 | Autosave | Continuous | 1 | done — atomic writes shortly after each change |
 | Pages | Add, rename, reorder, duplicate, delete; page background color | 1 | done |
 | Version history | Named versions, restore | 3 | done — named versions kept in `.misketch/versions/` (File > Save version, Version history); the folder also works with git |
@@ -150,12 +150,16 @@ Figma's collaboration features, reinterpreted for one person and one or more age
 |---|---|---|---|
 | Presence | Cursors, selections, avatars | 1 | done — the Actor component for the agent: one cursor per working thread, its tag saying what it is doing, fading in and out as runs start and end; layers it creates fade in, and a tree it builds lands layer by layer |
 | Comments | Pin comments on the canvas, threads, resolve, @mention | 2 | done — a comment is a thread with Claude pinned to a point or a layer: sending it starts the thread and Claude's final message is the reply; the popover shows the messages with the same composer as the Agent tab, *Open thread* and *Resolve*. No @mention: there is no one but Claude to name. `comment.*` commands let MCP clients pin, reply, list and resolve |
-| Threads | — (Figma has none) | 1 | done — the Agent tab of the right panel, beside Design and Prototype (drag the panel's edge to widen it; the width is kept across restarts): a list of threads, each its own conversation with its own model and thinking level; up to 100 work at once, each with its own Claude cursor; retry, dismiss a question, cancel a queued message, rename, delete; with a selection, the empty list offers the three quick actions; messages tag layers (your selection, `@` by name, or clicked on the canvas) and carry reference images; each reply has a steps line (the current tool call while it works, `N steps · M changes · 48s` after) that opens to every call with its state and duration, and what the run cost; replies show paragraphs, lists, bold and inline code |
+| Threads | — (Figma has none) | 1 | done — the Agent tab of the right panel, beside Design and Prototype (drag the panel's edge to widen it; the width is kept across restarts): a list of threads, each its own conversation with its own model and thinking level; up to 100 work at once, each with its own Claude cursor; retry, dismiss a question, cancel a queued message, rename, delete; with a selection, the empty list offers the quick actions; messages tag layers (your selection, `@` by name, or clicked on the canvas) and carry reference images; each reply has a steps line (the current tool call while it works, `N steps · M changes · 48s` after) that opens to every call with its state and duration, and what the run cost; replies show paragraphs, lists, bold and inline code |
 | Command bar | Quick actions (`cmd-/`, `cmd-K`) | 1 | done — runs any command; the last row asks Claude in a new thread, or with `cmd-enter` in the open one |
-| History per actor | Undo is per user | 1 | done — plus revert a whole agent run |
+| History per actor | Undo is per user | 1 | done — plus revert a whole agent run, compare the page without one (*Compare*, hold `\`), and history kept across restarts |
 | Follow | Observation mode | 2 | done |
 | Agent control | — | 1 | done — stop, revert run, follow, from the thread, the history and the comment; *Show changes* selects what a run touched; *Jump to Claude* on the canvas edge goes to a working cursor out of view; with several threads at work each cursor tag names its thread; `esc` twice stops all runs |
-| External MCP servers | Plugins and widgets | 2 | done — local and remote MCP servers passed to Claude Code; plugins as such are `out` |
+| External MCP servers | Plugins and widgets | 2 | done — local and remote MCP servers passed to Claude Code, a project's own only once the person allows them; plugins as such are `out` |
+| Variations | — | 3 | done — *Ask Claude for 3 variations*, then *Keep this variation* (`variation.keep`) |
+| Design check | Accessibility and design lint plugins | 3 | done — `design.check` and the *Check design…* panel: text contrast, tap target size, colors outside variables and styles |
+| Project brief | — | 3 | done — *Project brief…* edits the project's `CLAUDE.md` |
+| Usage | — | 3 | done — cost and tokens per thread and for the project |
 | Figma AI features | First draft, rename layers, replace content, make image, remove background | 2 | covered by the agent using the command set, with quick actions (rename layers, tidy the layout, make it responsive) in a layer's context menu; image generation needs an MCP server that provides it |
 
 ## 12. Application
@@ -163,9 +167,12 @@ Figma's collaboration features, reinterpreted for one person and one or more age
 | Feature | Figma behavior | Tier | Status |
 |---|---|---|---|
 | Light and dark themes | System, light, dark | 1 | done |
+| Welcome and brand | — | 3 | done — the mark (a curve from your anchor to Claude's) in the top bar, filled for Claude while it is in the file; *Welcome* (`app.welcome`) and About; your color is the accent |
 | Keyboard shortcuts | Figma-compatible defaults, shortcut reference | 1 | done |
 | Menus and context menus | Main menu, right-click | 1 | done |
-| Preferences | Nudge amounts, snapping toggles, theme | 2 | done |
+| Preferences | Nudge amounts, snapping toggles, theme | 2 | done — *Settings*, which also holds Claude's default model and thinking, notifications and the Claude Code in use |
+| Screen readers | Accessibility | 3 | partial — controls, rows, messages and dialogs have roles and names, and thread changes are announced; the canvas's layers are not exposed one by one |
+| Notifications | Desktop notifications | 2 | done — when a run ends or asks while misketch is not in front (packaged app) |
 | Self-update | Desktop app updates itself | 1 | done — from GitHub releases; the download, checksum and bundle swap were run on a macOS runner against a local release server |
 | Multiple windows and tabs | One tab per file | 3 | done — a project window holds projects as the app's own tabs (new and opened projects open as tabs of the current window), with a tab strip under the top bar, ⌃⇥ / ⌃⇧⇥, close by ×, middle-click or ⌘W, Move tab to new window and Merge all windows; background tabs keep their agent working and mark it on the tab; the windows and tabs open at quit reopen at the next launch (folders that are gone are skipped) |
 

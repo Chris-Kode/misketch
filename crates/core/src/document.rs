@@ -175,6 +175,18 @@ impl Document {
 
     /// Replaces the styles and variables wholesale, as when a project is
     /// opened; not recorded in any change.
+    /// The id the next new layer, style or variable gets.
+    pub fn next_id(&self) -> u64 {
+        self.next_id
+    }
+
+    /// Gives out no id below `next` from now on. For history kept between
+    /// sessions, which names layers that no file holds any more: a new layer
+    /// must not take the id of one an undo may bring back.
+    pub fn reserve_ids(&mut self, next: u64) {
+        self.next_id = self.next_id.max(next);
+    }
+
     pub(crate) fn set_library(&mut self, mut library: Library) {
         for node in self.nodes.values() {
             library.reindex(None, Some(node));
@@ -607,6 +619,14 @@ impl Change {
     /// The operations that took effect, in order.
     pub fn ops(&self) -> &[Op] {
         &self.ops
+    }
+
+    /// The layer `id` as it was before the change removed it.
+    pub fn removed(&self, id: NodeId) -> Option<&Node> {
+        self.inverse.iter().find_map(|op| match op {
+            Op::Insert { node, .. } if node.id == id => Some(&**node),
+            _ => None,
+        })
     }
 
     /// The ids of every node the change created, removed, moved or patched.

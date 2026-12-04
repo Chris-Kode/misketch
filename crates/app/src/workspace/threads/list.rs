@@ -5,10 +5,9 @@
 //! opens it, F2 renames it, Delete or Backspace asks to delete it and the
 //! context-menu key opens its menu.
 
-use chrono::{Datelike, Local, TimeZone};
 use gpui::{
     AnyElement, App, ClickEvent, Context, IntoElement, KeyBinding, MouseButton, MouseDownEvent,
-    SharedString, Window, actions, div, prelude::*,
+    Role, Window, actions, div, prelude::*,
 };
 use serde_json::Value;
 
@@ -87,7 +86,7 @@ impl ThreadsPanel {
             .map(|text| problem_line(text, cx));
         let content = if rows.is_empty() {
             let offered = problem.is_none() && !self.selection(cx).is_empty();
-            let line = EmptyState::new(problem.unwrap_or_else(|| EMPTY.to_owned()));
+            let line = EmptyState::new(problem.unwrap_or_else(|| EMPTY.to_owned())).marked();
             if offered {
                 line.rows(quick_action_rows()).into_any_element()
             } else {
@@ -100,6 +99,13 @@ impl ThreadsPanel {
                 .children(rows)
                 .into_any_element()
         };
+        let usage = self.agent.read(cx).usage(None).map(|spent| {
+            div()
+                .flex_none()
+                .px(metrics::PANEL_PADDING)
+                .py(metrics::SPACE_1)
+                .child(super::usage_line(format!("All threads · {spent}"), cx))
+        });
         div()
             .flex()
             .flex_col()
@@ -107,6 +113,7 @@ impl ThreadsPanel {
             .child(new_thread)
             .children(problem_line)
             .child(div().flex_1().min_h_0().child(content))
+            .children(usage)
     }
 
     fn render_row(&self, summary: &ThreadSummary, cx: &mut Context<Self>) -> AnyElement {
@@ -115,8 +122,20 @@ impl ThreadsPanel {
         let selected = self.highlighted == Some(id);
         let menu_open = self.menu_open_for(id);
         let show_more = self.hovered == Some(id) || menu_open;
+        let pinned = summary.pin.is_some();
+        // Read as "title, status, time" (DESIGN.md §11).
+        let spoken = format!(
+            "{}{}, {}, {}",
+            summary.title,
+            if pinned { ", pinned" } else { "" },
+            summary.status.words(),
+            crate::dates::when(summary.last_activity)
+        );
         let row = div()
             .id(("thread-row", id.0))
+            .role(Role::ListItem)
+            .aria_label(spoken)
+            .aria_selected(selected)
             .relative()
             .flex()
             .flex_col()
@@ -157,7 +176,6 @@ impl ThreadsPanel {
         if let Some(input) = self.rename_input(id) {
             return row.child(rename_field(input, cx)).into_any_element();
         }
-        let pinned = summary.pin.is_some();
         let name = div()
             .flex()
             .flex_1()
@@ -195,7 +213,7 @@ impl ThreadsPanel {
                     .type_style(TypeStyle::Label)
                     .text_color(colors.text_2)
                     .when(show_more, |this| this.invisible())
-                    .child(last_activity(summary.last_activity)),
+                    .child(crate::dates::when(summary.last_activity)),
             );
         let more = show_more.then(|| {
             div()
@@ -329,10 +347,12 @@ fn quick_action_rows() -> impl Iterator<Item = Row> {
         .enumerate()
         .map(|(index, (name, arguments))| {
             let arguments: Value = serde_json::from_str(arguments).unwrap_or_default();
-            Row::new(("quick-action", index), name).on_click(move |_, window, cx| {
-                let run = RunCommand::with_arguments("thread.quick_action", arguments.clone());
-                window.dispatch_action(Box::new(run), cx);
-            })
+            Row::new(("quick-action", index), name)
+                .panel_text()
+                .on_click(move |_, window, cx| {
+                    let run = RunCommand::with_arguments("thread.quick_action", arguments.clone());
+                    window.dispatch_action(Box::new(run), cx);
+                })
         })
 }
 
@@ -398,22 +418,4 @@ fn status_line(summary: &ThreadSummary, cx: &App) -> impl IntoElement + use<> {
             .child(div().min_w_0().truncate().child(summary.status.words())),
         status => line.child(div().min_w_0().truncate().child(status.words())),
     }
-}
-
-/// When a thread was last active: `14:05` today, `Mon` within the week,
-/// `3 Dec` before.
-pub(super) fn last_activity(time: u64) -> SharedString {
-    let Some(then) = Local.timestamp_millis_opt(time as i64).single() else {
-        return SharedString::default();
-    };
-    let today = Local::now().date_naive();
-    let day = then.date_naive();
-    let words = if day == today {
-        then.format("%H:%M").to_string()
-    } else if (today - day).num_days() < 7 {
-        then.format("%a").to_string()
-    } else {
-        format!("{} {}", day.day(), then.format("%b"))
-    };
-    words.into()
 }

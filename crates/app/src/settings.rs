@@ -38,6 +38,9 @@ pub struct Settings {
     /// The thinking level a new thread with Claude starts with: the last
     /// one chosen anywhere.
     pub thread_thinking: Thinking,
+    /// Whether a notification says when a run ends or asks while misketch
+    /// is not in front.
+    pub notify: bool,
     /// The right panel's width in pixels, where the person last dragged its
     /// hairline (DESIGN.md §6), between `metrics::RIGHT_PANEL_WIDTH` and
     /// `metrics::RIGHT_PANEL_MAX`.
@@ -54,6 +57,7 @@ impl Default for Settings {
             snap_to_pixels: true,
             thread_model: Model::Opus,
             thread_thinking: Thinking::Medium,
+            notify: true,
             right_panel_width: f32::from(metrics::RIGHT_PANEL_WIDTH),
         }
     }
@@ -142,6 +146,7 @@ impl Settings {
                 .get("thread_thinking")
                 .and_then(|value| serde_json::from_value(value.clone()).ok())
                 .unwrap_or(defaults.thread_thinking),
+            notify: flag("notify", defaults.notify),
             right_panel_width: panel_width(number(
                 "right_panel_width",
                 f64::from(defaults.right_panel_width),
@@ -161,6 +166,7 @@ impl Settings {
             "snap_to_pixels": self.snap_to_pixels,
             "thread_model": self.thread_model,
             "thread_thinking": self.thread_thinking,
+            "notify": self.notify,
             "right_panel_width": self.right_panel_width,
         });
         // Preferences are a convenience: if the folder is not writable the

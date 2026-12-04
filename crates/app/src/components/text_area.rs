@@ -15,12 +15,13 @@
 use std::ops::Range;
 use std::rc::Rc;
 
+use accesskit::ActionData;
 use gpui::{
-    App, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId, ElementInputHandler,
-    Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, KeyBinding,
-    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
-    SharedString, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine,
-    actions, fill, point, prelude::*, px, size,
+    AccessibleAction, App, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId,
+    ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
+    GlobalElementId, KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, Role, SharedString, Style, TextAlign, TextRun, UTF16Selection,
+    UnderlineStyle, Window, WrappedLine, actions, fill, point, prelude::*, px, size,
 };
 
 use super::text_editing::{
@@ -70,6 +71,8 @@ pub enum TextAreaEvent {
 /// `cx.new(|cx| TextArea::new(window, cx))` and render the entity inside a
 /// box that sets the type style.
 pub struct TextArea {
+    /// Enter adds a line.
+    document: bool,
     focus_handle: FocusHandle,
     content: String,
     /// In text order, never overlapping.
@@ -158,6 +161,7 @@ impl TextArea {
     /// An empty area.
     pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
+            document: false,
             focus_handle: cx.focus_handle().tab_stop(true),
             content: String::new(),
             tokens: Vec::new(),
@@ -306,6 +310,12 @@ impl TextArea {
     pub fn set_lines(&mut self, least: usize, most: usize) {
         self.min_lines = least.max(1);
         self.max_lines = most.max(self.min_lines);
+    }
+
+    /// Makes Enter add a line, for text written as a document rather than
+    /// sent; [`TextAreaEvent::Submitted`] is then never emitted.
+    pub fn set_document(&mut self) {
+        self.document = true;
     }
 
     /// Sets how many lines show before the area scrolls (at least 1).
@@ -538,7 +548,11 @@ impl TextArea {
         }
     }
 
-    fn submit(&mut self, _: &Submit, _: &mut Window, cx: &mut Context<Self>) {
+    fn submit(&mut self, _: &Submit, window: &mut Window, cx: &mut Context<Self>) {
+        if self.document {
+            self.newline(&Newline, window, cx);
+            return;
+        }
         cx.emit(TextAreaEvent::Submitted);
     }
 
@@ -745,8 +759,21 @@ impl Focusable for TextArea {
 
 impl Render for TextArea {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let entity = cx.entity();
         gpui::div()
             .id("text-area")
+            .role(Role::MultilineTextInput)
+            // Voice control and other assistive tools write the text.
+            .on_a11y_action(AccessibleAction::SetValue, move |data, window, cx| {
+                if let Some(ActionData::Value(text)) = data {
+                    entity.update(cx, |area, cx| {
+                        let all = 0..area.content.encode_utf16().count();
+                        area.replace_text_in_range(Some(all), text, window, cx)
+                    });
+                }
+            })
+            .aria_value(self.content.clone())
+            .aria_placeholder(self.placeholder.clone())
             .key_context(format!("{KEY_CONTEXT} {AREA_CONTEXT}").as_str())
             .track_focus(&self.focus_handle)
             .w_full()

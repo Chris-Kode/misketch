@@ -6,11 +6,7 @@ use std::rc::Rc;
 
 use gpui::{AnyElement, Context, IntoElement, div, point, prelude::*, px};
 
-use super::{
-    ThreadsEvent, ThreadsPanel,
-    list::EMPTY,
-    transcript::{Ground, Transcript},
-};
+use super::{ThreadsEvent, ThreadsPanel, list::EMPTY, transcript::Transcript, usage_line};
 use crate::{
     agent,
     components::{EmptyState, ScrollArea},
@@ -31,15 +27,18 @@ impl ThreadsPanel {
             reveal_run: Rc::new(move |run, _, cx| {
                 let _ = panel.update(cx, |_, cx| cx.emit(ThreadsEvent::RevealRun(run)));
             }),
-            ground: Ground::Panel,
         };
         let messages: Vec<AnyElement> = view
             .iter()
             .flat_map(|view| transcript.messages(view, cx))
             .collect();
+        let usage = self
+            .open_id()
+            .and_then(|id| self.agent.read(cx).usage(Some(id)))
+            .map(|spent| usage_line(format!("This thread · {spent}"), cx));
         if messages.is_empty() {
             let text = agent::claude_problem(cx).unwrap_or_else(|| EMPTY.to_owned());
-            return EmptyState::new(text).into_any_element();
+            return EmptyState::new(text).marked().into_any_element();
         }
         ScrollArea::new("thread-messages")
             .track_scroll(&self.messages_scroll)
@@ -51,7 +50,8 @@ impl ThreadsPanel {
                     .px(metrics::PANEL_PADDING)
                     .pt(metrics::SPACE_2)
                     .pb(metrics::SPACE_3)
-                    .children(messages),
+                    .children(messages)
+                    .children(usage),
             )
             .into_any_element()
     }

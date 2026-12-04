@@ -3,7 +3,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, ClickEvent, ElementId, FocusHandle, IntoElement, SharedString, Window, div, prelude::*,
+    App, ClickEvent, ElementId, FocusHandle, IntoElement, Role, SharedString, Window, div,
+    prelude::*,
 };
 
 use super::{Handler, tooltip::Tooltip};
@@ -131,6 +132,8 @@ impl RenderOnce for Button {
         let quiet = self.kind == ButtonKind::Quiet;
         div()
             .id(self.id)
+            .role(Role::Button)
+            .aria_label(self.label.clone())
             .track_focus(&focus)
             .flex()
             .flex_none()
@@ -266,9 +269,16 @@ impl RenderOnce for IconButton {
             (false, true) => colors.text,
             (false, false) => colors.text_2,
         };
-        let primary = self.primary;
+        // The toolbar's active tool is the one in your hand: your color.
+        let primary = self.primary || (self.active && self.in_toolbar);
         div()
             .id(self.id)
+            .role(Role::Button)
+            .aria_label(self.name.clone())
+            .when(self.active, |this| this.aria_selected(true))
+            .when_some(self.shortcut.clone(), |this, keys| {
+                this.aria_keyshortcuts(crate::keymap::display(&keys))
+            })
             .track_focus(&focus)
             .flex()
             .flex_none()

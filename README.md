@@ -1,4 +1,8 @@
+<img src="packaging/icons/misketch.svg" alt="" width="112" align="right">
+
 # misketch
+
+One canvas, two hands.
 
 misketch is a local design tool with an infinite canvas, where a person and Claude work on the same file with the same abilities. Claude is another participant in the file: it has a cursor, a name tag, a selection and entries in the history, like anyone else. Every change is a named command, and menus, shortcuts, the command bar and the agent all call the same commands, so you can watch the agent work and undo or revert what it did. A project is a plain folder on your disk.
 
@@ -14,7 +18,7 @@ misketch is built for macOS 11 or later on Apple silicon. You need:
 ```sh
 git clone https://github.com/Chris-Kode/misketch
 cd misketch
-cargo run --release -p misketch              # start screen, or the last project
+cargo run --release -p misketch              # welcome page, or the last project
 cargo run --release -p misketch -- ~/Designs/Site   # open or create a project
 ```
 
@@ -34,8 +38,17 @@ misketch uses the Claude Code you have installed, with your own login and settin
 
 misketch runs Claude Code in the project folder and gives it misketch's commands as an MCP server. Each tool call runs as Claude, on the canvas, so its cursor, selection and changes appear as it works (one Claude cursor per working thread), and its run lands in the history as one group you can revert. You watch it build: a new tree of layers appears one layer at a time, its cursor travelling to each, starting while Claude is still writing it. Under each reply, a steps line names what it is doing and opens to every tool call it made. When Claude asks a question, the thread says `needs an answer` until you reply or dismiss it, in the Agent tab or at its pin.
 
+- *Compare* under a reply (or holding `\` on the canvas) shows the page without that run before you decide to revert it.
+- *Ask Claude for 3 variations* puts alternatives beside a layer; *Keep this variation* swaps one in.
+- *Check design…* lists low-contrast text, buttons under 44 × 44px and colors outside the file's tokens, and asks Claude to fix them. Claude has the same check (`design.check`).
+- *Project brief…* edits the project's `CLAUDE.md`, which Claude follows in every thread.
+- While misketch is in the background, a system notification says when a run ends or asks something.
 - Install Claude Code and sign in once in a terminal (`claude`). If misketch cannot find it, the thread says what to do.
 - Extra MCP servers go in the project's `.mcp.json` (Claude Code's own format), or under Window › MCP servers….
+
+### Projects from other people
+
+A project folder can name programs to run: its `.mcp.json` servers, and the hooks, helpers, skills and commands in its `.claude/` folder. misketch leaves all of them out until you allow them in the Agent tab (or *Review project commands…*), which shows each one in full; a change asks again. Its `CLAUDE.md` is always read. What you allowed is kept on your machine, never in the project. Claude itself cannot allow anything.
 - `misketch mcp [project]` serves the same commands over stdio, so Claude Code in a terminal, or any MCP client, can work on a project or an open window.
 
 ## Projects on disk
@@ -50,10 +63,10 @@ A project is a folder you choose. Nothing about it is stored anywhere else.
   fonts/               fonts that travel with the project
   exports/             default export destination
   .mcp.json            MCP servers for this project
-  .misketch/           local state: Claude's threads (agent/threads/), saved versions (not for version control)
+  .misketch/           local state: history, Claude's threads (agent/threads/), saved versions (not for version control)
 ```
 
-Preferences, recent projects, the projects open when you quit (reopened as tabs at the next launch, unless you pass a folder) and window placement, including how wide you left the right panel, live in `~/Library/Application Support/misketch`.
+Settings, what you allowed projects to run, recent projects, the projects open when you quit (reopened as tabs at the next launch, unless you pass a folder) and window placement, including how wide you left the right panel, live in `~/Library/Application Support/misketch`.
 
 ## Updates and releases
 

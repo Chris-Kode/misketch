@@ -82,10 +82,13 @@ impl Viewport {
     /// The same view showing `bounds` as large as fits, with a margin of
     /// 48 screen pixels, never zooming in past `max_zoom`.
     pub(crate) fn framing(self, bounds: Rect, max_zoom: f64) -> Self {
-        const MARGIN: f64 = 48.0;
+        const SIDE_MARGIN: f64 = 48.0;
+        // More above and below: frames' names sit over them, and the
+        // client's toolbar floats over the bottom of the view.
+        const END_MARGIN: f64 = 64.0;
         let available = Size::new(
-            (self.size.width - 2.0 * MARGIN).max(1.0),
-            (self.size.height - 2.0 * MARGIN).max(1.0),
+            (self.size.width - 2.0 * SIDE_MARGIN).max(1.0),
+            (self.size.height - 2.0 * END_MARGIN).max(1.0),
         );
         let zoom = (available.width / bounds.width().max(1.0))
             .min(available.height / bounds.height().max(1.0))

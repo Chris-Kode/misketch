@@ -28,20 +28,20 @@ use std::time::Duration;
 
 use gpui::{
     App, Context, DragMoveEvent, Entity, EventEmitter, ExternalPaths, FocusHandle, Focusable,
-    IntoElement, MouseButton, MouseDownEvent, Pixels, Point, ScrollHandle, SharedString,
+    IntoElement, MouseButton, MouseDownEvent, Pixels, Point, Role, ScrollHandle, SharedString,
     Subscription, Task, WeakEntity, Window, div, prelude::*,
 };
 use misketch_editor::{CommentId, RunId};
 use serde_json::Value;
 
 pub(super) use self::composer::{Composer, ComposerEvent};
-pub(super) use self::transcript::{Ground, Transcript, said_message};
+pub(super) use self::transcript::{Transcript, said_message};
 use crate::{
     agent::{
         self, Agent, AgentEvent, Origin, QueuedId, Request, ThreadId, ThreadStatus, ThreadSummary,
     },
     components::{
-        ButtonKind, Dialog, IconButton, Menu, MenuSlot, TextInput, TextInputEvent,
+        Button, ButtonKind, Dialog, IconButton, Menu, MenuSlot, TextInput, TextInputEvent,
         row::rename_field,
     },
     icons::Icon,
@@ -65,6 +65,8 @@ pub enum ThreadsEvent {
     ShowComment(CommentId),
     /// Open the MCP servers settings.
     OpenMcpSettings,
+    /// Review what the project would run (`mcp.review`).
+    ReviewProjectCommands,
     /// Show this dialog (deleting a thread).
     OpenDialog(Entity<Dialog>),
     /// Report a problem in a toast (an image that cannot go with a message).
@@ -78,6 +80,7 @@ enum QuickAction {
     RenameLayers,
     TidyLayout,
     MakeResponsive,
+    Variations,
 }
 
 impl QuickAction {
@@ -87,6 +90,7 @@ impl QuickAction {
             "rename_layers" => Some(Self::RenameLayers),
             "tidy_layout" => Some(Self::TidyLayout),
             "make_responsive" => Some(Self::MakeResponsive),
+            "variations" => Some(Self::Variations),
             _ => None,
         }
     }
@@ -99,6 +103,12 @@ impl QuickAction {
                 "Tidy the layout of these layers: align them and even out the spacing."
             }
             Self::MakeResponsive => "Make this responsive with auto layout and constraints.",
+            Self::Variations => {
+                "Make 3 variations of this, each taking a different direction. Duplicate it \
+                 beside the original with a gap, name the copies “<its name> · variation A”, \
+                 “… variation B” and “… variation C”, change only the copies, and tell me how \
+                 they differ. I keep one with Keep this variation."
+            }
         }
     }
 }
@@ -170,12 +180,12 @@ impl ThreadsPanel {
         let composing = cx.subscribe_in(&composer, window, Self::on_composer_event);
         let threads = cx.observe(&agent, |this, _, cx| this.agent_changed(cx));
         // Streamed text shows only in the open thread.
-        let streaming = cx.subscribe(&agent, |this, _, event: &AgentEvent, cx| match event {
-            AgentEvent::ReplyGrew(id) => {
-                if this.open_id() == Some(*id) {
-                    this.follow_newest(cx);
-                    cx.notify();
-                }
+        let streaming = cx.subscribe(&agent, |this, _, event: &AgentEvent, cx| {
+            if let AgentEvent::ReplyGrew(id) = event
+                && this.open_id() == Some(*id)
+            {
+                this.follow_newest(cx);
+                cx.notify();
             }
         });
         // The empty list offers quick actions while something is selected.
@@ -677,6 +687,55 @@ impl ThreadsPanel {
             .into_any_element()
     }
 
+    /// The line that says the project's commands wait to be allowed
+    /// (DESIGN.md §8, *Project commands*).
+    fn render_project_commands_notice(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        if self.agent.read(cx).waiting_commands().is_empty() {
+            return None;
+        }
+        let colors = *Theme::of(cx).colors();
+        Some(
+            div()
+                .flex()
+                .flex_none()
+                .gap(metrics::SPACE_1)
+                .px(metrics::PANEL_PADDING)
+                .py(metrics::SPACE_2)
+                .border_b(metrics::HAIRLINE)
+                .border_color(colors.rule)
+                .child(Icon::Warning.element().text_color(colors.warning))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .gap(metrics::SPACE_1)
+                        .min_w_0()
+                        .child(
+                            div()
+                                .id("project-commands-notice")
+                                .role(Role::Label)
+                                .aria_label(agent::PROJECT_COMMANDS_NOTICE)
+                                .type_style(TypeStyle::Body)
+                                .text_color(colors.text)
+                                .child(agent::PROJECT_COMMANDS_NOTICE),
+                        )
+                        .child(
+                            div().ml(-metrics::SPACE_2).child(
+                                Button::new("review-project-commands", "Review…")
+                                    .kind(ButtonKind::Quiet)
+                                    .on_click(cx.listener(|_, _, _, cx| {
+                                        cx.emit(ThreadsEvent::ReviewProjectCommands)
+                                    })),
+                            ),
+                        ),
+                ),
+        )
+    }
+
     /// The open thread's More menu.
     fn open_thread_menu(&mut self, id: ThreadId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(summary) = self.agent.read(cx).summary_of(id, cx) else {
@@ -692,6 +751,9 @@ impl ThreadsPanel {
             }
             let menu = menu
                 .separator()
+                .item("Project brief…", |window, cx| {
+                    window.dispatch_action(Box::new(RunCommand::new("project.brief")), cx);
+                })
                 .item("MCP servers…", move |_, cx| {
                     let _ = settings.update(cx, |_, cx| cx.emit(ThreadsEvent::OpenMcpSettings));
                 })
@@ -787,6 +849,7 @@ impl Render for ThreadsPanel {
             .flex_col()
             .text_color(colors.text)
             .child(self.render_title_row(cx))
+            .children(self.render_project_commands_notice(cx))
             .child(div().flex().flex_col().flex_1().min_h_0().child(body))
             .child(
                 div()
@@ -796,6 +859,19 @@ impl Render for ThreadsPanel {
                     .child(self.composer.clone()),
             )
     }
+}
+
+/// What runs cost, in mono under the list or a thread's messages (DESIGN.md
+/// §8, *Usage*).
+fn usage_line(words: String, cx: &App) -> gpui::Stateful<gpui::Div> {
+    let colors = Theme::of(cx).colors();
+    div()
+        .id("usage")
+        .role(Role::Label)
+        .aria_label(words.clone())
+        .type_style(TypeStyle::Label)
+        .text_color(colors.text_2)
+        .child(words)
 }
 
 /// The items every thread menu starts with: Rename, Show comment (for a

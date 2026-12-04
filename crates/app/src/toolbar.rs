@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use gpui::{App, IntoElement, SharedString, Window, div, prelude::*};
+use gpui::{App, IntoElement, Role, SharedString, Window, div, prelude::*};
 
 use crate::{
     components::{Handler, IconButton},
@@ -243,6 +243,9 @@ impl RenderOnce for Toolbar {
         let inset =
             (metrics::TOOLBAR_HEIGHT - metrics::HIT_TARGET_TOOLBAR) / 2. - metrics::HAIRLINE;
         let mut row = div()
+            .id("toolbar")
+            .role(Role::Toolbar)
+            .aria_label("Tools")
             .flex()
             .items_center()
             .gap(metrics::HAIRLINE)
