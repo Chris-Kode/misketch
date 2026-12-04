@@ -10,5 +10,6 @@ pub use events::{
     Usage,
 };
 pub use install::{ClaudeCode, FindError};
+pub(crate) use prompt::media_type;
 pub use prompt::{ImageError, Prompt};
 pub use session::{Events, Model, Session, SessionEnded, SessionOptions, StartError, Thinking};

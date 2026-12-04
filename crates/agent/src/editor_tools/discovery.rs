@@ -6,7 +6,7 @@
 use misketch_editor::{CommandInfo, CommandKind};
 use serde_json::{Map, Value, json};
 
-use super::{find_command, schema};
+use super::{find_command, links, schema};
 use crate::tools::{Tool, ToolOutput};
 
 pub(super) const DESCRIBE_COMMANDS: &str = "describe_commands";
@@ -50,9 +50,10 @@ pub(super) fn describe(catalog: &'static [CommandInfo], arguments: &Value) -> To
     for id in ids {
         match find_command(catalog, id) {
             Some(info) => {
+                let (description, arguments) = links::contract(info);
                 described.insert(
                     info.id.to_owned(),
-                    json!({ "description": info.description, "arguments": schema::compact(&info.arguments) }),
+                    json!({ "description": description, "arguments": schema::compact(&arguments) }),
                 );
             }
             None => missing.push(id),

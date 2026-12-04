@@ -23,7 +23,8 @@ use crate::ImportError;
 /// Groups, paths, images and text become layers named after their SVG ids.
 /// Fills, strokes, gradients, opacity, blend modes, clip paths and masks are
 /// kept. Patterns and filters have no equivalent yet and are dropped. Images
-/// embedded in the SVG are stored in `assets`.
+/// embedded in the SVG are stored in `assets`; images it only links to are
+/// left out.
 ///
 /// # Errors
 ///
@@ -35,6 +36,9 @@ pub fn import_svg(
     parent: NodeId,
 ) -> Result<NodeId, ImportError> {
     let mut options = usvg::Options::default();
+    // usvg would read a linked path from this machine, and an SVG may come
+    // from anyone: it must not pull the person's files into the design.
+    options.image_href_resolver.resolve_string = Box::new(|_, _| None);
     if svg.contains("<text") {
         options.fontdb = SYSTEM_FONTS.clone();
     }
